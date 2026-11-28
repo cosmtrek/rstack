@@ -50,5 +50,5 @@
 - 为什么需要它：「做完 UI 截图给用户看」写成记忆后仍反复被追问；agent 跑完类型检查就汇报，交付那一刻没有检查点。
 - 「改了界面」看本回合的 Edit/Write、Bash 写入，以及 cwd 仓库里修改时间晚于回合开始的未提交文件（覆盖派给别的 agent 改的情况）；
   「给看过」只认回复里嵌图或调用了会展示给用户的工具（`evidence_tools`，默认 `html_render`），agent 自己的预览快照不算。
-- 只拦一次（`stop_hook_active` 放行）；回复里写 `[no-screenshot: 原因]` 豁免并记日志。路径、工具和提示语放 `$RSTACK_HOME/config/ui_check.json`。
+- 只拦一次（`stop_hook_active` 放行）；回复末尾单独一行写 `<!-- no-screenshot: 原因 -->` 豁免并记日志（HTML 注释，用户看不到）。路径、工具和提示语放 `$RSTACK_HOME/config/ui_check.json`。
 - 自测：`python3 -I stop_ui_evidence.py --selftest`，期望输出 ok 并记为 `ui-evidence:selftest`。

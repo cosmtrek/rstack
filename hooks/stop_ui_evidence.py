@@ -5,7 +5,8 @@
   agent 自己的预览快照用户看不到，不算。
 - 「改了界面」= 本回合用 Edit/Write 或 Bash 写过匹配 ui_paths 的文件；或 cwd 所在仓库里有匹配 ui_paths 的未提交文件
   修改时间晚于本回合开始（覆盖派给别的 agent 改的情况）。
-- 只拦一次：stop_hook_active 为真时放行，避免死循环；回复里写 `[no-screenshot: 原因]` 视为豁免（记日志）。
+- 只拦一次：stop_hook_active 为真时放行，避免死循环；回复末尾单独一行写 `<!-- no-screenshot: 原因 -->` 视为豁免（记日志）；
+  用 HTML 注释是为了用户看不到（web 和移动端都不渲染单独成行的注释）。旧写法 `[no-screenshot:` 仍认。
 - 配置（可选）：$RSTACK_HOME/config/ui_check.json，键 ui_paths / evidence_tools（正则）、message（提示语）。
 - 出错放行；命中写 $RSTACK_HOME/state/hooks/hits.jsonl（rule=ui-evidence）。
 - `--selftest`：用内置的假 transcript 自测，期望输出 block 并记为 ui-evidence:selftest。
@@ -18,7 +19,8 @@ DEFAULTS = {
     "evidence_tools": r"html_render",
     "message": "本回合改了界面文件，但最后一次改动之后还没在真实界面里看过。收尾前：截图并嵌进回复；"
                "对照最接近的现有界面自检一遍，在回复里写明参照的是哪个界面。确实不需要（纯逻辑、没有可见变化）"
-               "就在回复里写 `[no-screenshot: 原因]`。",
+               "就在回复末尾单独一行写 `<!-- no-screenshot: 原因 -->`（用户看不到），"
+               "正文不要提截图。",
 }
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 BASH_WRITE = re.compile(r"sed\s+-i|>\s*\S|python3?\s+-|tee\s|apply_patch|perl\s+-pi")
@@ -109,7 +111,7 @@ def verdict(transcript, cfg, cwd=None):
         last_edit = len(recs)
     if last_edit < 0 or last_evidence > last_edit or "![" in final_text:
         return "pass"
-    if "[no-screenshot:" in final_text:
+    if re.search(r"<!--\s*no-screenshot:|\[no-screenshot:", final_text):
         return "exempt"
     return "block"
 
