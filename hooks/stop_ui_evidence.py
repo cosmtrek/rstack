@@ -3,15 +3,16 @@
 
 - 「给用户看过」= 最后一段回复里嵌了图片，或最后一次界面改动之后调用过会展示给用户的工具（默认 html_render）。
   agent 自己的预览快照用户看不到，不算。
-- 「改了界面」= 本回合用 Edit/Write 或 Bash 写过匹配 ui_paths 的文件；或 cwd 所在仓库里有匹配 ui_paths 的未提交文件
-  修改时间晚于本回合开始（覆盖派给别的 agent 改的情况）。
+- 「改了界面」= 本回合本会话用 Edit/Write 或 Bash 写过匹配 ui_paths 的文件。不看仓库里的未提交改动：共享工作区里
+  别的 agent 的改动会误拦只读回合；派出去的 agent 有自己的 Stop hook。
+- 被拦后 agent 补写的那条成为回合最后一条消息，T3 会把之前的回复折进 "Worked for"，所以提示语要求补写完整结论。
 - 只拦一次：stop_hook_active 为真时放行，避免死循环；回复末尾单独一行写 `<!-- no-screenshot: 原因 -->` 视为豁免（记日志）；
   用 HTML 注释是为了用户看不到（web 和移动端都不渲染单独成行的注释）。旧写法 `[no-screenshot:` 仍认。
 - 配置（可选）：$RSTACK_HOME/config/ui_check.json，键 ui_paths / evidence_tools（正则）、message（提示语）。
 - 出错放行；命中写 $RSTACK_HOME/state/hooks/hits.jsonl（rule=ui-evidence）。
 - `--selftest`：用内置的假 transcript 自测，期望输出 block 并记为 ui-evidence:selftest。
 """
-import datetime, json, os, re, subprocess, sys, tempfile, time
+import json, os, re, sys, tempfile, time
 
 RSTACK_HOME = os.path.expanduser(os.environ.get("RSTACK_HOME") or "~/.rstack")
 DEFAULTS = {
@@ -20,7 +21,8 @@ DEFAULTS = {
     "message": "本回合改了界面文件，但最后一次改动之后还没在真实界面里看过。收尾前：截图并嵌进回复；"
                "对照最接近的现有界面自检一遍，在回复里写明参照的是哪个界面。确实不需要（纯逻辑、没有可见变化）"
                "就在回复末尾单独一行写 `<!-- no-screenshot: 原因 -->`（用户看不到），"
-               "正文不要提截图。",
+               "正文不要提截图。这条补写会成为本回合唯一露出的回复，前面的回复会被折叠，"
+               "所以要把完整结论重新写一遍，不要只写一句补充。",
 }
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 BASH_WRITE = re.compile(r"sed\s+-i|>\s*\S|python3?\s+-|tee\s|apply_patch|perl\s+-pi")
@@ -57,25 +59,7 @@ def is_real_user(d):
     return isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "text" for b in c)
 
 
-def changed_since(cwd, since, ui):
-    if not cwd or not since:
-        return False
-    try:
-        out = subprocess.run(["git", "-C", cwd, "status", "--porcelain", "-uall"], capture_output=True, text=True,
-                             timeout=3).stdout
-        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                             timeout=3).stdout.strip()
-        t0 = datetime.datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp()
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    for line in out.splitlines():
-        path = os.path.join(top, line[3:].split(" -> ")[-1])
-        if ui.search(path) and os.path.exists(path) and os.path.getmtime(path) > t0:
-            return True
-    return False
-
-
-def verdict(transcript, cfg, cwd=None):
+def verdict(transcript, cfg):
     ui, ev = re.compile(cfg["ui_paths"]), re.compile(cfg["evidence_tools"], re.I)
     recs = []
     with open(transcript, encoding="utf-8", errors="replace") as f:
@@ -86,7 +70,6 @@ def verdict(transcript, cfg, cwd=None):
                 continue
     start = max((i for i, d in enumerate(recs) if is_real_user(d)), default=-1)
     last_edit = last_evidence = -1
-    since = recs[start].get("timestamp") if start >= 0 else None
     final_text = ""
     for i, d in enumerate(recs[start + 1:], start + 1):
         if d.get("type") != "assistant" or d.get("isSidechain"):
@@ -107,8 +90,6 @@ def verdict(transcript, cfg, cwd=None):
                 last_edit = i
             elif ev.search(name):
                 last_evidence = i
-    if last_edit < 0 and changed_since(cwd, since, ui):
-        last_edit = len(recs)
     if last_edit < 0 or last_evidence > last_edit or "![" in final_text:
         return "pass"
     if re.search(r"<!--\s*no-screenshot:|\[no-screenshot:", final_text):
@@ -137,7 +118,7 @@ def main():
         if data.get("stop_hook_active") or not data.get("transcript_path"):
             return
         cfg = config()
-        v = verdict(data["transcript_path"], cfg, data.get("cwd"))
+        v = verdict(data["transcript_path"], cfg)
         if v == "pass":
             return
         log(v, data.get("session_id", ""))
