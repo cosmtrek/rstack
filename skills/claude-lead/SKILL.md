@@ -62,6 +62,7 @@ RESUME=<task_id|run目录> "$DG/dispatch.sh" - <brief.md>              # 续派�
 TASK=<原task_id> "$DG/dispatch.sh" <workdir> <brief.md> 代码 <标签>  # 返工要开新会话（换 worktree / 会话）
 ```
 
+- 模型默认是 codex 模型缓存里最新的 sol 系列，推理强度 medium，不用每次指定；`MODEL=<名字>` 固定某个模型，`MODEL=default` 回到 codex 自己的配置，`EFFORT` 调推理强度。续派沿用首派的模型。
 - 复核、验证或端到端时发现没做对或契约漏了，都算原任务返工，用 `RESUME` 或 `TASK`，不另起任务。
 - 一律放后台调用（Claude Code 用 Bash `run_in_background`），跑完会通知；不轮询，不自己写等待循环。
 - 用户点名派发时加 `ORIGIN=user`。默认在当前需求 worktree 做；并行且文件重叠时用 `git worktree add --detach` 隔离。

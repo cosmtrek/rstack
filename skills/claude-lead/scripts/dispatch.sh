@@ -7,7 +7,8 @@
 #
 #   交付物「结论」：侦察、排查、盘点、跑测试；工作区出现改动会告警。
 #   交付物「代码」：施工。
-#   模型默认用 codex 自己的配置（~/.codex/config.toml）；要固定就设 MODEL。两种交付物相同。
+#   模型默认用 codex 模型缓存里最新的 sol 系列（DELEGATE_MODEL_FAMILY 可换系列），推理强度默认 medium；
+#   要固定就设 MODEL，MODEL=default 回到 codex 自己的配置。两种交付物相同。
 #   权限只有一档：可写工作区 + 联网 + auto 审批（越出沙箱的请求由 codex 自动审核）。对外写操作靠信封红线约束。
 #
 # 环境变量：STAGE=侦察|施工（默认按交付物推断）；ORIGIN=user|me（用户点名派发填 user，默认 me）；
@@ -19,6 +20,25 @@
 # 脚本写在 main 函数里：bash 先读完整个函数再执行，运行中改本文件不会让正在跑的派发崩溃。
 set -uo pipefail
 umask 077
+
+# 模型缓存里该系列版本号最大、列表可见的模型，例如 gpt-6.2-sol；没有缓存就返回空（用 codex 配置）。
+latest_model() {
+  python3 -I - "$1" "${CODEX_HOME:-$HOME/.codex}/models_cache.json" <<'PY' 2>/dev/null
+import json, re, sys
+family, path = sys.argv[1], sys.argv[2]
+data = json.load(open(path))
+models = data.get("models", []) if isinstance(data, dict) else data
+pattern = re.compile(rf"^gpt-(\d+(?:\.\d+)*)-{re.escape(family)}$")
+found = []
+for model in models:
+    slug = model.get("slug") or ""
+    match = pattern.match(slug)
+    if match and model.get("visibility", "list") == "list":
+        found.append((tuple(int(part) for part in match.group(1).split(".")), slug))
+if found:
+    print(max(found)[1])
+PY
+}
 
 main() {
   local DG; DG=$(cd "$(dirname "$0")" && pwd)
@@ -84,7 +104,8 @@ main() {
   fi
   local stage=${STAGE:-}; [[ -z $stage ]] && { [[ $deliver == 代码 ]] && stage=施工 || stage=侦察; }
   local origin=${ORIGIN:-me}
-  local model=${MODEL:-} effort=${EFFORT:-medium} to=${TIMEOUT:-1800}
+  local model=${MODEL:-$(latest_model "${DELEGATE_MODEL_FAMILY:-sol}")} effort=${EFFORT:-medium} to=${TIMEOUT:-1800}
+  [[ $model == default ]] && model=
 
   local base="$RUNS/$(date +%Y%m%d-%H%M%S)-codex-$label"
   local rounds; rounds=$(grep -Flx -- "task=$task" "$RUNS"/*/meta 2>/dev/null | wc -l)
