@@ -211,6 +211,35 @@ def dup_dispatches(rows):
     return out
 
 
+SCOPE_LABEL = {'all': '共性·所有 bot', 'multi': '共性·跨多个 bot', 'single': '单 bot'}
+DOMINANT = 0.8   # 多个 bot 都有，但一个 bot 占了八成以上：仍按单 bot 看，标出来让人判断
+
+
+def scope_of(hits, scanned):
+    """一个信号在哪些 bot 上出现：hits = {bot 名: 次数}（0 的会被去掉），scanned = 本期扫描的 bot 数。
+    返回 {scope, bots, dominant}：scope 是 all（扫到的 bot 全都有，且不止一个）/ multi（≥2 个）/ single（只有一个）。
+    这只是预标注，归因后以人工判断为准：同一根因在两个 bot 上各出现一次也可能是共性，反之亦然。"""
+    hits = {b: n for b, n in hits.items() if n}
+    if not hits:
+        return None
+    total = sum(hits.values())
+    top, top_n = max(hits.items(), key=lambda kv: kv[1])
+    scope = 'single' if len(hits) == 1 else ('all' if len(hits) == scanned else 'multi')
+    return {'scope': scope, 'bots': dict(sorted(hits.items(), key=lambda kv: -kv[1])),
+            'dominant': top if scope != 'single' and top_n / total >= DOMINANT else None}
+
+
+def scope_tag(s, scanned):
+    """samples.md 标题后的范围标注。只扫了一个 bot 时判断不了共性，照实写。"""
+    if not s:
+        return ''
+    if scanned <= 1:
+        return f"〔单 bot：{next(iter(s['bots']))}；本期只扫了 1 个 bot，判断不了共性〕"
+    who = '、'.join(f'{b} {n}' for b, n in s['bots'].items())
+    extra = f"，{s['dominant']} 占八成以上" if s['dominant'] else ''
+    return f"〔{SCOPE_LABEL[s['scope']]}：{who}{extra}〕"
+
+
 def clip(s, n):
     s = re.sub(r'\s+', ' ', s or '').strip()
     return s if len(s) <= n else s[:n] + '…'
@@ -341,6 +370,21 @@ def report(data, rows, turns, per_bot, excluded, since, until, out, N):
         um = pb['user_msgs']
         pb['rates_per_100_user_msgs'] = {k: round(pb[k] * 100 / um, 1) for k in ('user_corr_pre', 'user_obs_pre', 'bot_turn_failed', 'bot_turn_no_reply')} if um else {}
         metrics['bots'][name] = pb
+
+    # ---- 范围：每个信号是共性（多个 / 所有 bot）还是单 bot ----
+    scanned = len(per_bot)
+    sig = collections.defaultdict(dict)
+    for name, pb in per_bot.items():
+        for k, v in pb['flags'].items():
+            if k.endswith('_threads'):
+                sig[k[:-8]][name] = v
+        for k in ('user_corr_pre', 'user_obs_pre', 'bot_turn_failed', 'bot_turn_no_reply', 't3bot_cmd_failed'):
+            sig[k][name] = pb[k]
+    for _, b in dups:
+        sig['duplicate_dispatches'][b['bot']] = sig['duplicate_dispatches'].get(b['bot'], 0) + 1
+    sig['followups_ge3'] = dict(collections.Counter(r['bot'] for r in rows if r['a']['flags']['followups'] >= 3))
+    metrics['scope'] = {'bots_scanned': scanned,
+                        'signals': {k: s for k, s in sorted((k, scope_of(v, scanned)) for k, v in sig.items()) if s}}
     with open(os.path.join(out, 'metrics.json'), 'w', encoding='utf-8') as f:
         json.dump(metrics, f, ensure_ascii=False, indent=1)
 
@@ -365,10 +409,12 @@ def report(data, rows, turns, per_bot, excluded, since, until, out, N):
     # ---- samples.md ----
     sec = []
 
-    def section(title, hint, items):
+    def section(title, hint, items, bots=()):
+        """bots：每条样本所属的 bot（和 items 一一对应），用来在标题后标「共性 / 单 bot」。"""
         if not items:
             return
-        sec.append(f'## {title}（{len(items)}）\n\n{hint}\n')
+        tag = scope_tag(scope_of(collections.Counter(bots), scanned), scanned) if bots else ''
+        sec.append(f'## {title}（{len(items)}）{tag}\n\n{hint}\n')
         for line in items[:N]:
             sec.append(line)
         sec.append('')
@@ -377,42 +423,60 @@ def report(data, rows, turns, per_bot, excluded, since, until, out, N):
         return f"- `{bd.short(r['tid'])}` {bd.fmt_ts(r['ts'])} {r['bot']} · {clip(r['title'], 50)}"
 
     by = lambda k: [r for r in rows if r['a']['flags'][k]]
-    section('参数名漏进正文', '机制层：t3bot 命令拼接。', [f"{head(r)}\n  > {clip(r['a']['leaks'][0]['text'], 160)}" for r in by('flag_leak')])
-    section('疑似被 shell 吞掉的内联代码', '机制层：派活文本经 shell 参数传递。对照 chain.py 看命令原文确认。',
-            [f"{head(r)}\n  > {ctx(SWALLOWED, r['a']['swallowed'][0]['text'], 60)}" for r in by('swallowed')])
-    section('命令里有会被 shell 展开的字符', '机制层隐患：反引号或 $( 在双引号里，内容会被当命令执行或吞掉。',
-            [f"{head(r)} · {','.join(shell_risk(r['a']['risky'][0]['cmd']['input']))}" for r in by('shell_risk')])
-    section('重复派发', '机制层或流程层：失败后没确认上一次状态就重派。', [f"- `{bd.short(a['tid'])}` → `{bd.short(b['tid'])}` {bd.fmt_ts(b['ts'])} {b['bot']} · {clip(b['title'], 50)}" for a, b in dups])
-    section('bot 自己加的设计取值', '约束层：用户原话里没有、bot 写进派活的类名 / 像素 / 色值。看用户之后是否推翻。',
-            [f"{head(r)} · {' '.join(r['a']['tokens'][:10])}\n  原话：{clip(r['a']['src'], 120)}" for r in sorted(by('tokens_added'), key=lambda r: -r['a']['flags']['tokens_added'])])
-    section('原话被翻译', '约束层：中文原话被改写成英文派活，语气和审美线索丢失。',
-            [f"{head(r)} · 原话保留 {r['a']['kept']}\n  原话：{clip(r['a']['src'], 120)}" for r in by('translated')])
-    section('截图没转给子线程', '机制层（CLI 不支持附件）或约束层（bot 没带）：用户发了图，子线程没收到。',
-            [f"{head(r)} · 用户 {r['a']['src_imgs']} 张 / 转发 {r['a']['fwd_imgs']} 张" for r in by('imgs_dropped')])
-    section('碎片化追加', '流程层：追加 ≥3 次，子线程只看得到增量。看是否该用 --fresh 重写完整规格或另开线程。',
-            [f"{head(r)} · 追加 {r['a']['flags']['followups']} 次，其中纠正 {r['a']['flags']['corr_forwarded']} 次" for r in rows if r['a']['flags']['followups'] >= 3])
-    section('用户的纠正被转发成返工', '约束层 / 验收：用户看结果后纠正，bot 转发给子线程。归因看最初派活缺了什么、多了什么。',
-            [f"{head(r)}\n  用户：{clip(r['a']['corr_fwd'][0]['source'][0]['text'], 140)}" for r in by('corr_forwarded')])
-    section('用户绕过 bot 直接进子线程', '约束层：bot 漏了隐含约束，用户只好自己补。',
-            [f"{head(r)}\n  用户：{clip(r['a']['user_direct'][0]['text'], 140)}" for r in by('user_direct')])
-    section('转达批准没带原话', '信任边界：子线程无法确认批准来自用户。', [f"{head(r)}\n  > {ctx(APPROVAL, r['a']['approvals'][0]['text'], 50)}" for r in by('approval_no_quote')])
-    section('子线程拒绝执行转来的指令', '信任边界：看是缺原话引用，还是确实不该执行。', [f"{head(r)}\n  > {ctx(REFUSAL, r['a']['refusals'][0]['text'])}" for r in by('refusal')])
-    section('子线程交付时自称没验证', '验收：最后一条回复承认没在目标环境看过效果。', [f"{head(r)}\n  > {ctx(UNVERIFIED, r['a']['asst_last'])}" for r in by('unverified')])
-    section('对不上派活命令的消息', '口径：bot_data 没把派活消息对上 t3bot 命令，这些链路的原话缺失；数量多就先修脚本。',
-            [head(r) for r in by('unmatched')])
+
+    def rsec(title, hint, rs, fmt):
+        """按线程行出样本：标题后的范围标注按这些行所属的 bot 算。"""
+        section(title, hint, [fmt(r) for r in rs], [r['bot'] for r in rs])
+
+    rsec('参数名漏进正文', '机制层：t3bot 命令拼接。', by('flag_leak'), lambda r: f"{head(r)}\n  > {clip(r['a']['leaks'][0]['text'], 160)}")
+    rsec('疑似被 shell 吞掉的内联代码', '机制层：派活文本经 shell 参数传递。对照 chain.py 看命令原文确认。',
+         by('swallowed'), lambda r: f"{head(r)}\n  > {ctx(SWALLOWED, r['a']['swallowed'][0]['text'], 60)}")
+    rsec('命令里有会被 shell 展开的字符', '机制层隐患：反引号或 $( 在双引号里，内容会被当命令执行或吞掉。',
+         by('shell_risk'), lambda r: f"{head(r)} · {','.join(shell_risk(r['a']['risky'][0]['cmd']['input']))}")
+    section('重复派发', '机制层或流程层：失败后没确认上一次状态就重派。',
+            [f"- `{bd.short(a['tid'])}` → `{bd.short(b['tid'])}` {bd.fmt_ts(b['ts'])} {b['bot']} · {clip(b['title'], 50)}" for a, b in dups],
+            [b['bot'] for _, b in dups])
+    rsec('bot 自己加的设计取值', '约束层：用户原话里没有、bot 写进派活的类名 / 像素 / 色值。看用户之后是否推翻。',
+         sorted(by('tokens_added'), key=lambda r: -r['a']['flags']['tokens_added']),
+         lambda r: f"{head(r)} · {' '.join(r['a']['tokens'][:10])}\n  原话：{clip(r['a']['src'], 120)}")
+    rsec('原话被翻译', '约束层：中文原话被改写成英文派活，语气和审美线索丢失。',
+         by('translated'), lambda r: f"{head(r)} · 原话保留 {r['a']['kept']}\n  原话：{clip(r['a']['src'], 120)}")
+    rsec('截图没转给子线程', '机制层（CLI 不支持附件）或约束层（bot 没带）：用户发了图，子线程没收到。',
+         by('imgs_dropped'), lambda r: f"{head(r)} · 用户 {r['a']['src_imgs']} 张 / 转发 {r['a']['fwd_imgs']} 张")
+    rsec('碎片化追加', '流程层：追加 ≥3 次，子线程只看得到增量。看是否该用 --fresh 重写完整规格或另开线程。',
+         [r for r in rows if r['a']['flags']['followups'] >= 3],
+         lambda r: f"{head(r)} · 追加 {r['a']['flags']['followups']} 次，其中纠正 {r['a']['flags']['corr_forwarded']} 次")
+    rsec('用户的纠正被转发成返工', '约束层 / 验收：用户看结果后纠正，bot 转发给子线程。归因看最初派活缺了什么、多了什么。',
+         by('corr_forwarded'), lambda r: f"{head(r)}\n  用户：{clip(r['a']['corr_fwd'][0]['source'][0]['text'], 140)}")
+    rsec('用户绕过 bot 直接进子线程', '约束层：bot 漏了隐含约束，用户只好自己补。',
+         by('user_direct'), lambda r: f"{head(r)}\n  用户：{clip(r['a']['user_direct'][0]['text'], 140)}")
+    rsec('转达批准没带原话', '信任边界：子线程无法确认批准来自用户。',
+         by('approval_no_quote'), lambda r: f"{head(r)}\n  > {ctx(APPROVAL, r['a']['approvals'][0]['text'], 50)}")
+    rsec('子线程拒绝执行转来的指令', '信任边界：看是缺原话引用，还是确实不该执行。',
+         by('refusal'), lambda r: f"{head(r)}\n  > {ctx(REFUSAL, r['a']['refusals'][0]['text'])}")
+    rsec('子线程交付时自称没验证', '验收：最后一条回复承认没在目标环境看过效果。',
+         by('unverified'), lambda r: f"{head(r)}\n  > {ctx(UNVERIFIED, r['a']['asst_last'])}")
+    rsec('对不上派活命令的消息', '口径：bot_data 没把派活消息对上 t3bot 命令，这些链路的原话缺失；数量多就先修脚本。',
+         by('unmatched'), head)
     obs = [t for t in turns if t[2] == 'obs']
-    section('用户追问进度 / 没回复', '机制层：bot 回合失败、卡住或没回。结合 bot_turn_failed 看。', [f"- {bd.fmt_ts(t[0])} {t[1]}：{clip(t[4], 120)}" for t in obs])
+    section('用户追问进度 / 没回复', '机制层：bot 回合失败、卡住或没回。结合 bot_turn_failed 看。',
+            [f"- {bd.fmt_ts(t[0])} {t[1]}：{clip(t[4], 120)}" for t in obs], [t[1] for t in obs])
     with open(os.path.join(out, 'samples.md'), 'w', encoding='utf-8') as f:
         f.write(f"# bot-retro 样本 {metrics['window']['since']} → {metrics['window']['until']}\n\n"
-                f"每类最多 {N} 条，`chain.py <线程短 id>` 看完整链路。\n\n" + '\n'.join(sec))
+                f"每类最多 {N} 条，`chain.py <线程短 id>` 看完整链路。标题后〔〕是范围预标注（本期扫了 {scanned} 个 bot）："
+                f"共性·所有 bot / 共性·跨多个 bot / 单 bot，后面是各 bot 的命中数；归因后以人工判断为准。\n\n" + '\n'.join(sec))
 
     t = metrics['total']
     print(f"窗口 {metrics['window']['since']} → {metrics['window']['until']}；bot {len(per_bot)} 个，子线程 {t['dispatches']}"
           f"（来自用户 {t['from_user']}，跨回合推断 {t['from_user_inferred']}），"
           f"用户消息 {sum(p['user_msgs'] for p in per_bot.values())}，排除复盘线程 {len(excluded)}")
+    sigs = metrics['scope']['signals']
     for k, v in (t.get('rates_per_10_dispatches') or {}).items():
         if v:
-            print(f'  {k}: {v} / 10 次派活')
+            print(f'  {k}: {v} / 10 次派活  {scope_tag(sigs.get(k), scanned)}')
+    for k in ('duplicate_dispatches', 'bot_turn_failed', 'bot_turn_no_reply', 't3bot_cmd_failed', 'user_corr_pre', 'user_obs_pre'):
+        if sigs.get(k):
+            print(f"  {k}: {sum(sigs[k]['bots'].values())} 次  {scope_tag(sigs[k], scanned)}")
     print(f'产物：{out}')
 
 
