@@ -2,16 +2,16 @@
 """判断这一期复盘要不要顺带评估复盘本身（references/tune.md），每两期一次。
 
 用法: python3 -I tune_due.py [--week 2026-W03]     # 缺省取当前 ISO 周
-口径: RETRO_DIR 默认 $RSTACK_HOME/retro（RSTACK_HOME 默认 ~/.rstack）。
-      上次评估 = $RETRO_DIR/ledger/tune-log.md 里最近一个形如「2026-W03 评估」的标题；
+口径: AGENT_RETRO_DIR 默认 $RSTACK_HOME/agent-retro（RSTACK_HOME 默认 ~/.rstack）。
+      上次评估 = $AGENT_RETRO_DIR/ledger/tune-log.md 里最近一个形如「2026-W03 评估」的标题；
       之后已写完 retro.md 的期数（不含本期）+ 本期 >= 2 就到期；从没评估过则从第一期算。
       目录名不是 <年>-W<周>[小写字母] 的（如 2026-W03-draft、备份目录）不计。
 输出: 一行 DUE / NOT_DUE 加依据。只读。
 """
 import argparse, datetime, glob, os, re
 
-RETRO = os.path.expanduser(os.environ.get("RETRO_DIR")
-                           or os.path.join(os.environ.get("RSTACK_HOME") or "~/.rstack", "retro"))
+RETRO = os.path.expanduser(os.environ.get("AGENT_RETRO_DIR")
+                           or os.path.join(os.environ.get("RSTACK_HOME") or "~/.rstack", "agent-retro"))
 LOG = os.path.join(RETRO, "ledger", "tune-log.md")
 EVERY = 2
 

@@ -12,7 +12,7 @@ argument-hint: "[起始时间，默认接上期的 until] [--bot 名字]"
 配置在 `$RSTACK_HOME/config/bot-retro.json`（`BOT_RETRO_CONFIG` 可指定别的文件，格式见 `config.example.json`）。
 T3 数据目录默认 `${T3CODE_HOME:-~/.t3}/userdata`，可用 `T3_USERDATA` 或配置的 `t3_userdata` 改。方法论的来由见 `DESIGN.md`。
 
-和 `weekly-retro` 的分工：weekly-retro 看 agent 怎么用工具；bot-retro 看一个 agent（bot）把用户的话转给另一个 agent（子线程）时，
+和 `agent-retro` 的分工：agent-retro 看 agent 怎么用工具；bot-retro 看一个 agent（bot）把用户的话转给另一个 agent（子线程）时，
 中间丢了什么、加了什么、传坏了什么。两边的补丁不重复提。
 
 ## 原则

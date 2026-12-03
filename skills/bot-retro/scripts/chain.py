@@ -25,7 +25,7 @@ def _load(name, path):
 
 
 bd = _load('bot_data', os.path.join(HERE, 'bot_data.py'))
-paths = _load('rstack_paths', os.path.join(HERE, '..', '..', 'weekly-retro', 'scripts', 'rstack_paths.py'))
+paths = _load('rstack_paths', os.path.join(HERE, '..', '..', 'agent-retro', 'scripts', 'rstack_paths.py'))
 
 
 def config():

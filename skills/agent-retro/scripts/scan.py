@@ -7,8 +7,8 @@
   <out>/samples.md    每类样本，按会话轮流取，避免被单个会话占满
   <out>/turns.tsv     窗口内所有短的用户消息（时间 / 来源 / 会话 / 标签 / 原文），介入判读以它为准
 指标口径改动要同步改 METRICS_VERSION 并写进 tune-log，否则跨周对比失真。
-环境相关的配置（常用 CLI、速查技能、流程领域表、反复出现的 ID 形状、补充的介入说法）放在 $RETRO_CONFIG，
-默认 $RSTACK_HOME/config/retro.json（私有，不进仓库），格式见 config.example.json；没有配置文件时用下面的通用默认值。
+环境相关的配置（常用 CLI、速查技能、流程领域表、反复出现的 ID 形状、补充的介入说法）放在 $AGENT_RETRO_CONFIG，
+默认 $RSTACK_HOME/config/agent-retro.json（私有，不进仓库），格式见 config.example.json；没有配置文件时用下面的通用默认值。
 环境相关的正则和事例只写进私有配置；公开仓库里只改通用机制。
 """
 import argparse, collections, datetime as dt, glob, importlib.util, json, os, re, sys
@@ -28,13 +28,13 @@ METRICS_VERSION = 7
 # v6: 兼容自定义会话目录和新版 Hook 日志，补计委派提醒，移除环境专用的流程排除项
 # v7: 新增 Antigravity（agy）会话（ag: 前缀，排除 nesting_depth > 0 的子代理会话）；sessions 多一项 agy，
 #     user_turns / tool_calls 等计数含 agy，跨期比较时看 rates，或减去 agy 部分再和 v6 比
-RETRO_DIR = paths.RETRO_DIR
+AGENT_RETRO_DIR = paths.AGENT_RETRO_DIR
 
 def load_config():
-    configured = os.environ.get('RETRO_CONFIG')
-    path = os.path.expanduser(configured) if configured else os.path.join(paths.CONFIG_DIR, 'retro.json')
+    configured = os.environ.get('AGENT_RETRO_CONFIG')
+    path = os.path.expanduser(configured) if configured else os.path.join(paths.CONFIG_DIR, 'agent-retro.json')
     if not os.path.exists(path):
-        if configured: sys.exit(f'RETRO_CONFIG 指定的配置文件不存在：{path}')
+        if configured: sys.exit(f'AGENT_RETRO_CONFIG 指定的配置文件不存在：{path}')
         return {}
     try:
         with open(path, encoding='utf-8') as f: cfg = json.load(f)
@@ -73,8 +73,8 @@ AG_DENY = re.compile(r'permission check failed|denied by|Permission prompt|rejec
 # 统计 `<cli> <子命令> --help` 的 CLI 列表：填你常用、且有速查技能覆盖的那几个
 HELP_CLIS = CFG.get('help_clis') or ['gh', 'kubectl', 'docker', 'aws', 'gcloud']
 HELP = re.compile(r'((?:' + '|'.join(map(re.escape, HELP_CLIS)) + r')\s+[\w+.-]+(?:\s+[\w+.-]+)?)\s+(?:--help|-h\b)')
-RETRO_RUN = re.compile(r"""weekly-retro/scripts/(?:scan|replay)\.py(?:\\?['"])?\s+--""")
-RETRO_CMD = re.compile(r'<command-name>/?weekly-retro</command-name>')
+RETRO_RUN = re.compile(r"""(?:agent|weekly)-retro/scripts/(?:scan|replay)\.py(?:\\?['"])?\s+--""")
+RETRO_CMD = re.compile(r'<command-name>/?(?:agent|weekly)-retro</command-name>')
 SKILL_PATH = re.compile(r'skills/([\w-]+)/(?:SKILL\.md|scripts/[\w.-]+)')
 CHEATSHEET = CFG.get('cheatsheet_skill')  # CLI 速查技能名；help 会话里加载过它的比例说明速查有没有被用上
 SKIP_USER = ('<', '[Request', 'Base directory for this skill', 'This session is being continued', 'Delegated task', '# AGENTS.md', 'Context handoff', '[Historical')
@@ -236,11 +236,11 @@ class Acc:
         for m in SKILL_PATH.finditer(cmd): self.skill(m.group(1), src)
 
 def retro_start(path):
-    """复盘会话 = 用户用 /weekly-retro 发起，或会话里真的执行过扫描 / 回放脚本。返回第一次发起的时间戳，
+    """复盘会话 = 用户用 /agent-retro（改名前叫 /weekly-retro）发起，或会话里真的执行过扫描 / 回放脚本。返回第一次发起的时间戳，
     之后的记录不计（它们引用的例子会被重复计数），之前的正常开发照常统计。只读过、改过技能文件的会话不算。"""
     try:
         for line in open(path, errors='ignore'):
-            if 'weekly-retro' not in line: continue
+            if 'agent-retro' not in line and 'weekly-retro' not in line: continue
             try: d = json.loads(line)
             except Exception: continue
             p = d.get('payload') or {}; c = (d.get('message') or {}).get('content') or p.get('content'); hit = False
@@ -254,10 +254,10 @@ def retro_start(path):
     return None
 
 def agy_retro_start(path):
-    """agy 版的 retro_start：用户以 /weekly-retro 开头发起，或 run_command 执行过扫描 / 回放脚本。"""
+    """agy 版的 retro_start：用户以 /agent-retro 开头发起，或 run_command 执行过扫描 / 回放脚本。"""
     try:
         for kind, x, a, b in agy.steps(path):
-            if (kind == 'user' and re.match(r'/?weekly-retro\b', a.strip())) or \
+            if (kind == 'user' and re.match(r'/?(?:agent|weekly)-retro\b', a.strip())) or \
                (kind == 'call' and RETRO_RUN.search(agy.command(a, b) or '')): return x or 0
     except OSError: pass
     return None
@@ -386,14 +386,14 @@ KEYS = ('self_correction', 'intervention_correction', 'intervention_observabilit
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--since', required=True); ap.add_argument('--until')
-    ap.add_argument('--out', help='报告目录，默认 $RETRO_DIR/<年>-W<周>（RETRO_DIR 默认 $RSTACK_HOME/retro）；不能指向 rstack 仓库内')
+    ap.add_argument('--out', help='报告目录，默认 $AGENT_RETRO_DIR/<年>-W<周>（AGENT_RETRO_DIR 默认 $RSTACK_HOME/agent-retro）；不能指向 rstack 仓库内')
     ap.add_argument('--include-retro', action='store_true', help='不排除复盘会话（默认丢掉发起复盘之后的记录：它们引用的例子会被重复计数）')
     a = ap.parse_args()
     since = dt.datetime.fromisoformat(a.since).timestamp()
     until = dt.datetime.fromisoformat(a.until).timestamp() if a.until else dt.datetime.now().timestamp()
     if a.out is None:
         year, week, _ = dt.datetime.fromtimestamp(until).isocalendar()
-        a.out = os.path.join(RETRO_DIR, f'{year}-W{week:02d}')
+        a.out = os.path.join(AGENT_RETRO_DIR, f'{year}-W{week:02d}')
     paths.refuse_repo_out(a.out)  # 扫描前就拦，别白跑一遍
     A = Acc(); W = (since, until)
     claude = os.path.expanduser(os.environ.get('CLAUDE_CONFIG_DIR') or '~/.claude')

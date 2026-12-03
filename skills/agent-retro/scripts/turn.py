@@ -32,7 +32,7 @@ def _load(name):
 def agy_brains():
     """和 scan.py 一样读私有配置里的 agy_brain_dirs；配置读不了就只用默认目录和 AGY_BRAIN_DIRS。"""
     agy, paths = _load('agy_log'), _load('rstack_paths')
-    cfg_path = os.path.expanduser(os.environ.get('RETRO_CONFIG') or os.path.join(paths.CONFIG_DIR, 'retro.json'))
+    cfg_path = os.path.expanduser(os.environ.get('AGENT_RETRO_CONFIG') or os.path.join(paths.CONFIG_DIR, 'agent-retro.json'))
     try:
         with open(cfg_path, encoding='utf-8') as f:
             cfg = json.load(f)

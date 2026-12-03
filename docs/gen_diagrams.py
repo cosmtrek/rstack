@@ -143,8 +143,8 @@ def claude_lead():
     return s.render()
 
 
-def weekly_retro():
-    s = SVG(1000, 962, "weekly-retro：每周复盘，把 agent 的错误变成环境资产")
+def agent_retro():
+    s = SVG(1000, 962, "agent-retro：每周复盘，把 agent 的错误变成环境资产")
     # 输入
     s.group(38, 45, 180, 270, "输入 · 本机会话记录", GRAY)
     for i, (t, a) in enumerate([("Claude 会话", "所有仓库与 worktree"), ("Codex 会话", "含派出去的子任务"),
@@ -255,4 +255,4 @@ if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent
     out.mkdir(parents=True, exist_ok=True)
     (out / "claude-lead.svg").write_text(claude_lead(), encoding="utf-8")
-    (out / "weekly-retro.svg").write_text(weekly_retro(), encoding="utf-8")
+    (out / "agent-retro.svg").write_text(agent_retro(), encoding="utf-8")

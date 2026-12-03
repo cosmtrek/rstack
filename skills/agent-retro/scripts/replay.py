@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""用全新的只读 Codex 会话运行 $RETRO_DIR/replays/*.json，并按预期结论判分。
+"""用全新的只读 Codex 会话运行 $AGENT_RETRO_DIR/replays/*.json，并按预期结论判分。
 
-RETRO_DIR 默认 $RSTACK_HOME/retro（RSTACK_HOME 默认 ~/.rstack）。--out 不能指向 rstack 仓库内。
+AGENT_RETRO_DIR 默认 $RSTACK_HOME/agent-retro（RSTACK_HOME 默认 ~/.rstack）。--out 不能指向 rstack 仓库内。
 """
 import argparse
 import concurrent.futures
@@ -17,7 +17,7 @@ from pathlib import Path
 _spec = importlib.util.spec_from_file_location('rstack_paths', Path(__file__).resolve().parent / 'rstack_paths.py')
 paths = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(paths)
-RETRO_DIR = Path(paths.RETRO_DIR)
+AGENT_RETRO_DIR = Path(paths.AGENT_RETRO_DIR)
 PREFIX = ('这是一道只读回放题。只读取作答所需的材料，禁止修改文件、提交推送、调用写接口或发消息。'
           '可以按全局约定使用已安装的技能。用一段话给出结论和依据。\n\n')
 
@@ -85,7 +85,7 @@ def run(q, out, model, effort):
 def load_questions(parser):
     questions = []
     ids = set()
-    for path in sorted((RETRO_DIR / 'replays').glob('*.json')):
+    for path in sorted((AGENT_RETRO_DIR / 'replays').glob('*.json')):
         try:
             q = json.loads(path.read_text(encoding='utf-8'))
             if not re.fullmatch(r'[A-Za-z0-9_-]+', q['id']) or q['id'] in ids:
@@ -124,14 +124,14 @@ def main():
         selected = set(args.only.split(','))
         missing = selected - {q['id'] for q in questions}
         if missing:
-            parser.error(f'找不到题号 {", ".join(sorted(missing))}。请检查 $RETRO_DIR/replays，或用 --example 试跑。')
+            parser.error(f'找不到题号 {", ".join(sorted(missing))}。请检查 $AGENT_RETRO_DIR/replays，或用 --example 试跑。')
         questions = [q for q in questions if q['id'] in selected]
     for q in questions:
         if q.get('paused'):
             print(f"SKIP {q['id']}（paused）：{q['paused']}")
     questions = [q for q in questions if not q.get('paused')]
     if not args.example and not questions:
-        print('没有可跑的题。可用 --example 试跑，或在 $RETRO_DIR/replays 添加题目。')
+        print('没有可跑的题。可用 --example 试跑，或在 $AGENT_RETRO_DIR/replays 添加题目。')
         return 0
     if not shutil.which('codex'):
         parser.error('找不到 codex，请安装并登录 Codex CLI。')

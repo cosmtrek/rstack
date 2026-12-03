@@ -1,14 +1,14 @@
 # 评估复盘本身
 
-什么时候做：weekly-retro 第 1 步跑 `scripts/tune_due.py` 显示到期时（每两期一次）自动做第 1、2 节；用户说「看看复盘效果怎么样」
+什么时候做：agent-retro 第 1 步跑 `scripts/tune_due.py` 显示到期时（每两期一次）自动做第 1、2 节；用户说「看看复盘效果怎么样」
 「优化下复盘技能」时不管到没到期都做。第 3 节的改动一律等用户确认。
 
-输入：`$RETRO_DIR` 下各期的 `retro.md`、`replays/summary.json` 和 `metrics.jsonl`；`$RETRO_DIR/ledger/` 下的 `changes.md`、`tune-log.md`；
+输入：`$AGENT_RETRO_DIR` 下各期的 `retro.md`、`replays/summary.json` 和 `metrics.jsonl`；`$AGENT_RETRO_DIR/ledger/` 下的 `changes.md`、`tune-log.md`；
 还有 hook 命中日志 `$RSTACK_HOME/state/hooks/hits.jsonl`（`RSTACK_HOME` 默认 `~/.rstack`）。
 
 改的对象分两边：
-- **私有**（`$RSTACK_HOME`，不进仓库）：扫描配置 `config/retro.json`（含补充的介入正则 `user_corr` / `user_obs` / `empty_ok`、`flow_skip`）、
-  守卫规则 `config/guard_rules.json`、个人回放集和台账（`$RETRO_DIR/replays/`、`$RETRO_DIR/ledger/`）。环境相关的规则、正则、事例只改这里。
+- **私有**（`$RSTACK_HOME`，不进仓库）：扫描配置 `config/agent-retro.json`（含补充的介入正则 `user_corr` / `user_obs` / `empty_ok`、`flow_skip`）、
+  守卫规则 `config/guard_rules.json`、个人回放集和台账（`$AGENT_RETRO_DIR/replays/`、`$AGENT_RETRO_DIR/ledger/`）。环境相关的规则、正则、事例只改这里。
 - **公开**（rstack 仓库）：本技能的 `SKILL.md`、本文件、`scripts/` 下的脚本、`hooks/` 的匹配机制。只放通用机制和修复，不带具体事例。
 
 ## 1. 评估复盘效果（只读，到期自动做）
@@ -35,13 +35,13 @@
 
 每个调整对应评估里的一个具体问题，不为假设的需要加东西。能删就删：长期为 0 的指标、没人看的步骤、零命中的 hook、没有区分度的回放题。
 
-- 改了指标口径，就把 `METRICS_VERSION` 加 1，在 `$RETRO_DIR/ledger/tune-log.md` 写明前后不能直接比较，必要时重跑基线。
-  只改 `retro.json` 的补充正则不动版本号，但同样在 `tune-log.md` 记一笔，跨期对比时知道口径变过。
+- 改了指标口径，就把 `METRICS_VERSION` 加 1，在 `$AGENT_RETRO_DIR/ledger/tune-log.md` 写明前后不能直接比较，必要时重跑基线。
+  只改 `agent-retro.json` 的补充正则不动版本号，但同样在 `tune-log.md` 记一笔，跨期对比时知道口径变过。
 - 技能保持简短，只写判断依据和边界。
 
-评估结论和调整方案并进 weekly-retro 第 6 步的确认表（单列一组「复盘本身」），和本期发现一起给用户逐条确认。没有要调整的也写一行结论。
+评估结论和调整方案并进 agent-retro 第 6 步的确认表（单列一组「复盘本身」），和本期发现一起给用户逐条确认。没有要调整的也写一行结论。
 
-做完评估就在 `$RETRO_DIR/ledger/tune-log.md` 追加一条，标题写成 `## <日期>（<年>-W<周> 评估）`，`tune_due.py` 靠这个标题算下次到期；
+做完评估就在 `$AGENT_RETRO_DIR/ledger/tune-log.md` 追加一条，标题写成 `## <日期>（<年>-W<周> 评估）`，`tune_due.py` 靠这个标题算下次到期；
 用户驳回全部调整也要记。
 
 ## 3. 落地（用户确认后）

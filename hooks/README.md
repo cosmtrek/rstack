@@ -21,11 +21,11 @@
 - **出错放行**：脚本任何异常都 exit 0；settings 里 timeout 5 秒。
 - **上线前回放**：新增或修改规则后，拿最近一周 transcript 里的全部 Bash 命令回放一遍，确认只命中该拦的。
 - **只放用户级**：不改仓库或插件的 hook；个人 hook 不抢别人的拒绝权。
-- **记日志**：每次命中写 `$RSTACK_HOME/state/hooks/hits.jsonl`（rule / decision / session / selftest，不保存命令原文和工作目录）。weekly-retro 统计命中次数、
+- **记日志**：每次命中写 `$RSTACK_HOME/state/hooks/hits.jsonl`（rule / decision / session / selftest，不保存命令原文和工作目录）。agent-retro 统计命中次数、
   豁免比例（≈误拦率）、连续零命中；误拦高就改，长期零命中就删。
 - **自测**：每条规则带一个 `selftest` 命令（用 `false &&` 短路、带 `# retro-selftest` 标记），`python3 -I pretool_guard.py --selftests`
-  列出当前生效规则的自测命令；weekly-retro 每期用 Bash 工具逐条跑一次，期望被拦并写日志；扫描时记为 `<rule>:selftest`，不算真实命中。
-- **来源**：每条规则记一行来源（哪一期复盘、什么问题），方便以后判断还要不要留。私有规则的来源记在私有台账（`$RSTACK_HOME/retro/ledger/changes.md`），
+  列出当前生效规则的自测命令；agent-retro 每期用 Bash 工具逐条跑一次，期望被拦并写日志；扫描时记为 `<rule>:selftest`，不算真实命中。
+- **来源**：每条规则记一行来源（哪一期复盘、什么问题），方便以后判断还要不要留。私有规则的来源记在私有台账（`$RSTACK_HOME/agent-retro/ledger/changes.md`），
   下表只列内置示例。
 
 | id | 决策 | 拦什么 | 来源 |

@@ -5,10 +5,10 @@
 - 默认 decision=ask；只有「一定会失败」的操作才 deny。
 - 匹配写窄；命令里带 `# confirmed-by-user` 视为用户已确认，直接放行（仍记日志）。
 - 出错就放行：任何异常都 exit 0，不影响正常命令。
-- 每次命中写一行到 $RSTACK_HOME/state/hooks/hits.jsonl（RSTACK_HOME 默认 ~/.rstack），供 weekly-retro 统计命中率和误拦率。
+- 每次命中写一行到 $RSTACK_HOME/state/hooks/hits.jsonl（RSTACK_HOME 默认 ~/.rstack），供 agent-retro 统计命中率和误拦率。
 - 规则来源：$RSTACK_RULES 指定的 JSON 文件，否则 $RSTACK_HOME/config/guard_rules.json；都没有（或读不了）就用下面的内置示例。
   环境相关的规则只写进私有文件，不进公开仓库。格式见 guard_rules.example.json。
-- `--selftests`：逐行打印当前生效规则的 selftest 命令，供 weekly-retro 每期自测。
+- `--selftests`：逐行打印当前生效规则的 selftest 命令，供 agent-retro 每期自测。
 """
 import json, os, re, sys, time
 
@@ -24,7 +24,7 @@ EXAMPLE_RULES = [
         "decision": "ask",
         "reason": "要强推 main / master，会覆盖远端别人的提交。先 git fetch 看远端比本地多了哪些提交；"
                   "确认要覆盖，在命令末尾加 `# confirmed-by-user` 重跑。",
-        # weekly-retro 每期用 Bash 工具跑一次，期望被拦且写日志；false 短路，hook 失效也不会真执行
+        # agent-retro 每期用 Bash 工具跑一次，期望被拦且写日志；false 短路，hook 失效也不会真执行
         "selftest": "false && git push --force origin main  # retro-selftest",
     },
     {

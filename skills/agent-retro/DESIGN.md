@@ -1,4 +1,4 @@
-# weekly-retro 设计笔记
+# agent-retro 设计笔记
 
 `SKILL.md` 是「怎么做」，这里是「为什么这么做」。内容来自连续几期真实复盘的台账（`ledger/changes.md`）和对复盘本身的评估
 （`ledger/tune-log.md`），去掉了具体会话、业务名和人名，只留下可迁移的结论。

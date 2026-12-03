@@ -32,7 +32,7 @@ def _load(name, path):
 
 
 bd = _load('bot_data', os.path.join(HERE, 'bot_data.py'))
-paths = _load('rstack_paths', os.path.join(HERE, '..', '..', 'weekly-retro', 'scripts', 'rstack_paths.py'))
+paths = _load('rstack_paths', os.path.join(HERE, '..', '..', 'agent-retro', 'scripts', 'rstack_paths.py'))
 
 METRICS_VERSION = 1
 BOT_RETRO_DIR = os.path.expanduser(os.environ.get('BOT_RETRO_DIR') or os.path.join(paths.RSTACK_HOME, 'bot-retro'))
@@ -88,7 +88,7 @@ UNVERIFIED = extend(r'(?:没|未)(?:有)?在.{0,8}(?:真机|模拟器|手机上|
                     r"|not (?:yet )?(?:verified|tested|checked) on (?:a |the )?(?:device|simulator|phone|mobile)"
                     r'|could(?:n\'t| not) (?:take|capture) (?:a )?screenshot|without (?:a )?(?:device|simulator) (?:check|run)', 'unverified', re.I)
 # 复盘线程本身（分析 bot 会话的）不计，避免引用的旧案例被算成本期异常
-RETRO_THREAD = extend(r'bot-retro|weekly-retro|(?:分析|复盘).{0,12}bot.{0,8}(?:历史)?(?:会话|聊天)', 'retro_thread', re.I)
+RETRO_THREAD = extend(r'bot-retro|agent-retro|weekly-retro|(?:分析|复盘).{0,12}bot.{0,8}(?:历史)?(?:会话|聊天)', 'retro_thread', re.I)
 CJK = re.compile(r'[㐀-鿿]')
 
 
