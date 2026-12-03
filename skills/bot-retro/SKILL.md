@@ -1,6 +1,6 @@
 ---
 name: bot-retro
-description: 定期复盘 T3 Code bot 的派活链路（用户原话 → bot 转述 → 子线程执行 → bot 验收 → 用户），读 bots.sqlite 和 statev2.sqlite，跑固定指标，在异常样本处还原整条链路做归因，把问题分成「机制层 bug（交给 t3code 修）」和「约束 / 流程层补丁（改 bot role、For workers 段、共享技能）」，每条标明是共性（多个 / 所有 bot）还是单 bot 问题，经用户确认后由复盘会话直接调用 t3bot 向目标 bot 发起修改（role 改动在 bot 聊天里出审批卡片）并记账，下期回填效果。用户说 /bot-retro、「复盘下 bot」「看看 bot 派活有什么问题」「bot 最近转述得怎么样」，或想知道某个 bot 为什么老要返工时使用。
+description: 定期复盘 T3 Code bot 的派活链路（用户原话 → bot 转述 → 子线程执行 → bot 验收 → 用户），读 bots.sqlite 和 statev2.sqlite，跑固定指标，在异常样本处还原整条链路做归因，把问题分成「机制层 bug（交给 t3code 修）」和「约束 / 流程层补丁（改 bot role、For workers 段、共享技能）」，每条标明是共性（多个 / 所有 bot）还是单 bot 问题，经用户确认后由复盘会话直接调用 t3bot 向目标 bot 发起修改（role 改动在 bot 聊天里出审批卡片）并记账，下期回填效果；顺带只读体检各 bot 的 workspace（role、memory、notes、技能、事项），给出整理建议。用户说 /bot-retro、「复盘下 bot」「看看 bot 派活有什么问题」「bot 最近转述得怎么样」，或想知道某个 bot 为什么老要返工、想「体检下 bot 的 workspace」时使用。
 argument-hint: "[起始时间，默认接上期的 until] [--bot 名字]"
 ---
 
@@ -51,6 +51,15 @@ T3 数据目录默认 `${T3CODE_HOME:-~/.t3}/userdata`，可用 `T3_USERDATA` �
     `dominant` 非空说明虽然多个 bot 都有，但一个 bot 占了八成以上，多半按单 bot 处理。`samples.md` 每节标题后的〔〕、终端汇总也带同样的标注。
     这只是按命中数的预标注，派活量不同的 bot 要结合各自的 `rates_per_10_dispatches` 看。
   - 配置漂移：各 bot 的 `bot_model`、`bot_options`、`thread_model`、`role_chars`，以及 role 变更的审批情况 `role_changes_approved` / `_pending` / `_rejected`。和上期不一样的，在 `retro.md` 里写一句。
+- **workspace 体检**：`python3 -I "$BR/scripts/workspace.py"`（`--bot` 同上），只读检查每个 bot 的 role、memory、`notes/`、`skills/` 和 items，
+  产物 `workspace.md` / `workspace.json` 写进本期目录。看这几类建议：
+  - role：缺 `## For workers`、规则放错段（子线程该做的写在主规则里，或 bot 的动作写进了 For workers）、疑似重复或冲突、接近长度上限；
+  - memory：占 4096B 上限的比例、像行为规则的条目（应写进 role）、带过期日期或「临时 / 目前」的条目；
+  - `notes/`：久没改、体积过大、超出 packet 只列的最新 20 个（旧的 bot 看不到）；
+  - `skills/`：多个 bot 都有的私有技能或几乎相同的 memory（适合升为共享技能或共性规则）、和共享技能同名、没有 description、窗口内没被提到过或引用的路径已不存在（疑似失效）；
+  - items：open / waiting 很久没更新的僵尸事项，附关联子线程状态。
+  这些都是预标注：脚本不删改任何东西。确认是问题的，role 的进第 6 步确认表（按第 5 步分桶），其它的列进 `retro.md` 的「workspace 整理」，
+  由用户决定让 bot 自己整理（在聊天里说一句）还是手动处理。
 - **介入以人工判读为准**：正则只是预标注。通读 `turns.tsv`（用户发给 bot 的全部消息），把纠正、推翻、追问挑出来，没标签的也要看；
   `retro.md` 记判读后的数。漏掉的说法补进配置的 `user_corr` / `user_obs`；只有换个环境也成立的通用说法才改 `scan.py` 的内置正则。
 
@@ -145,6 +154,7 @@ T3 数据目录默认 `${T3CODE_HOME:-~/.t3}/userdata`，可用 `T3_USERDATA` �
 
 - `retro.md`（本期目录）：扫描范围、判读后的介入数、发现、用户决定（包括被驳回的和理由）、观察。发现按范围分两节：
   「共性问题」（每条写涉及哪些 bot 或「所有 bot」）在前，「单 bot 问题」按 bot 分小节在后；每条带五跳卡摘要、落地点和是否已经发起（`applied.jsonl` 里的结果）。
+- `retro.md` 加一节「workspace 整理」：体检里确认过的建议和用户的决定；下期重跑 `workspace.py`，对比 `workspace.json` 看是否处理了。
 - `metrics.json` 加上 `week` 字段，追加到 `$BOT_RETRO_DIR/metrics.jsonl`。
 - `$BOT_RETRO_DIR/ledger/changes.md`：每条改动一行，写明范围（共性 / 单 bot 及目标 bot）、桶、落地位置、判断指标，状态填「待验证」（role 改动还没批准的填「已发起，待批准」）；被驳回的也记一行。
 - 简短汇报：上期改动的效果、本期主要发现、落地了什么、需要用户自己做的事（去哪几个 bot 的聊天里批准 role 改动、转交机制层 brief、升级 t3code）。

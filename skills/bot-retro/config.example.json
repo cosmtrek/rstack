@@ -1,5 +1,5 @@
 {
-  "_comment": "复制到 $RSTACK_HOME/config/bot-retro.json（默认 ~/.rstack，私有不进仓库），或用 BOT_RETRO_CONFIG 指定副本。t3_userdata 是 T3 Code 的 userdata 目录（默认 ${T3CODE_HOME:-~/.t3}/userdata，也可用 T3_USERDATA）；bots 只扫这些 bot（名字或 id，空表示全部）。user_corr / user_obs / design_token / refusal / unverified / retro_thread 是补充正则，和内置的按「或」合并，写字符串或列表都行。t3bot 是 apply.py 用的 bot CLI，默认 <t3_userdata>/bots/bin/t3bot（也可用环境变量 T3BOT），一般不用改。",
+  "_comment": "复制到 $RSTACK_HOME/config/bot-retro.json（默认 ~/.rstack，私有不进仓库），或用 BOT_RETRO_CONFIG 指定副本。t3_userdata 是 T3 Code 的 userdata 目录（默认 ${T3CODE_HOME:-~/.t3}/userdata，也可用 T3_USERDATA）；bots 只扫这些 bot（名字或 id，空表示全部）。user_corr / user_obs / design_token / refusal / unverified / retro_thread 是补充正则，和内置的按「或」合并，写字符串或列表都行。t3bot 是 apply.py 用的 bot CLI，默认 <t3_userdata>/bots/bin/t3bot（也可用环境变量 T3BOT），一般不用改。workspace 是 workspace.py 体检的阈值（天数、KB、比例），不写就用脚本里的默认值。",
   "t3_userdata": "~/.t3/userdata",
   "t3bot": "",
   "bots": [],
@@ -9,5 +9,6 @@
   "design_token": ["\\bduration-\\d+\\b"],
   "refusal": [],
   "unverified": [],
-  "retro_thread": []
+  "retro_thread": [],
+  "workspace": {"stale_days": 30, "note_kb": 100, "item_days": 14, "skill_window_days": 30, "memory_warn": 0.75}
 }

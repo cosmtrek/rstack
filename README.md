@@ -178,13 +178,14 @@ skills/
     ledger/                  改动台账、调整记录模板
   bot-retro/
     SKILL.md                 八步流程：扫描、链路归因、分诊（机制 / 约束 / 流程 / 配置）、确认、落地、记账
-    DESIGN.md                链路模型、问题模式和指标对照、口径局限
-    config.example.json      配置示例（T3 数据目录、补充正则）
+    DESIGN.md                链路模型、问题模式和指标对照、workspace 体检、口径局限
+    config.example.json      配置示例（T3 数据目录、补充正则、体检阈值）
     references/mechanism-brief.md  交给 t3code 的机制层 brief 模板
     scripts/scan.py          只读扫描 bots.sqlite + statev2.sqlite，产出指标、链路表、样本、turns.tsv
     scripts/chain.py         还原一个子线程的完整派活链路
     scripts/apply.py         把确认过的补丁经 t3bot 发给目标 bot（role 走 bot 聊天审批），或写共享 / bot 技能
-    scripts/bot_data.py      链路拼接的只读数据层（scan.py / chain.py 共用）
+    scripts/workspace.py     只读体检各 bot 的 role / memory / notes / skills / items，给整理建议
+    scripts/bot_data.py      链路拼接的只读数据层（scan.py / chain.py / workspace.py 共用）
     ledger/changes.md        改动台账模板
 hooks/
   pretool_guard.py           PreToolUse 守卫（读私有规则，没有就用内置示例，带自测）
