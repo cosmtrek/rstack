@@ -17,7 +17,9 @@
 - scope：common（共性，targets 写 "all" 或 ≥2 个 bot）/ single（单 bot，targets 恰好 1 个）。两者对不上就报错，避免把单 bot 的规则推给所有 bot。
 - role-add：经 `t3bot --bot <id> role add -` 从 stdin 发规则；role 末尾是 `## …` 小节（例如 For workers）时，
   直接 add 会把规则追加进那一节，这时改用 `role edit -` 把规则插到第一个 `## ` 小节之前。
-- workers：读出当前 role，整段替换 `## For workers`（没有就加在末尾），`role edit -` 发起。
+- workers：读出当前 role，整段替换 `## For workers`（没有就加在末尾）；可选 drop（行列表）把搬进去的规则从主规则里删掉，找不到就跳过该补丁。
+- 同一 bot 的多条 role 补丁按顺序叠成一份 role，只发一张 `role edit -` 卡片：审批时服务端原样重跑命令，
+  分开发的 role edit 会覆盖先批准的改动，role add 会落进后批准的 For workers 段。只有单条 role-add 且 role 无小节时才用 role add。
 - 两种 role 改动都只会在目标 bot 的聊天里生成一张审批卡片（24 小时内有效），用户点批准才生效；本脚本不代批。
   带 why 的补丁会先用 `t3bot say` 在那个 bot 的聊天里说明来由，让用户看卡片时知道为什么。
 - shared-skill：写 <userdata>/bots/skills/<name>/SKILL.md，对所有 bot 生效；bot-skill：写那个 bot 的 workspace/skills/<name>/SKILL.md。
@@ -135,6 +137,20 @@ def add_rule(role, rule):
     return (f'{head}\n{line}\n\n{tail}' if head else f'{line}\n\n{tail}'), True
 
 
+def drop_lines(role, lines):
+    """从 role 的 For workers 段之外删掉这些整行（搬进 For workers 的规则不在主规则里重复）；找不到就报错，不静默放过。"""
+    m = WORKERS.search(role)
+    head, tail = (role[:m.start()], role[m.start():]) if m else (role, '')
+    kept = head.splitlines()
+    for line in lines:
+        hit = [i for i, k in enumerate(kept) if k.strip() == line.strip()]
+        if not hit:
+            raise ValueError(f'drop 的行不在当前 role 主规则里：{line.strip()[:40]}…')
+        del kept[hit[0]]
+    head = re.sub(r'\n{3,}', '\n\n', '\n'.join(kept)).strip('\n')
+    return f'{head}\n\n{tail}' if head and tail else (head + '\n' if head else tail)
+
+
 def set_workers(role, text):
     body = text.strip()
     if not WORKERS.search(body.splitlines()[0] if body else ''):
@@ -182,6 +198,7 @@ def main():
     only = set(args.only.split(',')) if args.only else None
     base = os.path.dirname(pfile)
     log = []
+    roles = {}  # bot id → 合成中的 role（见下方循环）
     mode = '执行' if args.apply else '预演（加 --apply 才执行）'
     print(f'{mode}：{len(patches)} 条补丁，本机 bot {len(all_bots)} 个')
 
@@ -227,8 +244,15 @@ def main():
                 log.append({'id': pid, 'kind': p['kind'], 'bot': bname or '*', 'result': 'written'})
             continue
 
+        # role 补丁先在内存里按顺序叠到同一个 bot 的 role 上，循环后每个 bot 只发一张卡片：
+        # 审批时服务端原样重跑命令，分开发的 role edit 会覆盖先批准的改动，role add 会落进后批准的 For workers 段。
+        if args.apply and not go:
+            continue
         for bid, bname in targets:
-            role = t3.role(bid)
+            st = roles.setdefault(bid, {'name': bname, 'base': None, 'after': None, 'ids': [], 'kinds': [], 'whys': []})
+            if st['base'] is None:
+                st['base'] = st['after'] = t3.role(bid)
+            role = st['after']
             if p['kind'] == 'role-add':
                 rule = (p.get('rule') or '').strip()
                 if not rule:
@@ -238,30 +262,51 @@ def main():
                 if plain in role:
                     print(f'    {bname}：role 里已有这条，跳过')
                     continue
-                after, via_edit = add_rule(role, rule)
-                argv, stdin = (['role', 'edit', '-'], after) if via_edit else (['role', 'add', '-'], rule)
+                after, _ = add_rule(role, rule)
             else:
                 text = p.get('text') or ''
                 if not text.strip():
                     print('    跳过：text 为空')
                     break
-                after = set_workers(role, text)
-                argv, stdin = ['role', 'edit', '-'], after
-            print(f"    {bname}：t3bot role {' '.join(argv[1:])}")
-            show_diff(role, after, 'role')
-            if not go or after.strip() == role.strip():
+                try:
+                    after = set_workers(drop_lines(role, p.get('drop') or []), text)
+                except ValueError as e:
+                    print(f'    {bname}：跳过：{e}')
+                    continue
+            show_diff(role, after, 'role（相对前一条补丁）')
+            if after.strip() == role.strip():
                 continue
-            try:
-                if p.get('why'):
-                    t3.run(bid, ['say', '-'], f"（bot-retro 复盘发起 {pid}）{p['why'].strip()} 稍后会出现一张修改 role 的审批卡片，批准后生效。")
-                out = t3.run(bid, argv, stdin)
-                print(f'      → {out.splitlines()[0] if out else ""}')
-                m = re.search(r'question (\S+?)\)', out)
-                log.append({'id': pid, 'kind': p['kind'], 'bot': bname, 'result': 'asked' if m else out[:120],
-                            'question': m.group(1) if m else None})
-            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-                print(f'      失败：{e}')
-                log.append({'id': pid, 'kind': p['kind'], 'bot': bname, 'result': f'failed: {str(e)[:120]}'})
+            st['after'] = after
+            st['ids'].append(pid)
+            st['kinds'].append(p['kind'])
+            if p.get('why'):
+                why = re.sub(r'^' + re.escape(pid) + r'[：:]\s*', '', p['why'].strip())  # why 自带编号前缀时去重
+                st['whys'].append(f'{pid}：{why}')
+
+    for bid, st in roles.items():
+        role, after, bname, ids = st['base'], st['after'], st['name'], st['ids']
+        if not ids:
+            continue
+        single_add = st['kinds'] == ['role-add'] and not SECTION.search(role)
+        argv, stdin = (['role', 'add', '-'], after[len(role.rstrip()):].strip()) if single_add else (['role', 'edit', '-'], after)
+        print(f"[{'+'.join(ids)}] {bname}：合成 1 张卡片 → t3bot role {' '.join(argv[1:])}")
+        show_diff(role, after, 'role（合计）')
+        if not args.apply:
+            continue
+        try:
+            if st['whys']:
+                t3.run(bid, ['say', '-'], f"（bot-retro 复盘发起 {'、'.join(ids)}）\n" + '\n'.join(f'- {w}' for w in st['whys'])
+                       + '\n稍后会出现一张修改 role 的审批卡片（合并了以上几条），批准后生效。')
+            out = t3.run(bid, argv, stdin)
+            print(f'      → {out.splitlines()[0] if out else ""}')
+            m = re.search(r'question (\S+?)\)', out)
+            for pid in ids:
+                log.append({'id': pid, 'kind': 'role', 'bot': bname, 'result': 'asked' if m else out[:120],
+                            'question': m.group(1) if m else None, 'card': '+'.join(ids)})
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            print(f'      失败：{e}')
+            for pid in ids:
+                log.append({'id': pid, 'kind': 'role', 'bot': bname, 'result': f'failed: {str(e)[:120]}'})
 
     if log:
         now = dt.datetime.now().astimezone().isoformat(timespec='minutes')
