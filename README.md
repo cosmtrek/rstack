@@ -1,14 +1,15 @@
 # rstack
 
-两个让 coding agent「越用越准」的技能，加上配套的 hook。从一套日常在用的个人技能里抽出来，只留框架和思路。
+三个让 coding agent「越用越准」的技能，加上配套的 hook。从一套日常在用的个人技能里抽出来，只留框架和思路。
 
 | 技能 | 一句话 | 解决什么问题 |
 |---|---|---|
 | [`claude-lead`](skills/claude-lead/SKILL.md) | Claude 当主管，codex 当执行者 | 主会话上下文最贵，却把大量时间花在翻文件、跑测试上 |
 | [`weekly-retro`](skills/weekly-retro/SKILL.md) | 每周复盘会话记录，把 agent 的错误变成环境资产 | 同样的错这周纠正了，下周换个会话还会再犯 |
+| [`bot-retro`](skills/bot-retro/SKILL.md) | 定期复盘 T3 Code bot 的派活链路，分开修机制和补约束 | bot 转述时丢原话、加私货、传坏字符，派出去的活总要微调 |
 
 两者是一个闭环：claude-lead 每次派发都记账；weekly-retro 每周扫描所有会话、在失败拐点归因，产出的补丁（hook、脚本、技能、约定）
-反过来改进包括 claude-lead 在内的整个环境。
+反过来改进包括 claude-lead 在内的整个环境。bot-retro 把同样的思路用到 bot 派活上：多出来的那一跳「转述」单独复盘。
 
 ## claude-lead：Claude 当主管，codex 当执行者
 
@@ -33,12 +34,25 @@
 
 方法论和踩过的坑见 [DESIGN.md](skills/weekly-retro/DESIGN.md)。
 
+## bot-retro：复盘 bot 的派活链路
+
+用 T3 Code 的 bot（`t3bot`）派活时，用户的话要先经 bot 转述再交给子线程。这一跳会丢东西（原话、截图、隐含约束），
+也会加东西（bot 替用户做的设计决定），还会传坏东西（shell 拼接吞掉反引号、参数名漏进正文）。
+
+- **怪链路，不怪模型**：从 bots.sqlite 和 statev2.sqlite 还原「原话 → 转述 → 传输 → 执行 → 验收」，归因落到具体某一跳。
+- **机制先于约束**：传输、附件、批准凭证这类问题交给 t3code 修；修好前才用临时规则绕过。
+- **约束按入口排序**：每次派活自动注入的 `## For workers` 段 > bot 的 role 规则 > 技能正文；role 只经用户批准修改。
+- **不让被复盘的 bot 复盘自己**：在独立会话里跑，bot 只负责提醒。
+
+链路模型、问题模式和指标的对照表见 [DESIGN.md](skills/bot-retro/DESIGN.md)。
+
 ## 支持的 harness
 
 | 技能 / 组件 | Claude Code | Codex | Antigravity（agy） |
 |---|---|---|---|
 | `claude-lead` | ✅ 主会话（派发给 codex） | ➖ 不安装：它本身就是执行者 | ➖ 不安装 |
 | `weekly-retro` 技能 | ✅ | ✅ | ✅ 安装到 `~/.gemini/config/skills` |
+| `bot-retro` 技能 | ✅ | ✅ | ➖ 不安装（bot 本体不复盘自己） |
 | `scan.py` / `turn.py` 读会话 | ✅ `cl:` | ✅ `cx:` | ✅ `ag:`，排除子代理会话（`nesting_depth > 0`） |
 | `replay.py` 回放 | ✅ 回放执行者是 Codex，与发起方无关 | ✅ | ✅ |
 | hooks（守卫、委派提醒） | ✅ | ➖ | ➖ |
@@ -80,6 +94,9 @@ bash install.sh --hooks    # 可选：把 hook 合并进 Claude Code 设置，�
 | `AGY_BRAIN_DIRS` | scan.py / turn.py 额外扫描的 agy brain 目录，冒号分隔，支持通配符 | 无（默认已扫 `${GEMINI_HOME:-~/.gemini}/*/brain`） |
 | `AGY_SKILL_DIR` | install.sh 安装 agy 技能的目录，空字符串跳过 | `${GEMINI_HOME:-~/.gemini}/config/skills` |
 | `REPLAY_MODEL` | 回放和裁判用的模型 | codex 默认 |
+| `BOT_RETRO_DIR` | bot-retro 复盘目录 | `$RSTACK_HOME/bot-retro` |
+| `BOT_RETRO_CONFIG` | bot-retro 配置文件 | `$RSTACK_HOME/config/bot-retro.json` |
+| `T3_USERDATA` | bot-retro 读的 T3 Code userdata 目录 | `${T3CODE_HOME:-~/.t3}/userdata` |
 
 ## 上手
 
@@ -92,6 +109,11 @@ bash install.sh --hooks    # 可选：把 hook 合并进 Claude Code 设置，�
    ```
 
 4. 之后每周复盘一次，每条采纳的补丁在 `$RETRO_DIR/replays/` 写一道回放题。
+5. 用 T3 Code bot 派活的，调用 `/bot-retro`；先单独跑一次扫描看数据能不能对上：
+
+   ```bash
+   python3 -I skills/bot-retro/scripts/scan.py --since <七天前的日期> --out "$(mktemp -d)"
+   ```
 
 ## 公开与私有
 
@@ -103,8 +125,10 @@ $RSTACK_HOME/
     retro.json          scan.py 配置：常用 CLI、流程领域表、ID 形状，补充的介入说法 user_corr / user_obs / empty_ok、flow_skip、agy_brain_dirs
     guard_rules.json    守卫规则（有它就不用内置示例），格式见 hooks/guard_rules.example.json
     envelope.local.md   派发信封的本机红线，自动接在 references/envelope.md 后面
+    bot-retro.json      bot-retro 配置：T3 数据目录、只扫哪些 bot、补充的介入说法和异常正则
     denylist.txt        check_public.sh 额外拦截的敏感词（项目名、内部域名……），一行一个
   retro/                weekly-retro 产物：<年>-W<周>/、metrics.jsonl、ledger/、replays/
+  bot-retro/            bot-retro 产物：<年>-W<周>/（含 mechanism/ brief）、metrics.jsonl、ledger/
   state/
     delegate/           claude-lead 台账 records.jsonl 和每次派发的产物 runs/
     hooks/              hook 命中日志 hits.jsonl、委派提醒计数 nudge/
@@ -115,8 +139,8 @@ $RSTACK_HOME/
 - **提交前必须跑脱敏检查**：`bash scripts/check_public.sh`（检查暂存区；`--all` 查已跟踪和未被忽略的新文件，也可以传文件名）。拦本机绝对路径、IP、
   邮箱、UUID、64 位及以上十六进制串（宿主按安装生成的 hash 目录、sha256）、常见密钥前缀、当前用户名和主机名、`denylist.txt` 里的词，以及私有文件名。`install.sh` 会把它装成 pre-commit hook；
   确属误报的行加 `check-public:ignore`。
-- **防误写入**：`scan.py`、`replay.py` 的输出目录落在 rstack 仓库里会直接报错；`.gitignore` 也忽略了复盘产物和 `*.local.*`。
-- **数据只留本机**：weekly-retro 扫描本机所有项目的 Claude Code、Codex 和 agy 会话，报告可能含消息原文、命令、路径和环境标识；
+- **防误写入**：`scan.py`、`replay.py`（两个复盘技能的）输出目录落在 rstack 仓库里会直接报错；`.gitignore` 也忽略了复盘产物和 `*.local.*`。
+- **数据只留本机**：weekly-retro 扫描本机所有项目的 Claude Code、Codex 和 agy 会话，bot-retro 只读 T3 Code 的 bot 聊天和子线程消息，报告可能含消息原文、命令、路径和环境标识；
   复盘、回放和裁判用的模型会看到相应的样本、题面和回答。hook 日志只记规则、决定、会话标识等统计字段，不存命令原文。
 - 仓库里的 `ledger/` 和 `replays/examples/` 只是模板，自己的记录放 `$RSTACK_HOME/retro`。
 - 从旧版升级：旧路径（`~/notes/retro`、`~/.local/state/agent-delegate`、`~/.local/share/agent-delegate/runs`、`~/.local/state/agent-hooks`、
@@ -147,12 +171,21 @@ skills/
     scripts/rstack_paths.py  私有目录约定、输出目录不进仓库的护栏
     replays/examples/        回放题格式示例
     ledger/                  改动台账、调整记录模板
+  bot-retro/
+    SKILL.md                 八步流程：扫描、链路归因、分诊（机制 / 约束 / 流程 / 配置）、确认、落地、记账
+    DESIGN.md                链路模型、问题模式和指标对照、口径局限
+    config.example.json      配置示例（T3 数据目录、补充正则）
+    references/mechanism-brief.md  交给 t3code 的机制层 brief 模板
+    scripts/scan.py          只读扫描 bots.sqlite + statev2.sqlite，产出指标、链路表、样本、turns.tsv
+    scripts/chain.py         还原一个子线程的完整派活链路
+    scripts/bot_data.py      链路拼接的只读数据层（scan.py / chain.py 共用）
+    ledger/changes.md        改动台账模板
 hooks/
   pretool_guard.py           PreToolUse 守卫（读私有规则，没有就用内置示例，带自测）
   guard_rules.example.json   守卫规则格式示例
   posttool_delegate_nudge.py 连续只读 N 次注入委派提醒
   install_hooks.py           合并进 Claude Code 设置
-global/AGENTS.example.md     配合两个技能的全局约定示例
+global/AGENTS.example.md     配合技能的全局约定示例
 docs/                        README 里的设计框架图，由 gen_diagrams.py 生成
 scripts/check_public.sh      提交前脱敏检查（也是 pre-commit hook）
 install.sh                   软链安装到 Claude Code / Codex / agy（不覆盖已有的同名技能）、初始化 $RSTACK_HOME、装 pre-commit

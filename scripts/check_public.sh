@@ -9,7 +9,7 @@
 # 拦什么：本机绝对路径（家目录、数据盘、root 家目录）、IPv4、邮箱、UUID、64 位及以上十六进制串（安装 hash、sha256、令牌）、
 # 常见密钥前缀、当前用户名和主机名、
 # $RSTACK_HOME/config/denylist.txt 里的自定义敏感词（一行一个，# 开头是注释，按字面、不分大小写匹配），
-# 以及私有文件名（retro.json、guard_rules.json、*.local.* 等）。
+# 以及私有文件名（retro.json、bot-retro.json、guard_rules.json、*.local.* 等）。
 # 误报：在那一行加上 check-public:ignore 豁免；豁免会留在 diff 里，审阅时能看到。
 set -uo pipefail
 
@@ -51,7 +51,7 @@ ALLOW_UUID='^0{8}-0{4}-0{4}-0{4}-0{12}$'
 RE_HEX64='[0-9a-fA-F]{64,}'
 ALLOW_HEX64='^0+$'
 RE_SECRET="${B}(sk-(ant-|proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|(AKIA|ASIA)[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-PRIVATE_NAME='(^|/)(retro\.json|guard_rules\.json|denylist\.txt|config\.json|metrics\.jsonl?|turns\.tsv|samples\.md|summary\.json|hits\.jsonl|records\.jsonl)$|\.local\.[^/]*$'
+PRIVATE_NAME='(^|/)(retro\.json|bot-retro\.json|guard_rules\.json|denylist\.txt|config\.json|metrics\.jsonl?|turns\.tsv|chains\.tsv|samples\.md|summary\.json|hits\.jsonl|records\.jsonl)$|\.local\.[^/]*$'
 
 # 用户名和主机名：常见词（root、admin、ubuntu……）只在「用户@主机」里算，避免把普通英文词当成泄露；其他按独立边界、不分大小写匹配。
 COMMON='^(root|admin|administrator|user|ubuntu|debian|centos|fedora|ec2-user|runner|vagrant|pi|git|test|guest|dev|developer|docker|node|nobody|www-data|localhost|server|host|vps|box|devbox|default|container|macbook|macbook-pro|mac)$'

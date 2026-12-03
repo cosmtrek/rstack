@@ -1,0 +1,12 @@
+{
+  "_comment": "复制到 $RSTACK_HOME/config/bot-retro.json（默认 ~/.rstack，私有不进仓库），或用 BOT_RETRO_CONFIG 指定副本。t3_userdata 是 T3 Code 的 userdata 目录（默认 ${T3CODE_HOME:-~/.t3}/userdata，也可用 T3_USERDATA）；bots 只扫这些 bot（名字或 id，空表示全部）。user_corr / user_obs / design_token / refusal / unverified / retro_thread 是补充正则，和内置的按「或」合并，写字符串或列表都行。",
+  "t3_userdata": "~/.t3/userdata",
+  "bots": [],
+  "samples_per_kind": 6,
+  "user_corr": ["感觉不太对", "还是有点"],
+  "user_obs": ["怎么还没好"],
+  "design_token": ["\\bduration-\\d+\\b"],
+  "refusal": [],
+  "unverified": [],
+  "retro_thread": []
+}

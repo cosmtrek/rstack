@@ -44,9 +44,10 @@ def is_rstack_repo(root):
     return any(REMOTE.search(line.split(None, 1)[-1].strip()) for line in out.splitlines() if line.strip())
 
 
-def refuse_repo_out(path):
-    """输出目录落在 rstack 仓库里就报错退出：复盘产物含会话原文、命令和环境标识，不能进公开仓库。"""
+def refuse_repo_out(path, default_dir='$RSTACK_HOME/retro'):
+    """输出目录落在 rstack 仓库里就报错退出：复盘产物含会话原文、命令和环境标识，不能进公开仓库。
+    default_dir 是报错里提示的默认目录，各技能传自己的。"""
     root = git_root(path)
     if root and is_rstack_repo(root):
         sys.exit(f'拒绝写入：输出目录 {os.path.realpath(path)} 在 rstack 仓库（{root}）里。复盘产物含会话原文和环境标识，'
-                 f'只能写私有目录。去掉 --out 用默认的 $RSTACK_HOME/retro，或指定仓库外的目录。')
+                 f'只能写私有目录。去掉 --out 用默认的 {default_dir}，或指定仓库外的目录。')
