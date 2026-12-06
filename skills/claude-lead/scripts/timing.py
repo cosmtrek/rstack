@@ -24,6 +24,8 @@ def load_records():
     recs = [json.loads(l) for l in open(REC) if l.strip()] if os.path.exists(REC) else []
     idx, bytask = [], collections.defaultdict(list)
     for r in recs:
+        if r.get("stage") == "审查":  # 审查轮单独统计，不算施工返工
+            continue
         bytask[r.get("task_id") or r.get("task")].append(r)
         m = re.search(r"(\d{8}-\d{6})-\w+?-(.+)$", os.path.basename((r.get("run") or "").rstrip("/")))
         if m:
