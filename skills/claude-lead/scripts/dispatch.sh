@@ -4,16 +4,17 @@
 # 新派：dispatch.sh <workdir> <brief.md> <结论|代码> <标签>
 # 续派：RESUME=<task_id | run 目录> dispatch.sh - <brief.md>     # brief 只写增量（变了什么 / 返工意见）
 # 返工开新会话：TASK=<原 task_id> dispatch.sh <workdir> <brief.md> <结论|代码> <标签>   # 记到原任务下
-# 审查：REVIEW=<task_id | run 目录> dispatch.sh - [补充.md]   # 新开只读会话，审这个任务所有施工轮相对首轮基线的改动
+# 审查：REVIEW=<task_id | run 目录> dispatch.sh - [补充.md]   # 每次新开只读会话，审这个任务施工轮相对基线的累计改动
+# 侦察续派成施工：STAGE=施工 RESUME=... dispatch.sh - <brief.md>   # 交付物随之改为「代码」
 #
 #   交付物「结论」：侦察、排查、盘点、跑测试；工作区出现改动会告警。
 #   交付物「代码」：施工。
 #   模型默认用 codex 模型缓存里最新的 sol 系列（DELEGATE_MODEL_FAMILY 可换系列），审查默认最新的 astra 系列
 #   （REVIEW_MODEL_FAMILY 可换），推理强度默认 medium。MODEL 可写完整名（gpt-6.2-sol）或系列名（terra = 该系列最新版），
-#   MODEL=default 回到 codex 自己的配置；显式指定的记为 model_src=override，台账据此把试模型的轮次和默认分开。
+#   MODEL=default 回到 codex 自己的配置；和该环节默认模型不同的记为 model_src=override，台账据此把试模型的轮次分开。
 #   续派、审查后的修复沿用首派的模型。
 #   权限：施工 / 侦察是可写工作区 + 联网 + auto 审批（越出沙箱的请求由 codex 自动审核），对外写操作靠信封红线约束；
-#   审查是只读沙箱。
+#   审查是只读沙箱、不审批越界请求（approval_policy=never）。
 #
 # 环境变量：STAGE=侦察|施工（默认按交付物推断）；ORIGIN=user|me（用户点名派发填 user，默认 me）；
 #   MODEL / EFFORT（默认 medium）/ TIMEOUT（秒，默认 1800）/ ADD_DIRS="dir1 dir2" 额外可写目录；
@@ -25,13 +26,17 @@
 set -uo pipefail
 umask 077
 
-# 模型缓存里该系列版本号最大、列表可见的模型，例如 gpt-6.2-sol；没有缓存就返回空（用 codex 配置）。
+# 参数是缓存里的完整模型名就原样返回；否则当系列名，返回该系列版本号最大、列表可见的模型（例如 gpt-6.2-sol）。
+# 没有缓存或找不到就返回空。
 latest_model() {
   python3 -I - "$1" "${CODEX_HOME:-$HOME/.codex}/models_cache.json" <<'PY' 2>/dev/null
 import json, re, sys
 family, path = sys.argv[1], sys.argv[2]
 data = json.load(open(path))
 models = data.get("models", []) if isinstance(data, dict) else data
+if any(model.get("slug") == family for model in models):
+    print(family)
+    sys.exit()
 pattern = re.compile(rf"^gpt-(\d+(?:\.\d+)*)-{re.escape(family)}$")
 found = []
 for model in models:
@@ -69,8 +74,7 @@ main() {
   # 运行状态（台账、每次派发的产物）统一放 $RSTACK_HOME/state/delegate/，不进仓库。
   local STATE="${RSTACK_HOME:-$HOME/.rstack}/state/delegate"; local RUNS="$STATE/runs"
   local LOCAL_ENVELOPE="${RSTACK_HOME:-$HOME/.rstack}/config/envelope.local.md"
-  local wd brief deliver label task thread="" prev="" review_base="" review_ctx=""
-  local model_src=default; [[ -n ${MODEL:-} ]] && model_src=override
+  local wd brief deliver label task thread="" prev="" review_base="" model_src=""
   local builds=() b
   # codex 沙箱默认只读家目录。构建缓存、CLI 登录态（读凭证并在刷新时回写）只读时会报
   # read-only / token storage is not writable，按需放行；只放存在的目录，不替你创建。
@@ -88,18 +92,19 @@ main() {
     if [[ -d $RESUME ]]; then prev=$(cd "$RESUME" && pwd)
     elif [[ -d $RUNS/$RESUME ]]; then prev="$RUNS/$RESUME"
     else
-      prev=$(task_runs "$RESUME" skip-review | tail -1)
+      # 跳过没拿到会话 id 的轮次（启动即崩），续派接最近一个有效的施工 / 侦察会话。
+      prev=$(task_runs "$RESUME" skip-review | while read -r b; do grep -q '^thread=.' "$b/meta" && echo "$b"; done | tail -1)
     fi
     [[ -n $prev && -f $prev/meta ]] || { echo "续派失败：找不到任务或 run「${RESUME}」" >&2; exit 2; }
+    [[ $(meta_get "$prev" stage) == 审查 ]] && { echo "审查会话不续派：拿不准的意见自己读代码核实，要重审就再派 REVIEW" >&2; exit 2; }
     thread=$(sed -n 's/^thread=//p' "$prev/meta")
     [[ $thread =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
       || { echo "续派失败：$prev 里没有合法的 codex 会话 id（thread=${thread}），不能续派，请新派" >&2; exit 2; }
     task=$(sed -n 's/^task=//p' "$prev/meta"); wd=$(sed -n 's/^workdir=//p' "$prev/meta")
     deliver=$(sed -n 's/^deliver=//p' "$prev/meta"); label=$(sed -n 's/^label=//p' "$prev/meta")
     STAGE=${STAGE:-$(sed -n 's/^stage=//p' "$prev/meta")}; ORIGIN=${ORIGIN:-$(sed -n 's/^origin=//p' "$prev/meta")}
-    MODEL=${MODEL:-$(sed -n 's/^model=//p' "$prev/meta" | grep -vx default)}
-    [[ -n ${MODEL:-} && $model_src == default ]] && model_src=$(meta_get "$prev" model_src)
-    model_src=${model_src:-default}
+    [[ $STAGE == 施工 ]] && deliver=代码  # 侦察会话续派施工
+    if [[ -z ${MODEL:-} ]]; then MODEL=$(meta_get "$prev" model); model_src=$(meta_get "$prev" model_src); fi
   elif [[ -n ${REVIEW:-} ]]; then
     brief=${2:-/dev/null}
     if [[ -d $REVIEW ]]; then task=$(meta_get "$(cd "$REVIEW" && pwd)" task)
@@ -107,9 +112,10 @@ main() {
     else task=$REVIEW; fi
     while read -r b; do [[ -n $b && $(meta_get "$b" deliver) == 代码 ]] && builds+=("$b"); done < <(task_runs "$task" skip-review)
     (( ${#builds[@]} )) || { echo "审查失败：任务「${task}」没有交付物为代码的派发，无从审查" >&2; exit 2; }
-    [[ -f ${builds[0]}/base.head ]] || { echo "审查失败：${builds[0]} 没有基线（工作目录不是 git 仓库？）" >&2; exit 2; }
-    review_base=${builds[0]}
-    wd=$(meta_get "$review_base" workdir); label=$(meta_get "$review_base" label)
+    # 以最后一个施工轮的工作目录为准（TASK= 返工可能换了 worktree），基线取同一目录里最早的施工轮。
+    wd=$(meta_get "${builds[${#builds[@]}-1]}" workdir); label=$(meta_get "${builds[${#builds[@]}-1]}" label)
+    for b in "${builds[@]}"; do [[ $(meta_get "$b" workdir) == "$wd" ]] && { review_base=$b; break; }; done
+    [[ -f $review_base/base.head ]] || { echo "审查失败：${review_base} 没有基线（工作目录不是 git 仓库？）" >&2; exit 2; }
     deliver=结论; STAGE=审查
   else
     wd=$(cd "${1:?用法: dispatch.sh <workdir> <brief.md> <结论|代码> <标签>}" && pwd) || return 2
@@ -135,12 +141,13 @@ main() {
   local stage=${STAGE:-}; [[ -z $stage ]] && { [[ $deliver == 代码 ]] && stage=施工 || stage=侦察; }
   local origin=${ORIGIN:-me}
   local family=${DELEGATE_MODEL_FAMILY:-sol}; [[ $stage == 审查 ]] && family=${REVIEW_MODEL_FAMILY:-astra}
-  local model=${MODEL:-$(latest_model "$family")} effort=${EFFORT:-medium} to=${TIMEOUT:-1800}
-  if [[ -n $model && $model != default && $model != gpt-* ]]; then
+  local default_model; default_model=$(latest_model "$family")
+  local model=${MODEL:-${default_model:-default}} effort=${EFFORT:-medium} to=${TIMEOUT:-1800}
+  if [[ $model != default ]]; then
     local slug; slug=$(latest_model "$model")
-    [[ -n $slug ]] || { echo "模型缓存里没有「${model}」系列，MODEL 请写完整模型名" >&2; return 2; }
-    model=$slug
+    model=${slug:-$model}  # 缓存里查不到就原样交给 codex，名字不对它会直接报错
   fi
+  [[ -n $model_src ]] || { [[ $model == "${default_model:-default}" ]] && model_src=default || model_src=override; }
   [[ $model == default ]] && model=
 
   local base="$RUNS/$(date +%Y%m%d-%H%M%S)-codex-$label"; [[ $stage == 审查 ]] && base+=-review
@@ -158,7 +165,7 @@ main() {
   local branch="" head="" st=""
   if git -C "$wd" rev-parse --verify -q HEAD >/dev/null 2>&1; then
     git -C "$wd" rev-parse HEAD > "$run/base.head"
-    git -C "$wd" status --porcelain > "$run/base.status"
+    git -C "$wd" status --porcelain -uall > "$run/base.status"
     git -C "$wd" diff HEAD > "$run/base.diff"
     branch=$(git -C "$wd" branch --show-current); head=$(git -C "$wd" log -1 --format='%h %s')
     st=$(git -C "$wd" status --short | head -30)
@@ -179,17 +186,19 @@ main() {
     echo "- 工作目录：$wd"
     [[ -n $branch$head ]] && echo "- 分支：${branch:-（游离 HEAD）}；HEAD：$head"
     if [[ -n $st ]]; then echo "- 未提交改动："; echo '```'; echo "$st"; echo '```'; else echo "- 工作区干净"; fi
-    echo "- 本次产物目录：${run}（中间结果、报告、脚本一律写在这里，不写 /tmp）"
+    [[ -z $review_base ]] && echo "- 本次产物目录：${run}（中间结果、报告、脚本一律写在这里，不写 /tmp）"
     echo; echo "---"; echo
     if [[ -n $review_base ]]; then
       echo "## 审查对象"; echo
       echo "- 基线提交：$(cat "$review_base/base.head")。用 \`git diff $(cut -c1-12 "$review_base/base.head")\` 看已跟踪文件的改动；"
-      echo "  未跟踪的新文件用 \`git status --porcelain\` 对照 $review_base/base.status 找出。"
-      echo "- 派发前就有的改动（$review_base/base.status、base.diff）不属于本任务，不审。"
+      echo "  未跟踪的新文件用 \`git status --porcelain -uall\` 对照 $review_base/base.status 找出。"
+      if [[ -s $review_base/base.status ]]; then
+        echo "- **注意：派发前工作区就有未提交改动**，\`git diff\` 会把它们和本任务改动混在一起。下列文件要先减去"
+        echo "  $review_base/base.diff 里的旧改动再审，旧改动本身不审："
+        sed 's/^/  - /' "$review_base/base.status"
+      fi
       echo "- 施工轮产物目录（执行者汇报 final.md、测试日志）：先独立审完改动，再读它们核对执行者自称的验证。"
       for b in "${builds[@]}"; do echo "  - $b"; done
-      local last_review; last_review=$(task_runs "$task" | while read -r b; do [[ $(meta_get "$b" stage) == 审查 ]] && echo "$b"; done | tail -1)
-      [[ -n $last_review && -f $last_review/final.md ]] && echo "- 上一轮审查报告：$last_review/final.md（之后的施工轮是按主会话采纳的意见修的，重点核对修复，也别漏新问题）"
       echo; echo "## 契约（主会话写给执行者的原文，按派发顺序；第一份是原契约，后面是续派增量）"
       for b in "${builds[@]}"; do echo; echo "### $(basename "$b")"; echo; cat "$b/brief.md"; done
       if [[ -s $brief ]]; then echo; echo "## 本次审查的补充说明"; echo; cat "$brief"; fi
@@ -218,11 +227,11 @@ main() {
     # resume 不接受 -s / -C / --add-dir，也不沿用首派的放行（实测）：用 -c 显式给沙箱和可写目录，并在工作区里启动。
     local roots="\"$wd\",\"$RUNS\"" c d
     for c in ${caches[@]+"${caches[@]}"} ${ADD_DIRS:-}; do roots+=",\"$c\""; done
-    local sandbox=(-c 'sandbox_mode="workspace-write"' -c "sandbox_workspace_write.writable_roots=[$roots]")
-    [[ $stage == 审查 ]] && sandbox=(-c 'sandbox_mode="read-only"')  # 追问审查者也保持只读
-    cmd=(codex exec resume "${cmd[@]:2}" "${sandbox[@]}" --json -o "$run/final.md" "$thread" -)
+    cmd=(codex exec resume "${cmd[@]:2}" -c 'sandbox_mode="workspace-write"'
+         -c "sandbox_workspace_write.writable_roots=[$roots]" --json -o "$run/final.md" "$thread" -)
   elif [[ $stage == 审查 ]]; then
-    cmd+=(-s read-only -C "$wd" --json -o "$run/final.md" -)
+    # 只读且不审批越界请求：auto 审批可能放行写操作，审查者不该有任何写入。报告由 codex 自己经 -o 落盘。
+    cmd+=(-s read-only -c 'approval_policy="never"' -C "$wd" --json -o "$run/final.md" -)
   else
     # 放行整个 runs/：resume 不接受 --add-dir，续派的 -rN 产物目录靠首派时的放行才可写。
     cmd+=(-s workspace-write -C "$wd" --add-dir "$RUNS")
@@ -246,11 +255,13 @@ main() {
   local diffstat="" warn=""
   if [[ -f $run/base.head ]]; then
     git -C "$wd" diff "$(cat "$run/base.head")" > "$run/after.diff"
-    git -C "$wd" status --porcelain > "$run/after.status"
-    if ! cmp -s "$run/base.status" "$run/after.status" || ! git -C "$wd" diff HEAD | cmp -s - "$run/base.diff"; then
+    git -C "$wd" status --porcelain -uall > "$run/after.status"
+    local head_now; head_now=$(git -C "$wd" rev-parse HEAD)
+    [[ $head_now != "$(cat "$run/base.head")" ]] && warn="执行期间 HEAD 从 $(cut -c1-12 "$run/base.head") 变成 ${head_now:0:12}（有人提交或切了分支）" && echo "警告：$warn" >&2
+    if ! cmp -s "$run/base.status" "$run/after.status" || ! git -C "$wd" diff HEAD | cmp -s - "$run/base.diff" || [[ -n $warn ]]; then
       diffstat=$(git -C "$wd" diff --shortstat "$(cat "$run/base.head")" | sed 's/^ *//')
       [[ -z $diffstat ]] && diffstat="工作区有变化（见 after.status）"
-      [[ $deliver == 结论 ]] && warn="交付物是结论却改动了工作区（${diffstat}）" && echo "警告：$warn" >&2
+      [[ $deliver == 结论 ]] && warn="${warn:+${warn}；}交付物是结论却改动了工作区（${diffstat}）" && echo "警告：交付物是结论却改动了工作区" >&2
     fi
   fi
 

@@ -4,9 +4,8 @@
   ledger.py auto <run目录>      # dispatch.sh 结束时自动调用：按 meta 追加一行客观字段
   ledger.py note <run目录> --verdict pass|partial|fail|stop [--cause brief|env|capability|right_stop]
                  [--gap scope|undecided|fact|external|conflict] [--hand-fixed] --level 低|中|高 --task "一句话任务" --comment "一句话评价"
-                 [--accepted N --rejected N --contract N]   # 审查轮：主会话采纳 / 驳回 / 判为契约问题的意见条数
-                 [--missed N]                               # 施工终审：审查过却漏掉、终审或之后才发现的问题条数
-  ledger.py stats [--since YYYY-MM-DD] [--by-model]   # 按任务聚合的固定口径；--by-model 再按首轮模型拆开
+                 [--accepted N --rejected N --missed N]   # 审查轮（终审后记）：采纳 / 驳回的意见条数，终审时才发现、它本该抓到的条数
+  ledger.py stats [--since YYYY-MM-DD] [--by-model]   # 按任务聚合的固定口径；--by-model 再按模型拆开
   ledger.py list [--last N]
   ledger.py efficiency [--since YYYY-MM-DD]  # 执行效率、摩擦归因、主会话与派发 token 比例（复盘用）
 
@@ -14,9 +13,10 @@ verdict：stop = 中途停下待续派（要填 cause）；pass / partial / fail
 cause：brief = 我的契约写错或缺；env = 环境 / 凭证 / 基础设施；capability = 执行者能力；right_stop = 本该停下的取舍。
 gap：cause=brief / right_stop 时契约缺在哪——scope 范围画窄漏了同一行为的其他入口；undecided 口径未定；
      fact 仓库事实写错或过期；external 外部系统真实行为不清、只做了离线验收；conflict 约束互相冲突。
-hand_fixed：复核后我手动补改过它的产出。
-审查轮（stage=审查）不计入施工任务的轮次和通过率，stats 单列：采纳率 = (采纳 + 契约问题) / 总条数。
-model_src：override = 派发时显式指定了模型（在试模型），default = 按系列默认取的。
+hand_fixed：复核后我对它的产出做了实质性补改（逻辑、漏端、补测试、回退误改）；1~3 行的文案 / 注释 / lint 收尾不算。
+审查轮（stage=审查）的 verdict 评报告本身，可不填 cause；不计入施工任务的轮次和通过率，stats 单列。
+施工任务按有没有审查过分两行，直接对比两边的一次通过和手修。
+model_src：override = 用的模型和该环节默认不同（在试模型），default = 默认模型。
 """
 import argparse
 import collections
@@ -77,7 +77,7 @@ def cmd_auto(a):
         "run": os.path.basename(a.run.rstrip("/")),
         "task_id": m.get("task"), "stage": m.get("stage"), "deliver": m.get("deliver"),
         "origin": m.get("origin"), "cli": "codex", "model": m.get("model"),
-        "model_src": m.get("model_src") or "default",
+        "model_src": m.get("model_src") or "default", "effort": m.get("effort"),
         "label": m.get("label"), "req": branch_of(m.get("workdir", ".")),
         "secs": int(m.get("secs") or 0), "exit": int(m.get("exit") or 0),
         "resume_of": m.get("resume_of") or None,
@@ -89,17 +89,17 @@ def cmd_auto(a):
 
 
 def cmd_note(a):
-    if a.verdict != "pass" and not a.cause:
-        raise SystemExit("verdict 不是 pass 时要填 --cause")
-    if a.cause in ("brief", "right_stop") and not a.gap:
-        raise SystemExit("cause=brief / right_stop 时要填 --gap")
     name = os.path.basename(a.run.rstrip("/"))
     recs = load()
     for r in reversed(recs):
         if r.get("run") == name:
+            if a.verdict != "pass" and not a.cause and r.get("stage") != "审查":
+                raise SystemExit("verdict 不是 pass 时要填 --cause")
+            if a.cause in ("brief", "right_stop") and not a.gap:
+                raise SystemExit("cause=brief / right_stop 时要填 --gap")
             r.update(verdict=a.verdict, cause=a.cause, gap=a.gap, hand_fixed=a.hand_fixed,
                      level=a.level, task=a.task, comment=a.comment)
-            for k in ("accepted", "rejected", "contract", "missed"):
+            for k in ("accepted", "rejected", "missed"):
                 if getattr(a, k) is not None:
                     r[k] = getattr(a, k)
             save(recs)
@@ -108,22 +108,30 @@ def cmd_note(a):
 
 
 def cmd_stats(a):
-    recs = [r for r in load() if r.get("run") and r.get("date", "") >= a.since and "decision" not in r]
+    # 先按任务聚合全部记录，再按任务首轮日期过滤：否则跨天任务只剩后几轮，会被误算成一次通过。
+    recs = [r for r in load() if r.get("run") and "decision" not in r]
     tasks = collections.OrderedDict()
     reviews = []
     for r in recs:
         if r.get("stage") == "审查":
-            reviews.append(r)
+            if r.get("date", "") >= a.since:
+                reviews.append(r)
         else:
             tasks.setdefault(task_of(r), []).append(r)
+    tasks = {t: rs for t, rs in tasks.items() if rs[0].get("date", "") >= a.since}
     reviewed = {task_of(r) for r in reviews}
 
-    def model_of(r):
-        return f"{r.get('model') or '?'}{'（试）' if r.get('model_src') == 'override' else ''}"
+    def model_of(rs):
+        names = {f"{r.get('model') or '?'}{'（试）' if r.get('model_src') == 'override' else ''}" for r in rs}
+        return names.pop() if len(names) == 1 else "混用"
 
-    def group(rs):
-        g = f"{rs[0].get('origin') or '?'} · {rs[0].get('stage') or rs[0].get('mode') or '?'}"
-        return f"{g} · {model_of(rs[0])}" if a.by_model else g
+    def group(tid, rs):
+        # 侦察续派成施工的任务算施工。
+        stage = "施工" if any(r.get("stage") == "施工" for r in rs) else rs[0].get("stage") or rs[0].get("mode") or "?"
+        g = f"{rs[0].get('origin') or '?'} · {stage}"
+        if tid in reviewed:
+            g += " · 审查过"
+        return f"{g} · {model_of(rs)}" if a.by_model else g
 
     rows = collections.defaultdict(lambda: collections.Counter())
     causes = collections.defaultdict(collections.Counter)
@@ -134,53 +142,50 @@ def cmd_stats(a):
         if not last.get("verdict"):
             unscored.append(tid)
             continue
-        g = group(rs)
+        g = group(tid, rs)
         c = rows[g]
         c["任务"] += 1
         c["派发轮次"] += len(rs)
         c["秒"] += sum(r.get("secs", 0) for r in rs)
-        if len(rs) == 1 and last["verdict"] == "pass" and not last.get("hand_fixed"):
-            c["一次通过"] += 1
+        onepass = len(rs) == 1 and last["verdict"] == "pass" and not last.get("hand_fixed")
+        c["一次通过"] += onepass
+        if not any(r.get("cause") == "env" for r in rs):
+            c["非env任务"] += 1
+            c["非env一次通过"] += onepass
         if last["verdict"] == "pass":
             c["最终通过"] += 1
         if any(r.get("hand_fixed") for r in rs):
             c["手修"] += 1
-        if tid in reviewed:
-            c["审查过"] += 1
         for r in rs:
             if r.get("cause"):
                 causes[g][r["cause"]] += 1
             if r.get("gap"):
                 gaps[r["gap"]] += 1
 
-    print(f"口径：按任务聚合（同一 task 的多轮派发算一个任务）；一次通过 = 只派一轮、pass 且没手修。since={a.since}")
+    print(f"口径：按任务聚合（同一 task 的多轮派发算一个任务，按首轮日期过滤）；一次通过 = 只派一轮、pass 且没手修。since={a.since}")
     for g, c in sorted(rows.items()):
         n = c["任务"]
-        print(f"- {g}：任务 {n}，一次通过 {c['一次通过']}/{n}，最终通过 {c['最终通过']}/{n}，"
-              f"平均轮次 {c['派发轮次'] / n:.1f}，手修 {c['手修']}，审查过 {c['审查过']}，平均耗时 {c['秒'] // n}s，"
+        extra = f"（剔除 env 后 {c['非env一次通过']}/{c['非env任务']}）" if a.by_model else ""
+        print(f"- {g}：任务 {n}，一次通过 {c['一次通过']}/{n}{extra}，最终通过 {c['最终通过']}/{n}，"
+              f"平均轮次 {c['派发轮次'] / n:.1f}，手修 {c['手修']}，平均耗时 {c['秒'] // n}s，"
               f"非通过原因 {dict(causes[g]) or '无'}")
     if gaps:
         print(f"- 契约缺口分布：{dict(gaps.most_common())}")
-    missed = collections.Counter()
-    for tid, rs in tasks.items():
-        if tid in reviewed:
-            missed["漏报"] += sum(r.get("missed") or 0 for r in rs)
     byrev = collections.defaultdict(collections.Counter)
     for r in reviews:
         if not r.get("verdict"):
             unscored.append(r["run"])
             continue
-        c = byrev[model_of(r)]
+        c = byrev[model_of([r])]
         c["轮"] += 1; c["秒"] += r.get("secs", 0)
-        for k in ("accepted", "rejected", "contract"):
+        c["有发现"] += (r.get("accepted") or 0) > 0
+        for k in ("accepted", "rejected", "missed"):
             c[k] += r.get(k) or 0
     for m, c in sorted(byrev.items()):
-        total = c["accepted"] + c["rejected"] + c["contract"]
-        rate = f"{(c['accepted'] + c['contract']) / total:.0%}" if total else "-"
-        print(f"- 审查 · {m}：{c['轮']} 轮，意见 {total} 条（采纳 {c['accepted']}、驳回 {c['rejected']}、契约问题 {c['contract']}），"
-              f"采纳率 {rate}，平均耗时 {c['秒'] // c['轮']}s")
-    if byrev:
-        print(f"- 审查过的任务在终审及之后发现的漏报：{missed['漏报']} 条")
+        total = c["accepted"] + c["rejected"]
+        rate = f"{c['accepted'] / total:.0%}" if total else "-"
+        print(f"- 审查 · {m}：{c['轮']} 轮，有采纳的 {c['有发现']} 轮；意见 {total} 条，采纳 {c['accepted']}、驳回 {c['rejected']}"
+              f"（采纳率 {rate}），漏报 {c['missed']}，平均耗时 {c['秒'] // c['轮']}s")
     if unscored:
         print(f"- 未复核记账：{', '.join(unscored)}")
 
@@ -301,7 +306,7 @@ s.add_argument("--gap", choices=["scope", "undecided", "fact", "external", "conf
 s.add_argument("--hand-fixed", action="store_true")
 s.add_argument("--level", required=True, choices=["低", "中", "高"])
 s.add_argument("--task", required=True); s.add_argument("--comment", required=True)
-for k in ("accepted", "rejected", "contract", "missed"):
+for k in ("accepted", "rejected", "missed"):
     s.add_argument(f"--{k}", type=int)
 s.set_defaults(fn=cmd_note)
 s = sub.add_parser("stats"); s.add_argument("--since", default=DEFAULT_SINCE); s.add_argument("--by-model", action="store_true")

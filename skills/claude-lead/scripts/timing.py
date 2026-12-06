@@ -71,7 +71,7 @@ def main():
             if k == "reset" and nudge.is_dispatch(cmd):
                 m = re.search(r"dispatch\.sh\s+\S+\s+\S+\s+(\S+)\s+(\S+)", cmd)
                 o = None
-                if m and "RESUME=" not in cmd and "TASK=" not in cmd and ts:
+                if m and "RESUME=" not in cmd and "TASK=" not in cmd and "REVIEW=" not in cmd and ts:
                     when = dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().replace(tzinfo=None)  # run 目录名用本地时间
                     o = outcome(idx, bytask, m.group(2).strip("\"'"), when)
                     if o and o["tid"] not in seen:
