@@ -13,7 +13,7 @@
 
 ## claude-lead：Claude 当主管，codex 当执行者
 
-<p align="center"><img src="docs/claude-lead.svg" alt="claude-lead 设计框架：Claude 主会话判断、写契约、复核、交付，codex 侦察和施工，每轮记账、复盘、调整；契约分七栏" width="100%"></p>
+<p align="center"><img src="docs/claude-lead.svg" alt="claude-lead 设计框架：Claude 主会话判断、写契约、复核、交付，codex 侦察、施工和审查，agy 在拍板前做方案评审，每轮记账、复盘、调整；契约分七栏" width="100%"></p>
 
 - **委派省的是缓存读**：主会话的开销大头不是输出，而是上下文越大、轮数越多就越贵的缓存读。所以要移出去的是读文件和调试的轮次。
 - **执行者看清楚，主管想清楚**：流水线是「侦察 → 拍板 → 施工 → 审查」，审查由另一个模型只读完成、主管逐条裁决后交回原会话修，实现只在想清楚之后才派。

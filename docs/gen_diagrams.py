@@ -93,7 +93,7 @@ class SVG:
 
 
 def claude_lead():
-    s = SVG(1000, 650, "claude-lead：Claude 当主管，codex 当执行者")
+    s = SVG(1000, 650, "claude-lead：Claude 当主管，codex 当执行者，agy 做方案评审")
     # 左侧入口
     s.box(40, 78, 140, 42, "新任务", style="plain")
     s.box(40, 196, 140, 72, "读多了提醒", ["hook：连续 25 次只读", "只指向全局约定"], style="plain")
@@ -105,9 +105,10 @@ def claude_lead():
     s.box(xs[1], Y, W, H, "写契约", ["几行到十几行，只写任务本身"], num="02")
     s.box(xs[2], Y, W, H, "复核", ["先读契约缺口，抽查证据"], num="04")
     s.box(xs[3], Y, W, H, "拍板 · 交付", ["取舍和用户定，对外写我做"], num="05")
-    # codex
-    s.group(200, 188, 760, 104, "codex · 看清楚", GRAY)
-    s.box(404, 212, 322, 62, "侦察 · 施工 · 审查", ["dispatch.sh 后台派发；审查另一模型只读，我裁决"], num="03")
+    # 执行者：codex 侦察施工审查，agy 方案评审
+    s.group(200, 188, 760, 104, "执行者 · 看清楚", GRAY)
+    s.box(404, 212, 322, 62, "侦察 · 施工 · 审查", ["codex：dispatch.sh 后台派发；审查另一模型只读"], num="03")
+    s.box(764, 212, 182, 62, "方案评审", ["agy · Gemini，另一模型族"])
     # 自迭代
     s.group(200, 324, 760, 112, "自迭代 · 越用越准", GRAY)
     s.box(216, 350, 216, 66, "调整", ["契约模板 · 技能规则 · 提醒阈值"], style="plain")
@@ -121,6 +122,8 @@ def claude_lead():
     s.arrow([(487, 134), (487, 210)], label="契约", lpos=(487, 172))
     s.arrow([(680, 212), (680, 136)], label="结论 / 代码", lpos=(680, 172))
     s.arrow([(330, 350), (330, 136)], GRAY, dashed=True, label="改进", lpos=(330, 306))
+    s.arrow([(800, 134), (800, 210)], label="方案", lpos=(800, 172))
+    s.arrow([(900, 212), (900, 136)], label="意见 · 我裁决", lpos=(900, 172))
     s.arrow([(744, 134), (744, 348)], GRAY, label="每轮", lpos=(744, 306))
     s.arrow([(720, 383), (686, 383)], GRAY)
     s.arrow([(468, 383), (434, 383)], GRAY)
