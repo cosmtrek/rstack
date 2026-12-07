@@ -6,7 +6,7 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from grant_inbox import grant
+from grant_inbox import grant, grant_agy
 
 INBOX = "/srv/rstack/memory/inbox"
 
@@ -43,6 +43,20 @@ class GrantInboxTests(unittest.TestCase):
         text = '[sandbox_workspace_write]\nwritable_roots = [\n  "/srv/a",\n]\n'
         with self.assertRaises(SystemExit):
             grant(text, INBOX)
+
+
+class GrantAgyTests(unittest.TestCase):
+    def test_adds_rules_and_keeps_settings(self):
+        settings = {"model": "m", "permissions": {"allow": ["command(gh pr list)"]}}
+        updated = grant_agy(settings, "/srv/rstack/memory")
+        self.assertEqual(updated["model"], "m")
+        self.assertEqual(updated["permissions"]["allow"][0], "command(gh pr list)")
+        self.assertIn("command(rstack-memory note)", updated["permissions"]["allow"])
+        self.assertIn("read_file(/srv/rstack/memory)", updated["permissions"]["allow"])
+
+    def test_second_grant_is_noop(self):
+        settings = grant_agy({}, "/srv/rstack/memory")
+        self.assertIsNone(grant_agy(settings, "/srv/rstack/memory"))
 
 
 if __name__ == "__main__":

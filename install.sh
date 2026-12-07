@@ -11,7 +11,8 @@
 # agy 只装 AGY_SKILLS 里列的（目前是 agent-retro，$AGY_SKILL_DIR，默认 ${GEMINI_HOME:-~/.gemini}/config/skills）。
 # 把某个变量设为空字符串就跳过那一边。
 # 私有目录：$RSTACK_HOME（默认 ~/.rstack）下的 config/、agent-retro/、bot-retro/、state/delegate/、state/hooks/、memory/inbox/，权限 700。
-# 记忆：rstack-memory 链到 ~/.local/bin；Codex 的 config.toml 会加上 [sandbox_workspace_write] writable_roots = [inbox]（先备份，CODEX_SKILL_DIR="" 时跳过）。
+# 记忆：rstack-memory 链到 ~/.local/bin；Codex 的 config.toml 会加上 [sandbox_workspace_write] writable_roots = [inbox]（先备份，CODEX_SKILL_DIR="" 时跳过）；
+# agy 的 antigravity-cli/settings.json 会加上 rstack-memory note/find 的命令放行和记忆目录读权限（AGY_SKILL_DIR="" 时跳过）。
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
 INSTALL_HOOKS=false
@@ -87,6 +88,11 @@ for d in "$RH/memory" "$RH/memory/inbox"; do mkdir -p "$d"; chmod 700 "$d"; done
 if [[ -n $CODEX_DIR ]]; then
   python3 -I "$ROOT/skills/agent-memory/scripts/grant_inbox.py" "$RH/memory/inbox" \
     || echo "提示：没能自动给 Codex 开 inbox 写权限，Codex 里的 rstack-memory note 会失败；见上面的原因"
+fi
+# agy 无头和交互模式下执行命令都要授权；只放行 rstack-memory note/find 和读记忆目录。
+if [[ -n $AGY_DIR ]]; then
+  python3 -I "$ROOT/skills/agent-memory/scripts/grant_inbox.py" --agy "$RH/memory" \
+    || echo "提示：没能自动给 agy 放行 rstack-memory，agy 里记便条会被拒绝；见上面的原因"
 fi
 if $INSTALL_MEMORY_TIMER; then
   mkdir -p "$unit_dir"
