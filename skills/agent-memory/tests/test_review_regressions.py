@@ -168,6 +168,12 @@ class ReviewRegressions(Fixture):
             self.assertIn("Old direction", files[name])
             self.assertNotIn("New direction", files[name])
 
+    def test_reverting_last_topic_entry_removes_empty_folder(self):
+        batch = self.project_batch("lonely", "Direction", "Only decision")
+        self.cli("revert", batch)
+        self.assertFalse((self.store.root / "topics/lonely").exists())
+        self.assertNotIn("lonely", self.store.snapshot()["MEMORY.md"])
+
     def test_R7_remote_change_back_publishes_using_current_topic(self):
         repo = self.root / "repository"
         repo.mkdir()

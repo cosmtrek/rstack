@@ -526,6 +526,11 @@ class Store:
             if target.exists():
                 target.unlink()
                 sync_dir(target.parent)
+            # A topic whose last entry was withdrawn should not leave an empty folder behind.
+            folder = target.parent
+            if name.startswith("topics/") and folder != self.root and folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+                sync_dir(folder.parent)
         for name in sorted(snapshot):
             if previous.get(name) == snapshot[name]:
                 continue

@@ -285,6 +285,18 @@ def inferred_candidates(answer, turns, context):
     return values
 
 
+def canonical_topic(scope, known_topics):
+    """Map a model-chosen topic onto a known repository key, e.g. "rstack" -> "rstack-<hash>"."""
+    if not scope.startswith("topic:"):
+        return ""
+    key = scope.removeprefix("topic:")
+    if key in known_topics:
+        return key
+    slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
+    matches = [known for known in known_topics if known.rsplit("-", 1)[0] == slug]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def repo_context(repo, config):
     main, top = live_repo(repo)
     if not main:
@@ -570,6 +582,11 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
     notes, contexts = {}, {}
     known_topics = {candidate["topic"]: candidate["repo"] for candidate in candidates if candidate["repo"]}
     known_topics.update({key: repo for repo, key in aliases.get("keys", {}).items() if "[REDACTED]" not in repo})
+    for repository in config.get("known_repos", []):
+        if str(path(repository)) not in known_topics.values():
+            key_for_repo, top = topic_for(str(path(repository)), {}, config)
+            if key_for_repo:
+                known_topics.setdefault(key_for_repo, top)
     pick_limit = config.get("max_sessions", 40)
     picks = select_sessions(candidates, pick_limit)
     if rule_status.startswith("rules-"):
@@ -615,7 +632,7 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
         retain = max(consolidation_reserve, current_size + budget.minimum)
         full_count = len(turns)
         while True:
-            payload = {"topic": topic, "context": context, "turns": turns}
+            payload = {"topic": topic, "known_topics": sorted(known_topics), "context": context, "turns": turns}
             size = model.input_size(model.prepare("distill", payload))
             if len(turns) == 1 or (size is not None and budget.fits(size, retain)):
                 break
@@ -649,6 +666,14 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
         new_contexts = dict(contexts)
         if candidate["repo"] and topic and topic not in contexts and new_items:
             new_contexts[topic] = repo_context(candidate["repo"], config)
+        for item in new_items:
+            # A session in one repo can decide something about another; load that repo too,
+            # so consolidate can see the decision is already implemented there.
+            item_topic = canonical_topic(item["scope"], known_topics)
+            if item_topic:
+                item["scope"] = "topic:" + item_topic
+                if item_topic not in new_contexts:
+                    new_contexts[item_topic] = repo_context(known_topics[item_topic], config)
         if new_items:
             proposed = consolidation(files, rules, tombstones, distilled + new_items, new_contexts, notes)
             size = model.input_size(model.prepare("consolidate", proposed))

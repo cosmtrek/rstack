@@ -184,6 +184,35 @@ class SecondReview(Fixture):
         self.assertNotIn(note, dict(self.store.notes()))
         self.assertIn("user/review-format.md", self.store.snapshot())
 
+    def test_cross_repository_claim_loads_that_repository(self):
+        # A decision about repo B made in a session elsewhere must be checked against B's commits.
+        repo = self.root / "otherrepo"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "feat: ship review stage"], check=True)
+        self.configure(known_repos=[str(repo)])
+        marker = self.root / "consolidate-checked"
+        (self.root / "model-stub.py").write_text(f"""import json, pathlib, sys
+data = json.loads(sys.argv[-1].splitlines()[-1])
+if "turns" in data:
+    keys = [k for k in data["known_topics"] if k.startswith("otherrepo-")]
+    assert len(keys) == 1, data["known_topics"]
+    turn = data["turns"][0]
+    print(json.dumps({{"candidates": [{{"type": "project", "scope": "topic:otherrepo",
+        "claim": "Plan a review stage.", "why": "Second opinion.",
+        "evidence": {{"key": turn["key"], "quote": "Prefer"}}}}]}}))
+else:
+    key, context = next((k, v) for k, v in data["contexts"].items() if k.startswith("otherrepo-"))
+    assert "ship review stage" in context["recent_commits"]
+    assert data["candidates"][0]["scope"] == "topic:" + key
+    pathlib.Path({str(marker)!r}).touch()
+    print(json.dumps({{"operations": [{{"op": "skip", "reason": "already shipped"}}], "note_dispositions": []}}))
+""")
+        write_rows(self.claude, claude_rows())
+        self.cli("run")
+        self.assertTrue(marker.exists())
+
     def test_D4_topic_direction_is_explicit_or_neutral(self):
         files = {}
         operation = dict(model_op(), type="project", scope="topic:demo", name="Review decision",
