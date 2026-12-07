@@ -298,7 +298,9 @@ def collect(data):
         sel = sel if isinstance(sel, dict) else {}
         settings = settings if isinstance(settings, dict) else {}
         rc = collections.Counter(r['status'] for r in data.role_changes(bid) if data.in_window(r['ts']))
-        role = data.role_text(bid) or ''
+        role = data.instructions_text(bid) or ''  # 新版 instructions.md，旧版 role.md；role_* 键名沿用，跨期可比
+        edits = [c for c in data.instructions_commands(bid) if data.in_window(c[0])]
+        mem = data.memory_entries(bid)
         per_bot[name] = {
             'bot_model': sel.get('model'), 'bot_options': {o.get('id'): o.get('value') for o in sel.get('options') or [] if isinstance(o, dict)},
             'thread_model': (settings.get('threadModel') or {}).get('model'),
@@ -306,6 +308,10 @@ def collect(data):
             'role_has_workers': bool(re.search(r'^##\s*For workers', role, re.M | re.I)),
             'role_changes_approved': rc['approved'], 'role_changes_pending': rc['open'],
             'role_changes_rejected': rc['declined'] + rc['expired'],
+            # 新版 instructions add/edit 直接生效、不进 questions，按 bot 工作线程里的命令数
+            'instructions_direct_edits': sum(1 for c in edits if c[2]), 'instructions_edit_failed': sum(1 for c in edits if not c[2]),
+            'memory_layout': 'legacy-table' if mem and mem[0]['legacy'] else 'files', 'memory_entries': len(mem),
+            'memory_index_bytes': len((data.memory_index(bid) or '').encode('utf-8')),
             'user_msgs': len(user_in), 'user_imgs': sum(m['imgs'] for m in user_in),
             'user_corr_pre': sum(1 for t in turns if t[1] == name and t[2] == 'corr'),
             'user_obs_pre': sum(1 for t in turns if t[1] == name and t[2] == 'obs'),

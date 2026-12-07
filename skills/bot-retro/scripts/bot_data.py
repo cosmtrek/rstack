@@ -8,6 +8,15 @@
 - bots.sqlite：<userdata>/bots/bots.sqlite（bot、聊天、子线程、事项、角色审批）
 - statev2.sqlite：<userdata>/statev2.sqlite（子线程消息、bot 自己的工作线程里执行过的命令）
 
+bot 的配置和工作区（T3 Code 0.1.14 起；旧版的 role / memory 表 / notes 在服务启动时自动迁移，这里两种都能读）：
+- Instructions：<userdata>/bots/<bot id>/instructions.md（旧版 role.md）。`t3bot instructions add|edit -` 直接生效，不再出审批卡片；
+  派活时服务把整份 Instructions 带给子线程，前面加一句「派活规则不适用于你」，旧的 `## For workers` 小节不再有特殊含义。
+  旧版的 role 审批记录还在 questions 表（argv 以 role 开头）。
+- Memory：<userdata>/bots/<bot id>/workspace/memory/ 下每个话题一个 .md（frontmatter 有 name / description / metadata.type），
+  MEMORY.md 是服务生成的索引（packet 只放索引，上限 12KB）；由隐藏的 memory 线程维护，改动记在 bots.sqlite 的 memory_log。
+  旧版是 bots.sqlite 的 memory 表（4096B 上限）加 workspace/notes/。
+- 技能：<userdata>/bots/<bot id>/workspace/skills/<名字>/SKILL.md（私有）和 <userdata>/bots/skills/<名字>/（共享）。
+
 链路怎么拼：
 - 子线程里 createdBy=system / creationSource=server 的用户消息，是 bot 用 `t3bot thread start/send` 发的派活和追加；
   createdBy=agent / creationSource=mcp 的是别的线程用 t3_thread_send 发来的；createdBy=user 的是用户绕过 bot 直接说的。
@@ -24,6 +33,9 @@ import sqlite3
 
 T3BOT_CMD = re.compile(r'\bthread\s+(start|send)\b')  # 命令里还要出现 t3bot：bot 常先把 CLI 存进变量，下一行再调用
 STARTED = re.compile(r'Thread\s+(\S+)\s+started')
+INSTR_CMD = re.compile(r'\b(?:instructions|role)\s+(add|edit)\b')
+MEMORY_INDEX = 'MEMORY.md'
+FRONT = re.compile(r'^---\s*\n(.*?)\n---\s*(?:\n|$)', re.S)
 INFER_WINDOW = 7200   # 跨回合找原话：命令前 2 小时内
 INFER_MAX = 3         # 最多取最近 3 条
 REQUIRED = {
@@ -107,6 +119,31 @@ def jload(s, default=None):
 def images(att):
     att = att if isinstance(att, list) else jload(att, []) or []
     return sum(1 for a in att if isinstance(a, dict) and (a.get('type') == 'image' or str(a.get('mimeType', '')).startswith('image/')))
+
+
+def frontmatter(text):
+    """极简 YAML frontmatter 解析（只认 `key: value` 和一层缩进的子键，够读 memory 条目和 SKILL.md）：返回 (dict, 正文)。"""
+    m = FRONT.match(text or '')
+    if not m:
+        return {}, text or ''
+    out, parent = {}, None
+    for line in m.group(1).splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        kv = re.match(r'^(\s*)([\w.-]+):\s*(.*)$', line)
+        if not kv:
+            continue
+        indent, key, val = kv.groups()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in '"\'':
+            val = val[1:-1]
+        if indent and parent is not None and isinstance(out.get(parent), dict):
+            out[parent][key] = val
+        elif val == '':
+            out[key], parent = {}, key
+        else:
+            out[key], parent = val, None
+    return out, text[m.end():]
 
 
 def cols(conn, table):
@@ -194,16 +231,24 @@ class Data:
             out.append(r)
         return out
 
-    def role_text(self, bot_id):
-        p = os.path.join(self.userdata, 'bots', bot_id, 'role.md')
-        try:
-            with open(p, encoding='utf-8') as f:
-                return f.read()
-        except OSError:
-            return None
+    def bot_dir(self, bot_id):
+        return os.path.join(self.userdata, 'bots', bot_id)
+
+    def instructions_text(self, bot_id):
+        """bot 的 Instructions：instructions.md，旧版没迁移的读 role.md；都没有返回 None。"""
+        for name in ('instructions.md', 'role.md'):
+            try:
+                with open(os.path.join(self.bot_dir(bot_id), name), encoding='utf-8') as f:
+                    return f.read()
+            except OSError:
+                continue
+        return None
+
+    role_text = instructions_text  # 旧名，scan.py 的 role_* 指标沿用
 
     def role_changes(self, bot_id):
-        """发起过的 role 变更（questions 里 argv 以 role 开头的），带审批状态 open / approved / declined / expired。"""
+        """旧版走审批的 role / instructions 变更（questions 里 argv 以 role 或 instructions 开头的），
+        带审批状态 open / approved / declined / expired。新版 instructions 改动直接生效，看 instructions_commands。"""
         out = []
         try:
             q = self.bots_db.execute('SELECT * FROM questions WHERE bot_id=? ORDER BY created_at', (bot_id,))
@@ -212,9 +257,86 @@ class Data:
         for r in q:
             a = jload(r['action'], {}) or {}
             argv = a.get('argv') or []
-            if argv[:1] == ['role']:
+            if argv[:1] in (['role'], ['instructions']):
                 out.append({'ts': parse_ts(r['created_at']), 'status': r['status'], 'argv': argv[:2], 'text': r['text']})
         return out
+
+    def instructions_commands(self, bot_id):
+        """bot 工作线程里跑过的 `t3bot instructions add|edit`（新版直接生效）：[(ts, add|edit, 是否成功)]。"""
+        wt = self.bots.get(bot_id, {}).get('work_thread_id')
+        if not wt:
+            return []
+        out = []
+        q = ("SELECT payload_json FROM orchestration_v2_projection_turn_items "
+             "WHERE thread_id=? AND type='command_execution' AND payload_json LIKE '%instructions%' ORDER BY ordinal")
+        for (p,) in self._rows(q, (wt,)):
+            d = jload(p, {}) or {}
+            inp = d.get('input') if isinstance(d.get('input'), str) else ''
+            m = INSTR_CMD.search(inp) if 't3bot' in inp else None
+            if m:
+                out.append((parse_ts(d.get('startedAt')), m.group(1), d.get('exitCode') in (0, None)))
+        return out
+
+    # ---- memory ----
+    def memory_dir(self, bot_id):
+        return os.path.join(self.bot_dir(bot_id), 'workspace', 'memory')
+
+    def memory_entries(self, bot_id):
+        """memory 条目。新版：memory/ 下每个 .md 一条（不含 MEMORY.md），带 frontmatter 和正文；
+        旧版（没有 memory/ 目录）：memory 表每行一条。每条 {'id', 'file', 'name', 'description', 'type', 'text', 'body', 'bytes', 'mtime', 'legacy'}。"""
+        d = self.memory_dir(bot_id)
+        out = []
+        if os.path.isdir(d):
+            for e in sorted(os.scandir(d), key=lambda e: e.name):
+                if not e.is_file() or not e.name.endswith('.md') or e.name.lower() == MEMORY_INDEX.lower() or e.name.startswith('.'):
+                    continue
+                try:
+                    with open(e.path, encoding='utf-8') as f:
+                        text = f.read()
+                    st = e.stat()
+                except (OSError, UnicodeError):
+                    continue
+                fm, body = frontmatter(text)
+                meta = fm.get('metadata') if isinstance(fm.get('metadata'), dict) else {}
+                out.append({'id': e.name, 'file': e.name, 'name': fm.get('name') or '', 'description': fm.get('description') or '',
+                            'type': meta.get('type') or fm.get('type') or '', 'text': text, 'body': body,
+                            'bytes': st.st_size, 'mtime': st.st_mtime, 'legacy': False})
+            return out
+        try:
+            rows = self.bots_db.execute('SELECT id, text FROM memory WHERE bot_id=? ORDER BY id', (bot_id,)).fetchall()
+        except sqlite3.Error:
+            rows = []
+        for r in rows:
+            out.append({'id': f'#{r["id"]}', 'file': None, 'name': '', 'description': '', 'type': '', 'text': r['text'],
+                        'body': r['text'], 'bytes': len(r['text'].encode('utf-8')), 'mtime': None, 'legacy': True})
+        return out
+
+    def memory_index(self, bot_id):
+        """服务生成的 MEMORY.md 原文；没有返回 None。"""
+        try:
+            with open(os.path.join(self.memory_dir(bot_id), MEMORY_INDEX), encoding='utf-8') as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def memory_log(self, bot_id, since=None):
+        """memory 线程的改动记录（memory_log 表）：被回滚（restored）或被标记（flagged）的要看。"""
+        try:
+            rows = self.bots_db.execute('SELECT * FROM memory_log WHERE bot_id=? ORDER BY at', (bot_id,)).fetchall()
+        except sqlite3.Error:
+            return []
+        out = [dict(r) for r in rows]
+        return [r for r in out if since is None or (parse_ts(r.get('at')) or 0) >= since]
+
+    # ---- 项目 ----
+    def projects(self):
+        """T3 项目：{project_id: {'title', 'root'}}，读 statev2 的 projection_projects；读不到返回空。"""
+        try:
+            rows = self.state_db.execute(
+                'SELECT project_id, title, workspace_root FROM projection_projects WHERE deleted_at IS NULL').fetchall()
+        except sqlite3.Error:
+            return {}
+        return {r[0]: {'title': r[1] or '', 'root': r[2] or ''} for r in rows}
 
     def _rows(self, q, args):
         try:

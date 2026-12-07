@@ -41,9 +41,10 @@
 
 - **怪链路，不怪模型**：从 bots.sqlite 和 statev2.sqlite 还原「原话 → 转述 → 传输 → 执行 → 验收」，归因落到具体某一跳。
 - **机制先于约束**：传输、附件、批准凭证这类问题交给 t3code 修；修好前才用临时规则绕过。
-- **约束按入口排序**：每次派活自动注入的 `## For workers` 段 > bot 的 role 规则 > 技能正文；role 只经用户批准修改。
+- **约束按入口排序**：全局 / 项目规则（所有线程都读，不管是不是 bot 派的）> bot 的 Instructions（派活时整份带给子线程）> 技能正文；
+  通用的研发 / 验证规范下沉到全局或项目规则，Instructions 只留管家调度规则，免得用户直接开的线程和 bot 派的线程行为不一致。
 - **分清共性和单 bot**：每条发现标明是所有 / 多个 bot 都有，还是只在某个 bot 上；共性的落到共享技能或批量改所有 bot，单 bot 的只改它。
-- **确认后直接发给 bot**：用户确认补丁清单后，复盘会话用 t3bot 直接对目标 bot 发起 role 修改，用户在 bot 聊天里点批准即可，不用再复制转述。
+- **确认后直接发给 bot**：用户逐条确认补丁清单后，复盘会话用 t3bot 直接改目标 bot 的 Instructions（新版直接生效，没有审批卡片，所以只发确认过的），不用再复制转述。
 - **不让被复盘的 bot 复盘自己**：在独立会话里跑，bot 只负责提醒。
 
 链路模型、问题模式和指标的对照表见 [DESIGN.md](skills/bot-retro/DESIGN.md)。
@@ -183,8 +184,8 @@ skills/
     references/mechanism-brief.md  交给 t3code 的机制层 brief 模板
     scripts/scan.py          只读扫描 bots.sqlite + statev2.sqlite，产出指标、链路表、样本、turns.tsv
     scripts/chain.py         还原一个子线程的完整派活链路
-    scripts/apply.py         把确认过的补丁经 t3bot 发给目标 bot（role 走 bot 聊天审批），或写共享 / bot 技能
-    scripts/workspace.py     只读体检各 bot 的 role / memory / notes / skills / items，给整理建议
+    scripts/apply.py         把确认过的补丁经 t3bot 改目标 bot 的 Instructions（直接生效，改前备份），或写共享 / bot 技能
+    scripts/workspace.py     只读体检各 bot 的 Instructions / memory / skills / items，并找该下沉到全局或项目规则的研发规范
     scripts/bot_data.py      链路拼接的只读数据层（scan.py / chain.py / workspace.py 共用）
     ledger/changes.md        改动台账模板
 hooks/
