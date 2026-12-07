@@ -24,7 +24,7 @@ def load_records():
     recs = [json.loads(l) for l in open(REC) if l.strip()] if os.path.exists(REC) else []
     idx, bytask = [], collections.defaultdict(list)
     for r in recs:
-        if r.get("stage") == "审查":  # 审查轮单独统计，不算施工返工
+        if r.get("stage") in ("审查", "评审"):  # 审查 / 评审轮单独统计，不算施工返工
             continue
         bytask[r.get("task_id") or r.get("task")].append(r)
         m = re.search(r"(\d{8}-\d{6})-\w+?-(.+)$", os.path.basename((r.get("run") or "").rstrip("/")))
@@ -71,7 +71,7 @@ def main():
             if k == "reset" and nudge.is_dispatch(cmd):
                 m = re.search(r"dispatch\.sh\s+\S+\s+\S+\s+(\S+)\s+(\S+)", cmd)
                 o = None
-                if m and "RESUME=" not in cmd and "TASK=" not in cmd and "REVIEW=" not in cmd and ts:
+                if m and "RESUME=" not in cmd and "TASK=" not in cmd and "REVIEW=" not in cmd and "STAGE=评审" not in cmd and ts:
                     when = dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().replace(tzinfo=None)  # run 目录名用本地时间
                     o = outcome(idx, bytask, m.group(2).strip("\"'"), when)
                     if o and o["tid"] not in seen:

@@ -14,7 +14,7 @@ cause：brief = 我的契约写错或缺；env = 环境 / 凭证 / 基础设施�
 gap：cause=brief / right_stop 时契约缺在哪——scope 范围画窄漏了同一行为的其他入口；undecided 口径未定；
      fact 仓库事实写错或过期；external 外部系统真实行为不清、只做了离线验收；conflict 约束互相冲突。
 hand_fixed：复核后我对它的产出做了实质性补改（逻辑、漏端、补测试、回退误改）；1~3 行的文案 / 注释 / lint 收尾不算。
-审查轮（stage=审查）的 verdict 评报告本身，可不填 cause；不计入施工任务的轮次和通过率，stats 单列。
+审查轮（stage=审查）和评审轮（stage=评审，施工前评方案）的 verdict 评报告本身，可不填 cause；不计入施工任务的轮次和通过率，stats 单列。
 施工任务按有没有审查过分两行，直接对比两边的一次通过和手修。
 model_src：override = 用的模型和该环节默认不同（在试模型），default = 默认模型。
 """
@@ -30,6 +30,8 @@ DEFAULT_SINCE = (datetime.date.today() - datetime.timedelta(days=30)).isoformat(
 
 STATE = os.path.join(os.path.expanduser(os.environ.get("RSTACK_HOME") or "~/.rstack"), "state", "delegate")
 LEDGER = os.path.join(STATE, "records.jsonl")
+# 审查（施工后审 diff）和评审（施工前评方案）都只记采纳 / 驳回 / 漏报，不计入施工任务。
+REVIEW_STAGES = ("审查", "评审")
 
 
 def read_meta(run):
@@ -76,7 +78,7 @@ def cmd_auto(a):
         "date": datetime.date.today().isoformat(),
         "run": os.path.basename(a.run.rstrip("/")),
         "task_id": m.get("task"), "stage": m.get("stage"), "deliver": m.get("deliver"),
-        "origin": m.get("origin"), "cli": "codex", "model": m.get("model"),
+        "origin": m.get("origin"), "cli": m.get("backend") or "codex", "model": m.get("model"),
         "model_src": m.get("model_src") or "default", "effort": m.get("effort"),
         "label": m.get("label"), "req": branch_of(m.get("workdir", ".")),
         "secs": int(m.get("secs") or 0), "exit": int(m.get("exit") or 0),
@@ -93,7 +95,7 @@ def cmd_note(a):
     recs = load()
     for r in reversed(recs):
         if r.get("run") == name:
-            if a.verdict != "pass" and not a.cause and r.get("stage") != "审查":
+            if a.verdict != "pass" and not a.cause and r.get("stage") not in REVIEW_STAGES:
                 raise SystemExit("verdict 不是 pass 时要填 --cause")
             if a.cause in ("brief", "right_stop") and not a.gap:
                 raise SystemExit("cause=brief / right_stop 时要填 --gap")
@@ -113,13 +115,13 @@ def cmd_stats(a):
     tasks = collections.OrderedDict()
     reviews = []
     for r in recs:
-        if r.get("stage") == "审查":
+        if r.get("stage") in REVIEW_STAGES:
             if r.get("date", "") >= a.since:
                 reviews.append(r)
         else:
             tasks.setdefault(task_of(r), []).append(r)
     tasks = {t: rs for t, rs in tasks.items() if rs[0].get("date", "") >= a.since}
-    reviewed = {task_of(r) for r in reviews}
+    reviewed = {task_of(r) for r in reviews if r.get("stage") == "审查"}
 
     def model_of(rs):
         names = {f"{r.get('model') or '?'}{'（试）' if r.get('model_src') == 'override' else ''}" for r in rs}
@@ -176,15 +178,15 @@ def cmd_stats(a):
         if not r.get("verdict"):
             unscored.append(r["run"])
             continue
-        c = byrev[model_of([r])]
+        c = byrev[(r["stage"], model_of([r]))]
         c["轮"] += 1; c["秒"] += r.get("secs", 0)
         c["有发现"] += (r.get("accepted") or 0) > 0
         for k in ("accepted", "rejected", "missed"):
             c[k] += r.get(k) or 0
-    for m, c in sorted(byrev.items()):
+    for (stage, m), c in sorted(byrev.items()):
         total = c["accepted"] + c["rejected"]
         rate = f"{c['accepted'] / total:.0%}" if total else "-"
-        print(f"- 审查 · {m}：{c['轮']} 轮，有采纳的 {c['有发现']} 轮；意见 {total} 条，采纳 {c['accepted']}、驳回 {c['rejected']}"
+        print(f"- {stage} · {m}：{c['轮']} 轮，有采纳的 {c['有发现']} 轮；意见 {total} 条，采纳 {c['accepted']}、驳回 {c['rejected']}"
               f"（采纳率 {rate}），漏报 {c['missed']}，平均耗时 {c['秒'] // c['轮']}s")
     if unscored:
         print(f"- 未复核记账：{', '.join(unscored)}")
@@ -198,11 +200,28 @@ ENV_PAT = re.compile(r"read-only file system|Operation not permitted|Permission 
 
 
 def run_events(run):
-    """读一次派发的 codex 事件：token 用量、命令数、失败命令、环境类失败样例。"""
+    """读一次派发的事件（codex 的 jsonl 或 agy 的 json）：token 用量、命令数、失败命令、环境类失败样例。"""
     out = {"in": 0, "cached": 0, "out": 0, "cmds": 0, "fail": 0, "env": 0, "env_samples": []}
     path = os.path.join(RUNS, run, "events.jsonl")
     if not os.path.exists(path):
         return None
+    # agy -p --output-format json：整份输出是一个对象（异常时可能多行，取最后一个带 usage 的），input_tokens 不含缓存读
+    text = open(path, errors="replace").read().strip()
+    o = None
+    for chunk in [text] + text.splitlines()[::-1]:
+        try:
+            c = json.loads(chunk)
+        except ValueError:
+            continue
+        if isinstance(c, dict) and "usage" in c and "conversation_id" in c:
+            o = c
+            break
+    if isinstance(o, dict) and "conversation_id" in o:
+        u = o.get("usage") or {}
+        out["cached"] = u.get("cache_read_tokens", 0)
+        out["in"] = u.get("input_tokens", 0) + out["cached"]
+        out["out"] = u.get("output_tokens", 0)
+        return out
     for line in open(path, errors="replace"):
         try:
             o = json.loads(line)
@@ -226,7 +245,7 @@ def run_events(run):
 
 
 def main_session_tokens(since):
-    """Claude 主会话的 token（按 message.id 去重）。不含 codex。"""
+    """Claude 主会话的 token（按 message.id 去重）。不含派发。"""
     t = collections.Counter()
     cutoff = datetime.datetime.fromisoformat(since).timestamp()
     for root, _, files in os.walk(CLAUDE_PROJECTS):
@@ -286,7 +305,7 @@ def cmd_efficiency(a):
     m = main_session_tokens(a.since)
     tot_in = m["in"] + codex["in"]
     print(f"- token：主会话（Claude，{m['sessions']} 个会话）输入 {m['in'] / 1e6:.1f}M（缓存 {m['cached'] / 1e6:.1f}M）输出 {m['out'] / 1e6:.2f}M；"
-          f"派发（codex）输入 {codex['in'] / 1e6:.1f}M（缓存 {codex['cached'] / 1e6:.1f}M）输出 {codex['out'] / 1e6:.2f}M；"
+          f"派发（codex / agy）输入 {codex['in'] / 1e6:.1f}M（缓存 {codex['cached'] / 1e6:.1f}M）输出 {codex['out'] / 1e6:.2f}M；"
           f"派发占总输入 {codex['in'] / tot_in:.0%}" if tot_in else "- token：无数据")
     print("  注：两边模型单价不同，比例只看工作量分布；主会话含所有 Claude 会话（含其他工具开的子线程）。")
 

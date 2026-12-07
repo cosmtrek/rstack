@@ -6,6 +6,7 @@
 # 返工开新会话：TASK=<原 task_id> dispatch.sh <workdir> <brief.md> <结论|代码> <标签>   # 记到原任务下
 # 审查：REVIEW=<task_id | run 目录> dispatch.sh - [补充.md]   # 每次新开只读会话，审这个任务施工轮相对基线的累计改动
 # 侦察续派成施工：STAGE=施工 RESUME=... dispatch.sh - <brief.md>   # 交付物随之改为「代码」
+# 方案评审：STAGE=评审 dispatch.sh <workdir> <评审材料.md> 结论 <标签>   # 施工前评方案；默认 agy 的 Gemini，无状态不续派
 #
 #   交付物「结论」：侦察、排查、盘点、跑测试；工作区出现改动会告警。
 #   交付物「代码」：施工。
@@ -15,8 +16,10 @@
 #   续派、审查后的修复沿用首派的模型。
 #   权限：施工 / 侦察是可写工作区 + 联网 + auto 审批（越出沙箱的请求由 codex 自动审核），对外写操作靠信封红线约束；
 #   审查是只读沙箱、不审批越界请求（approval_policy=never）。
+#   评审默认交给 agy（DESIGN_REVIEW_MODEL，默认 gemini-4-carbon-medium），权限用 agy 默认的自动审核；只读靠评审约束，
+#   派发后照常比对工作区，有改动就告警。MODEL 写 codex 模型（如 astra）时评审改走 codex 只读会话，便于配对比较。
 #
-# 环境变量：STAGE=侦察|施工（默认按交付物推断）；ORIGIN=user|me（用户点名派发填 user，默认 me）；
+# 环境变量：STAGE=侦察|施工|评审（不写按交付物推断：代码 → 施工，结论 → 侦察；审查只能经 REVIEW= 进入，其他值直接报错）；ORIGIN=user|me（用户点名派发填 user，默认 me）；
 #   MODEL / EFFORT（默认 medium）/ TIMEOUT（秒，默认 1800）/ ADD_DIRS="dir1 dir2" 额外可写目录；
 #   SERVICE_TIER（不设就用 codex 默认档）；APPROVAL=user 关掉 auto 审批。
 #   DELEGATE_WRITABLE="dir1 dir2"：长期放行的可写目录（CLI 登录态、构建缓存等），建议写进 shell 配置。
@@ -51,12 +54,50 @@ PY
 
 meta_get() { sed -n "s/^$2=//p" "$1/meta"; }
 
-# 某任务的全部 run 目录，按时间排序；第二个参数非空时去掉审查轮（续派接的是施工会话，不是审查会话）。
+# agy -p --output-format json 的结果：回复写进 final.md，打印「会话 id<US>告警」。
+# 分隔符用 \x1f 不用 \t：\t 是 IFS 空白，会话 id 为空时 read 会吞掉行首空字段，告警错位成会话 id。
+agy_extract() {
+  python3 -I - "$1" "$2" <<'PY'
+import json, sys
+src, dst = sys.argv[1], sys.argv[2]
+text = open(src, errors="replace").read().strip()
+try:
+    d = json.loads(text)
+except ValueError:
+    d = None
+    for line in reversed(text.splitlines()):
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict) and (d is None or "response" in o):
+            d = o
+            if "response" in o:
+                break
+    if d is None:
+        open(dst, "w").close()
+        print("\x1fagy 输出不是合法 JSON（见 events.jsonl / stderr.log）")
+        sys.exit()
+resp = d.get("response") or ""
+with open(dst, "w") as f:
+    f.write(resp)
+warn = []
+if d.get("status") != "SUCCESS":
+    warn.append(f"agy 状态 {d.get('status')}")
+if not resp.strip():
+    warn.append("评审没有产出")
+if d.get("denied_actions"):
+    warn.append("被拒的工具调用：" + "、".join(a.get("display_name") or a.get("action") or "?" for a in d["denied_actions"]))
+print(f"{d.get('conversation_id') or ''}\x1f{'；'.join(warn)}")
+PY
+}
+
+# 某任务的全部 run 目录，按时间排序；第二个参数非空时去掉审查轮和评审轮（续派接的是侦察 / 施工会话）。
 task_runs() {
   local m
   # 按目录名排序（先去掉 /meta）：否则「x-r3/meta」会排在「x/meta」前面。
   grep -Flx -- "task=$1" "$RUNS"/*/meta 2>/dev/null | sed 's#/meta$##' | sort | while read -r m; do
-    [[ -n ${2:-} ]] && grep -Fqx 'stage=审查' "$m/meta" && continue
+    [[ -n ${2:-} ]] && grep -Fqx -e 'stage=审查' -e 'stage=评审' "$m/meta" && continue
     echo "$m"
   done
 }
@@ -68,7 +109,7 @@ main() {
     echo "缺少 timeout：macOS 请运行 brew install coreutils，Linux 请安装 coreutils。" >&2
     return 127
   }
-  for dep in codex git python3; do
+  for dep in git python3; do
     command -v "$dep" >/dev/null || { echo "缺少命令：${dep}，请先安装并确认它在 PATH 里。" >&2; return 127; }
   done
   # 运行状态（台账、每次派发的产物）统一放 $RSTACK_HOME/state/delegate/，不进仓库。
@@ -97,6 +138,7 @@ main() {
     fi
     [[ -n $prev && -f $prev/meta ]] || { echo "续派失败：找不到任务或 run「${RESUME}」" >&2; exit 2; }
     [[ $(meta_get "$prev" stage) == 审查 ]] && { echo "审查会话不续派：拿不准的意见自己读代码核实，要重审就再派 REVIEW" >&2; exit 2; }
+    [[ $(meta_get "$prev" stage) == 评审 ]] && { echo "评审会话不续派：拿不准的意见自己核实，方案改了要再评就重新派 STAGE=评审" >&2; exit 2; }
     thread=$(sed -n 's/^thread=//p' "$prev/meta")
     [[ $thread =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
       || { echo "续派失败：$prev 里没有合法的 codex 会话 id（thread=${thread}），不能续派，请新派" >&2; exit 2; }
@@ -131,7 +173,8 @@ main() {
   local gd; gd=$(git -C "$wd" rev-parse --absolute-git-dir 2>/dev/null || true)
   [[ -n $gd && $gd != "$wd"/* ]] && caches+=("$gd")
   # 产物目录由本脚本固定（见下方 prompt「不写 /tmp」）；brief 再指定 /tmp 写入位置，codex 会因约束冲突停下
-  local tmpw; tmpw=$(grep -nE '/tmp/' "$brief" | grep -E '写|放|存|输出|产物|临时' | grep -vE '(取消|不写|不放|不要|别写|别放|只读)[^，。；;,]{0,8}/tmp/' || true)
+  local tmpw=""
+  [[ ${STAGE:-} != 评审 ]] && tmpw=$(grep -nE '/tmp/' "$brief" | grep -E '写|放|存|输出|产物|临时' | grep -vE '(取消|不写|不放|不要|别写|别放|只读)[^，。；;,]{0,8}/tmp/' || true)
   [[ -n $tmpw ]] && { printf '派发拒绝：brief 指定了 /tmp 作为写入位置，和固定约束「产物一律写本次 run 目录」冲突：\n%s\n删掉这几行即可，产物目录会自动写进 prompt；只是读取 /tmp 下的输入文件不受影响。\n' "$tmpw" >&2; exit 2; }
   case $deliver in 结论|代码) ;; *) echo "交付物只能是 结论 或 代码" >&2; exit 2 ;; esac
   if [[ -z $label || $label == */* || $label == *$'\n'* ]]; then
@@ -139,18 +182,45 @@ main() {
     return 2
   fi
   local stage=${STAGE:-}; [[ -z $stage ]] && { [[ $deliver == 代码 ]] && stage=施工 || stage=侦察; }
+  # 只认这几个值：写错的 STAGE 会被当成新环节照常派出去，既不走对应逻辑，台账也多出一个怪分组。
+  case $stage in
+    侦察|施工|评审) ;;
+    审查) [[ -n $review_base ]] || { echo "审查只能经 REVIEW=<task_id> 派发，不能手写 STAGE=审查" >&2; exit 2; } ;;
+    *) echo "STAGE 只能是 侦察 / 施工 / 评审（审查经 REVIEW= 派发），收到「${stage}」" >&2; exit 2 ;;
+  esac
+  if [[ $stage == 评审 ]]; then
+    [[ -n $prev ]] && { echo "评审不续派，方案改了就重新派 STAGE=评审" >&2; exit 2; }
+    [[ $deliver == 结论 ]] || { echo "评审的交付物只能是 结论" >&2; exit 2; }
+  fi
   local origin=${ORIGIN:-me}
-  local family=${DELEGATE_MODEL_FAMILY:-sol}; [[ $stage == 审查 ]] && family=${REVIEW_MODEL_FAMILY:-astra}
-  local default_model; default_model=$(latest_model "$family")
-  local model=${MODEL:-${default_model:-default}} effort=${EFFORT:-medium} to=${TIMEOUT:-1800}
-  if [[ $model != default ]]; then
-    local slug; slug=$(latest_model "$model")
-    model=${slug:-$model}  # 缓存里查不到就原样交给 codex，名字不对它会直接报错
+  local backend=codex default_model model slug effort=${EFFORT:-medium} to=${TIMEOUT:-1800}
+  if [[ $stage == 评审 ]]; then
+    # 默认交给另一个模型族（agy 的 Gemini）；MODEL 是 codex 模型（完整名或系列名）时走 codex，便于和 astra 配对比较。
+    # MODEL=default 指 agy 自己的默认模型。
+    default_model=${DESIGN_REVIEW_MODEL:-gemini-4-carbon-medium}
+    slug=$(latest_model "$default_model"); default_model=${slug:-$default_model}
+    model=${MODEL:-$default_model}
+    slug=$(latest_model "$model")
+    if [[ -n $slug || $model == gpt-* ]]; then model=${slug:-$model}; else backend=agy; effort=${EFFORT:-model}; fi
+  else
+    local family=${DELEGATE_MODEL_FAMILY:-sol}; [[ $stage == 审查 ]] && family=${REVIEW_MODEL_FAMILY:-astra}
+    default_model=$(latest_model "$family")
+    model=${MODEL:-${default_model:-default}}
+    if [[ $model != default ]]; then
+      slug=$(latest_model "$model")
+      model=${slug:-$model}  # 缓存里查不到就原样交给 codex，名字不对它会直接报错
+    fi
   fi
   [[ -n $model_src ]] || { [[ $model == "${default_model:-default}" ]] && model_src=default || model_src=override; }
   [[ $model == default ]] && model=
+  if ! command -v "$backend" >/dev/null; then
+    echo "缺少命令：${backend}，请先安装并登录，确认它在 PATH 里。" >&2
+    [[ $backend == agy ]] && echo "没有 agy 时可用 MODEL=astra（或 DESIGN_REVIEW_MODEL=astra）让评审走 codex 只读会话。" >&2
+    return 127
+  fi
 
-  local base="$RUNS/$(date +%Y%m%d-%H%M%S)-codex-$label"; [[ $stage == 审查 ]] && base+=-review
+  local base="$RUNS/$(date +%Y%m%d-%H%M%S)-$backend-$label"
+  [[ $stage == 审查 ]] && base+=-review; [[ $stage == 评审 ]] && base+=-design
   local rounds; rounds=$(grep -Flx -- "task=$task" "$RUNS"/*/meta 2>/dev/null | wc -l)
   local run="$base"
   while :; do
@@ -175,6 +245,8 @@ main() {
   {
     if [[ -n $review_base ]]; then
       echo "# 审查任务 ${task}"
+    elif [[ $stage == 评审 ]]; then
+      echo "# 方案评审任务 ${task}"
     elif [[ -n $prev ]]; then
       echo "# 续派（任务 ${task}）"; echo
       echo "下面是自上次以来的变化或返工意见；原任务契约与约束仍然有效。"
@@ -186,7 +258,7 @@ main() {
     echo "- 工作目录：$wd"
     [[ -n $branch$head ]] && echo "- 分支：${branch:-（游离 HEAD）}；HEAD：$head"
     if [[ -n $st ]]; then echo "- 未提交改动："; echo '```'; echo "$st"; echo '```'; else echo "- 工作区干净"; fi
-    [[ -z $review_base ]] && echo "- 本次产物目录：${run}（中间结果、报告、脚本一律写在这里，不写 /tmp）"
+    [[ -z $review_base && $stage != 评审 ]] && echo "- 本次产物目录：${run}（中间结果、报告、脚本一律写在这里，不写 /tmp）"
     echo; echo "---"; echo
     if [[ -n $review_base ]]; then
       echo "## 审查对象"; echo
@@ -205,10 +277,16 @@ main() {
       echo; echo "---"; echo
       cat "$DG/../references/review.md"
       [[ -f $LOCAL_ENVELOPE ]] && { echo; echo "## 仓库红线（按此审查，执行者也受它约束）"; echo; cat "$LOCAL_ENVELOPE"; }
+    elif [[ $stage == 评审 ]]; then
+      echo "## 评审材料（主会话提供：目标、方案、已拍板的约束）"; echo
+      cat "$brief"
+      echo; echo "---"; echo
+      cat "$DG/../references/design-review.md"
+      [[ -f $LOCAL_ENVELOPE ]] && { echo; echo "## 仓库红线（方案也要守，执行者受它约束）"; echo; cat "$LOCAL_ENVELOPE"; }
     else
     cat "$brief"
     fi
-    if [[ -z $prev && -z $review_base ]]; then
+    if [[ -z $prev && -z $review_base && $stage != 评审 ]]; then
       echo; echo "---"; echo
       cat "$DG/../references/envelope.md"
       # 个人环境特有的红线写在私有覆盖层，存在就接在通用约束后面；不写进仓库里的 envelope.md。
@@ -218,7 +296,26 @@ main() {
     fi
   } > "$run/prompt.md"
 
-  local net=true cmd
+  local net=true cmd stdin_file="$run/prompt.md"
+  if [[ $backend == agy ]]; then
+    # 权限用 agy 默认的自动审核；--mode plan 不保证只读（实测照样写文件），headless 下还会停在等计划确认。
+    # prompt 走参数：单个参数有长度上限，材料长时改为让它读 run 目录里的 prompt.md。stdin 给 /dev/null，免得被当成追加输入。
+    local agy_prompt
+    cmd=(agy --output-format json --print-timeout "${to}s")
+    [[ -n $model ]] && cmd+=(--model "$model")
+    [[ -n ${EFFORT:-} ]] && cmd+=(--effort "$EFFORT")
+    local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
+    if (( $(wc -c < "$run/prompt.md") < 100000 )); then
+      agy_prompt=$(cat "$run/prompt.md")
+    else
+      cmd+=(--add-dir "$run")
+      agy_prompt="# 方案评审任务 ${task}
+
+本次评审的完整材料和要求在 $run/prompt.md，文件较长：先分段读到末尾，再按其中的要求评审。你的最后一条回复就是评审报告。"
+    fi
+    cmd+=(-p "$agy_prompt"); stdin_file=/dev/null
+    to=$(( to + 60 ))  # 让 agy 自己的 --print-timeout 先到点，交回部分结果和 AGY_ERROR
+  else
   cmd=(codex exec --skip-git-repo-check -c "model_reasoning_effort=\"$effort\""
        -c "approvals_reviewer=\"${APPROVAL:-auto_review}\"" -c "sandbox_workspace_write.network_access=$net")
   [[ -n $model ]] && cmd+=(-m "$model")
@@ -229,7 +326,7 @@ main() {
     for c in ${caches[@]+"${caches[@]}"} ${ADD_DIRS:-}; do roots+=",\"$c\""; done
     cmd=(codex exec resume "${cmd[@]:2}" -c 'sandbox_mode="workspace-write"'
          -c "sandbox_workspace_write.writable_roots=[$roots]" --json -o "$run/final.md" "$thread" -)
-  elif [[ $stage == 审查 ]]; then
+  elif [[ $stage == 审查 || $stage == 评审 ]]; then
     # 只读且不审批越界请求：auto 审批可能放行写操作，审查者不该有任何写入。报告由 codex 自己经 -o 落盘。
     cmd+=(-s read-only -c 'approval_policy="never"' -C "$wd" --json -o "$run/final.md" -)
   else
@@ -239,13 +336,16 @@ main() {
     local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
     cmd+=(--json -o "$run/final.md" -)
   fi
+  fi
 
   local start rc attempt; start=$(date +%s)
   for attempt in 1 2; do
-    (cd "$wd" && "$timeout_cmd" "$to" "${cmd[@]}") < "$run/prompt.md" > "$run/events.jsonl" 2> "$run/stderr.log"
+    (cd "$wd" && "$timeout_cmd" "$to" "${cmd[@]}") < "$stdin_file" > "$run/events.jsonl" 2> "$run/stderr.log"
     rc=$?
-    # 模型容量报错（很快退出、无产出）自动重试一次。
-    if [[ $rc -ne 0 && $attempt -eq 1 ]] && grep -qiE 'capacity|overloaded' "$run/stderr.log" "$run/events.jsonl" 2>/dev/null; then
+    # 模型容量报错（很快退出、无产出）自动重试一次；agy 的可重试错误在 stderr 的 AGY_ERROR 行里标 retryable，
+    # 它的 stdout 是整份回复，可能引用到这些字样，不拿来匹配。
+    local retry_src=("$run/stderr.log"); [[ $backend == codex ]] && retry_src+=("$run/events.jsonl")
+    if [[ $rc -ne 0 && $attempt -eq 1 ]] && grep -qiE 'capacity|overloaded|"retryable": ?true' "${retry_src[@]}" 2>/dev/null; then
       echo "容量报错，30 秒后重试一次" >&2; sleep 30; continue
     fi
     break
@@ -265,18 +365,27 @@ main() {
     fi
   fi
 
-  local new_thread
-  new_thread=$(grep -m1 -o '"thread_id":"[^"]*"' "$run/events.jsonl" 2>/dev/null | cut -d'"' -f4)
+  local new_thread awarn=""
+  if [[ $backend == agy ]]; then
+    IFS=$'\x1f' read -r new_thread awarn < <(agy_extract "$run/events.jsonl" "$run/final.md")
+    if [[ -n $awarn ]]; then
+      warn="${warn:+${warn}；}$awarn"; echo "警告：$awarn" >&2
+      [[ $rc -eq 0 && ! -s $run/final.md ]] && rc=1  # 退出码 0 却没有报告，按失败处理
+    fi
+  else
+    new_thread=$(grep -m1 -o '"thread_id":"[^"]*"' "$run/events.jsonl" 2>/dev/null | cut -d'"' -f4)
+  fi
   [[ -n $prev && -n $new_thread && $new_thread != "$thread" ]] && warn="${warn:+${warn}；}续派开了新会话 ${new_thread}（原 ${thread}）" && echo "警告：续派没接上原会话" >&2
   cat > "$run/meta" <<EOF
 task=$task
 stage=$stage
 deliver=$deliver
 origin=$origin
+backend=$backend
 model=${model:-default}
 model_src=$model_src
 effort=$effort
-approval=${APPROVAL:-auto_review}
+approval=$([[ $backend == agy ]] && echo agy_default || echo "${APPROVAL:-auto_review}")
 tier=${SERVICE_TIER:-default}
 workdir=$wd
 label=$label

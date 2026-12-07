@@ -69,6 +69,7 @@ agy 的会话从 `<brain>/<conversationId>/.system_generated/logs/transcript_ful
 
 需要 [Claude Code](https://docs.claude.com/en/docs/claude-code)、已登录的 [Codex CLI](https://github.com/openai/codex)、Python 3.9+、Bash 和 Git。
 派发还需要 GNU coreutils 的 `timeout` 或 `gtimeout`（macOS：`brew install coreutils`）。
+方案评审默认用已登录的 agy（Antigravity CLI）；没有 agy 时设 `DESIGN_REVIEW_MODEL=astra` 改走 codex。
 
 ```bash
 bash install.sh            # 软链技能，已有同名技能时跳过
@@ -87,6 +88,7 @@ bash install.sh --hooks    # 可选：把 hook 合并进 Claude Code 设置，�
 | 变量 | 作用 | 默认 |
 |---|---|---|
 | `MODEL` / `EFFORT` / `SERVICE_TIER` | dispatch.sh 用的 codex 模型、推理强度、服务档 | codex 配置 / medium / codex 默认 |
+| `DESIGN_REVIEW_MODEL` | 方案评审（`STAGE=评审`）的模型；写 codex 模型就走 codex | `gemini-4-carbon-medium`（agy） |
 | `TIMEOUT` | 单次派发超时（秒） | 1800 |
 | `DELEGATE_WRITABLE` | 派发时长期放行的可写目录（CLI 登录态、构建缓存） | 无 |
 | `NUDGE_THRESHOLD` | 委派提醒阈值（连续只读次数） | 25 |
@@ -160,7 +162,7 @@ skills/
     SKILL.md                 判断依据和边界
     DESIGN.md                每条规则的来由
     references/              契约模板、固定约束信封、汇报格式
-    scripts/dispatch.sh      派发：拼工作区快照 + 契约 + 固定约束，后台跑 codex，自动记账
+    scripts/dispatch.sh      派发：拼工作区快照 + 契约 + 固定约束，后台跑 codex（方案评审跑 agy），自动记账
     scripts/ledger.py        台账：note / stats / efficiency / list
     scripts/timing.py        派发时机与结果、委派提醒阈值回放
     ledger/retro.md          委派复盘记录模板

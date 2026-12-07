@@ -77,7 +77,7 @@ RETRO_RUN = re.compile(r"""(?:agent|weekly)-retro/scripts/(?:scan|replay)\.py(?:
 RETRO_CMD = re.compile(r'<command-name>/?(?:agent|weekly)-retro</command-name>')
 SKILL_PATH = re.compile(r'skills/([\w-]+)/(?:SKILL\.md|scripts/[\w.-]+)')
 CHEATSHEET = CFG.get('cheatsheet_skill')  # CLI 速查技能名；help 会话里加载过它的比例说明速查有没有被用上
-SKIP_USER = ('<', '[Request', 'Base directory for this skill', 'This session is being continued', 'Delegated task', '# AGENTS.md', 'Context handoff', '[Historical')
+SKIP_USER = ('<', '[Request', 'Base directory for this skill', 'This session is being continued', 'Delegated task', '# AGENTS.md', '# 方案评审任务', 'Context handoff', '[Historical')
 
 def parse_ts(d):
     t = d.get('timestamp')
