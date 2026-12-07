@@ -1,0 +1,753 @@
+"""Run the daily memory pipeline and its model budget."""
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime
+import difflib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import subprocess
+import tempfile
+from uuid import uuid4
+
+from collect import collect, live_repo, path, topic_for
+from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path
+from filter import clean, scrub
+from publish import apply_operations, append_report, entry_items, read_rows, set_state, validate_files
+
+
+def identifier(now):
+    random = uuid4().hex[:16]
+    return now.strftime("%Y%m%dT%H%M%S") + "." + random[:8] + "." + random[8:]
+
+
+def read_private(pathname, limit):
+    try:
+        with Path(pathname).open("rb") as file:
+            return scrub(file.read(limit).decode("utf-8", errors="replace"))
+    except OSError:
+        return ""
+
+
+def read_rules(filename, limit):
+    try:
+        fd = os.open(filename, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        # A dangling link or inaccessible destination is distinct from no rules.
+        try:
+            filename.lstat()
+        except FileNotFoundError:
+            return "", "absent"
+        except OSError:
+            pass
+        return "", "rules-unreadable"
+    except OSError:
+        return "", "rules-unreadable"
+    try:
+        with os.fdopen(fd, "rb") as file:
+            before = os.fstat(file.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                return "", "rules-unreadable"
+            content = file.read(limit + 1)
+            after = os.fstat(file.fileno())
+        if (len(content) > limit or len(content) != before.st_size or
+                (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
+            return "", "rules-incomplete"
+        return scrub(content.decode("utf-8")), "complete"
+    except (OSError, UnicodeError):
+        return "", "rules-unreadable"
+
+
+def latest_model():
+    codex = path(os.environ.get("CODEX_HOME") or "~/.codex")
+    try:
+        data = json.loads((codex / "models_cache.json").read_text())
+        pattern = re.compile(r"gpt-(\d+(?:\.\d+)*)-sol")
+        available = [(tuple(map(int, m[1].split("."))), item["slug"])
+                     for item in data.get("models", []) if item.get("visibility", "list") == "list"
+                     and (m := pattern.fullmatch(item.get("slug", "")))]
+        if available:
+            return max(available)[1]
+    except (OSError, ValueError, TypeError):
+        pass
+    return ""
+
+
+MODEL_INPUT_BYTES = 120000
+HINT_BYTES = 128
+OMISSION = "[... omitted ...]"
+
+
+class Budget:
+    def __init__(self, home, config, today):
+        self.max_tokens = config.get("daily_tokens", 750000)
+        self.retry_limit = config.get("model_retries", 1)
+        self.reserve = config.get("output_token_reserve", 8192)
+        self.minimum = min(self.reserve, 128)
+        self.today = today
+        self.ledger = private_path(home, home / "memory-budget.json")
+        self.lock = private_path(home, home / ".memory-budget.lock")
+        self.spent = self.read().get(today, 0)
+
+    def read(self):
+        try:
+            ledger = json.loads(self.ledger.read_text())
+        except FileNotFoundError:
+            return {}
+        return {ledger["date"]: ledger["tokens"], **ledger.get("days", {})}
+
+    @contextmanager
+    def update(self):
+        self.ledger.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(self.lock, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            for temp in self.ledger.parent.glob(".budget-write-*"):
+                if temp.is_file() and not temp.is_symlink():
+                    temp.unlink(missing_ok=True)
+            days = self.read()
+            self.spent = days.get(self.today, 0)
+            yield
+            if days.get(self.today, 0) != self.spent:
+                days[self.today] = self.spent
+                days = dict(sorted(days.items())[-7:])
+                latest = max(days)
+                atomic_write(self.ledger, dump({"date": latest, "tokens": days[latest], "days": days}) + "\n",
+                             prefix=".budget-write-")
+
+    def fits(self, input_size, retain=0):
+        return self.spent + input_size + self.minimum + retain <= self.max_tokens
+
+    def reserve_call(self, input_size, retain):
+        with self.update():
+            available = self.max_tokens - self.spent - input_size - retain
+            if available < self.minimum:
+                return None
+            output = min(self.reserve, available)
+            self.spent += input_size + output
+            return output
+
+    def reconcile(self, reserved, usage):
+        if usage is None:
+            return
+        with self.update():
+            self.spent += usage - reserved
+
+
+class Model:
+    def __init__(self, store, config, budget):
+        self.store = store
+        self.config = config
+        self.budget = budget
+        self.sessions = set()
+        self.calls = Counter()
+        self.name = os.environ.get("MEMORY_MODEL") or config.get("model") or latest_model() or "gpt-6.2-sol"
+        self.command = shlex.split(os.environ.get("MEMORY_CODEX_COMMAND", "codex"))
+        if not self.command:
+            raise MemoryError("模型命令为空")
+
+    def prepare(self, stage, payload):
+        return MARKER + "\n" + (SKILL / "prompts" / (stage + ".md")).read_text() + "\n" + dump(clean(payload))
+
+    def input_size(self, prompt):
+        size = len(prompt.encode()) + HINT_BYTES
+        return size if size <= MODEL_INPUT_BYTES else None
+
+    def ask(self, stage, payload, retain=0):
+        prompt = self.prepare(stage, payload)
+        input_size = self.input_size(prompt)
+        if input_size is None:
+            return None
+        error = None
+        for _ in range(1 + self.budget.retry_limit):
+            output = self.budget.reserve_call(input_size, retain)
+            if output is None:
+                if error:
+                    raise error
+                return None
+            instructions, data = prompt.rsplit("\n", 1)
+            prompt_with_hint = instructions + f"\nAim for at most {output} output tokens.\n" + data
+            self.calls[stage] += 1
+            try:
+                return self.invoke(prompt_with_hint, input_size + output, stage)
+            except MemoryError as problem:
+                error = problem
+        raise error
+
+    def account_usage(self, output, reserved):
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        total, available = 0, False
+        for line in (output or "").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") not in ("turn.completed", "turn.failed"):
+                continue
+            usage = event.get("usage") or {}
+            parts = [usage.get(name) for name in ("input_tokens", "output_tokens")] if isinstance(usage, dict) else []
+            if len(parts) == 2 and all(type(value) is int and value >= 0 for value in parts):
+                total += sum(parts)
+                available = True
+        self.budget.reconcile(reserved, total if available else None)
+
+    def invoke(self, prompt, reserved, stage):
+        args = self.command + [
+            "-a", "never", "exec", "--ephemeral", "-s", "read-only",
+            "-c", "mcp_servers={}", "-c", 'web_search="disabled"',
+            "--skip-git-repo-check", "--json",
+        ]
+        args.extend(["-m", self.name])
+        args.extend(["--", prompt])
+        self.store.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            with tempfile.TemporaryDirectory(prefix=".memory-model-", dir=self.store.home) as cwd:
+                result = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                                        text=True, encoding="utf-8", errors="replace",
+                                        timeout=self.config.get("model_timeout", 240))
+        except subprocess.TimeoutExpired as error:
+            self.account_usage(error.stdout, reserved)
+            raise MemoryError("Codex 调用超时") from None
+        except OSError:
+            raise MemoryError("无法启动 Codex") from None
+        self.account_usage(result.stdout, reserved)
+        if result.returncode:
+            detail = (result.stderr + "\n" + result.stdout).lower()
+            indicators = ("read-only file system (os error 30)", "bwrap", "operation not permitted", "landlock", "sandbox",
+                          "failed to create", "connection refused", "authentication", "failed to connect",
+                          "not supported when using codex", "model is not supported")
+            diagnostic = next((label for label in indicators if label in detail), "")
+            suffix = f"（{diagnostic}）" if diagnostic else ""
+            raise MemoryError(f"Codex 退出码 {result.returncode}{suffix}")
+        answer = None
+        try:
+            # The stub can return the same JSON result directly.
+            try:
+                direct = json.loads(result.stdout)
+            except ValueError:
+                direct = None
+            if isinstance(direct, dict) and ("candidates" in direct or "operations" in direct):
+                answer = direct
+            else:
+                for line in result.stdout.splitlines():
+                    event = json.loads(line)
+                    if event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
+                        self.sessions.add(scrub(event["thread_id"]))
+                    if event.get("type") == "item.completed":
+                        item = event.get("item") or {}
+                        if item.get("type") == "agent_message":
+                            answer = item["text"]
+                if isinstance(answer, str):
+                    answer = json.loads(answer)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise MemoryError("Codex 未返回有效结构化 JSON") from None
+        if not isinstance(answer, dict) or (stage == "distill" and clean(answer) != answer):
+            raise MemoryError("Codex 返回的结构无效或含凭证")
+        return answer
+
+
+def inferred_candidates(answer, turns, context):
+    values = answer.get("candidates")
+    if not isinstance(values, list) or len(values) > 50:
+        raise MemoryError("distill 候选列表无效")
+    by_id = {turn["key"]: turn for turn in turns}
+    for row in values:
+        required = {"type", "scope", "claim", "why"}
+        if (not isinstance(row, dict) or row.keys() - required - {"expires", "evidence"}
+                or not all(isinstance(row.get(k), str) and row[k].strip() for k in required)):
+            raise MemoryError("distill 候选格式无效")
+        if row["type"] not in ("user", "feedback", "project", "reference"):
+            raise MemoryError("distill 候选类型无效")
+        evidence = row.get("evidence")
+        if (not isinstance(evidence, dict) or evidence.keys() - {"key", "quote", "confirmed_statement"}
+                or not isinstance(evidence.get("key"), str)):
+            raise MemoryError("distill 缺少可核对的来源")
+        turn = by_id.get(evidence["key"])
+        quote = evidence.get("quote")
+        if (turn is None or not isinstance(quote, str) or not quote.strip()
+                or quote not in turn["user"] or (turn.get("excerpted") and OMISSION in quote)):
+            raise MemoryError("distill 来源无法定位到本批用户消息")
+        confirmation = evidence.get("confirmed_statement")
+        earlier = ([context] if context else []) + [item for item in turns if item["offset"] < turn["offset"]]
+        if confirmation is not None and (not isinstance(confirmation, str) or not confirmation.strip()
+                                         or not any(confirmation in t["answer"] for t in earlier)):
+            raise MemoryError("distill 的确认命题无法定位")
+    return values
+
+
+def repo_context(repo, config):
+    main, top = live_repo(repo)
+    if not main:
+        return {}
+    claude = path(config.get("claude_dir") or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+    sources = {}
+    for directory in {main, top}:
+        encoded = re.sub(r"[^A-Za-z0-9-]", "-", directory)
+        memory = claude / "projects" / encoded / "memory"
+        for file in sorted(memory.glob("*.md"), key=lambda file: (file.name != "MEMORY.md", file.name))[:6]:
+            sources[scrub(str(file))] = read_private(file, 1800)
+    rules = {}
+    names = ["AGENTS.md", "CLAUDE.md", "README.md", "DESIGN.md", "docs/README.md"]
+    for filename in names:
+        content = read_private(Path(top) / filename, 2400)
+        if content:
+            rules[filename] = content
+    return {"native": sources, "repository_docs": rules,
+            "tracked_files": inspect_git(top, "ls-files")[:3000],
+            "recent_commits": inspect_git(top, "log", "-12", "--format=%s")[:1200]}
+
+
+def show_diff(before, after, limit=240):
+    delta = []
+    for name in sorted(before.keys() | after.keys()):
+        if name.startswith(".state/") or name.startswith("log/") or before.get(name) == after.get(name):
+            continue
+        delta.extend(difflib.unified_diff(before.get(name, "").splitlines(), after.get(name, "").splitlines(),
+                                          fromfile="old/" + name, tofile="new/" + name, lineterm=""))
+    if delta:
+        print("\n".join(delta[:limit]))
+        if len(delta) > limit:
+            print("…（差异样例已截断）")
+    else:
+        print("记忆条目与索引无变化。")
+
+
+def remember_pending(pending, session, reason):
+    pending[session["key"]] = {"key": session["key"], "path": session["state"]["path"],
+                               "first": session["first"], "reason": reason, "since": session["state"]["since"]}
+
+
+def partial_checkpoint(candidate, sent, blocked):
+    """Record completed evidence without advancing across an unfinished group."""
+    omitted = [turn for turn in candidate["turns"] if turn["key"] not in sent and turn["key"] not in blocked]
+    stop_before = omitted[0]["offset"]
+    boundary = next((turn for turn in reversed(candidate["turns"]) if turn["offset"] < stop_before), None)
+    checkpoint = candidate["checkpoint"] if boundary is None else {
+        "offset": boundary["offset"], "fingerprint": boundary["fingerprint"],
+        "context": evidence_turn(boundary, 8000),
+    }
+    remaining = {turn["key"] for turn in omitted}
+    state = candidate["state"]
+    return {**state, **checkpoint, "seen": [key for key in state["seen"] if key not in remaining]}
+
+
+def select_sessions(candidates, maximum):
+    eligible = [candidate for candidate in candidates if candidate["turns"]]
+    pending = sorted((c for c in eligible if c["was_pending"]), key=lambda c: c["first"])
+    fresh = sorted((c for c in eligible if not c["was_pending"]), key=lambda c: -c["first"])
+    # When both queues have work, start with the oldest pending session and
+    # alternate so fresh work progresses during a backlog.
+    selected = []
+    while len(selected) < maximum and (pending or fresh):
+        for queue in (pending, fresh):
+            if queue and len(selected) < maximum:
+                selected.append(queue.pop(0))
+    return selected
+
+
+def excerpt(value, limit):
+    """Keep independently readable ends of already-filtered text."""
+    encoded = value.encode()
+    if len(encoded) <= limit:
+        return value
+    first = limit * 2 // 3
+    return (encoded[:first].decode("utf-8", errors="ignore")
+            + "\n" + OMISSION + "\n" + encoded[-(limit - first):].decode("utf-8", errors="ignore"))
+
+
+def evidence_turn(turn, limit):
+    user, answer = turn["user"], turn["answer"]
+    new_user, new_answer = excerpt(user, limit * 3 // 4), excerpt(answer, limit // 4)
+    if (new_user, new_answer) == (user, answer):
+        return turn
+    return {**turn, "user": new_user, "answer": new_answer, "excerpted": True}
+
+
+def keywords(value):
+    result = set(re.findall(r"[a-z0-9][a-z0-9-]{2,}", value.casefold()))
+    for word in re.findall(r"[\u3400-\u9fff]{2,}", value):
+        result.update(word[index:index + 2] for index in range(len(word) - 1))
+    return result
+
+
+def bounded_records(ranked, max_items, byte_limit):
+    result = []
+    for _, value in sorted(ranked, key=lambda row: row[0]):
+        cost = len(dump(value).encode()) + 3
+        if len(result) >= max_items:
+            break
+        if cost <= byte_limit:
+            result.append(value)
+            byte_limit -= cost
+    return result
+
+
+def consolidation(files, rules, withdrawn, candidates, contexts, notes):
+    source_keys = {row["evidence"]["key"] for row in candidates} | {"note:" + key for key in notes}
+    scopes = {row["scope"] for row in candidates}
+    related = {scope.removeprefix("topic:") for scope in scopes if scope.startswith("topic:")}
+    for value in notes.values():
+        hint = re.match(r"^Topic hint: ([a-z0-9-]+)\n", value)
+        if hint:
+            related.add(hint[1])
+    related.update(contexts)
+    terms = keywords(" ".join([row["claim"] + " " + row["why"] for row in candidates] + list(notes.values())))
+    ranks = {"topics": [], "global_entries": []}
+    for name, (fields, body) in entry_items(files).items():
+        topic = fields["scope"].removeprefix("topic:")
+        matched = len(terms & keywords(fields["name"] + " " + fields["description"] + " " + body[:900]))
+        related_topic = topic in related
+        if not matched and not related_topic:
+            continue
+        section = "topics" if fields["type"] == "project" else "global_entries"
+        rank = (not related_topic, -matched, name)
+        ranks[section].append((rank, (name, {"name": fields["name"], "description": fields["description"],
+                                           "body": excerpt(body, 1800)})))
+    withdrawals = []
+    for index, row in enumerate(withdrawn):
+        exact = row["source_key"] in source_keys
+        match = len(terms & keywords(row["claim"][:2000]))
+        same_scope = row["scope"] in scopes or row["scope"].removeprefix("topic:") in related
+        if exact or match or same_scope or (notes and row["scope"] == "global"):
+            withdrawals.append(((not exact, not same_scope, -match, -index),
+                                {**row, "claim": excerpt(row["claim"], 900)}))
+    payload = {
+        "candidates": candidates, "notes": {"note:" + k: v for k, v in notes.items()},
+        "index": files.get("MEMORY.md", ""),
+        "global_rules": rules,
+    }
+    # Make space for the full rules and task inputs before loading optional context.
+    remaining = max(0, MODEL_INPUT_BYTES - len(dump(payload).encode()) - 6000)
+    topic_indexes = [(key, (key, excerpt(files[f"topics/{key}/INDEX.md"], 900)))
+                     for key in related if f"topics/{key}/INDEX.md" in files]
+    context_rows = [(key, (key, value)) for key, value in contexts.items()]
+    for section, ranked, count, cap, as_map in (
+        ("withdrawn", withdrawals, 15, 6500, False),
+        ("topics", ranks["topics"], 12, 9500, True),
+        ("global_entries", ranks["global_entries"], 10, 7000, True),
+        ("topic_indexes", topic_indexes, 6, 5500, True),
+        ("contexts", context_rows, 5, 21000, True),
+    ):
+        selected = bounded_records(ranked, count, min(cap, remaining))
+        value = dict(selected) if as_map else selected
+        payload[section] = value
+        remaining = max(0, remaining - len(dump({section: value}).encode()))
+    return payload
+
+
+def note_acknowledgements(result, operations, notes, skips):
+    replies = result.get("note_dispositions", [])
+    if not isinstance(replies, list) or len(replies) > 150:
+        skips["invalid-note-disposition"] += 1
+        return {}
+    acknowledged, repeated = {}, set()
+    for reply in replies:
+        if not isinstance(reply, dict) or clean(reply) != reply:
+            skips["invalid-note-disposition"] += 1
+            continue
+        identifier = reply.get("id")
+        index = reply.get("operation")
+        if not isinstance(identifier, str) or not identifier.startswith("note:") or identifier[5:] not in notes:
+            skips["invalid-note-disposition"] += 1
+            continue
+        if identifier in repeated:
+            acknowledged.pop(identifier, None)
+            skips["invalid-note-disposition"] += 1
+            continue
+        repeated.add(identifier)
+        if type(index) is not int or not 0 <= index < len(operations):
+            skips["invalid-note-disposition"] += 1
+            continue
+        operation = operations[index]
+        disposition = reply.get("disposition")
+        if (not isinstance(operation, dict) or not isinstance(disposition, str)
+                or operation.get("op") != disposition):
+            skips["invalid-note-disposition"] += 1
+            continue
+        sources = operation.get("sources")
+        if disposition not in ("skip", "conflict", "to-retro") and (
+                not isinstance(sources, list) or identifier not in sources):
+            skips["invalid-note-disposition"] += 1
+            continue
+        acknowledged[identifier] = index
+    return acknowledged
+
+
+def note_context(value, config):
+    hint, boundary, body = value.partition("\n")
+    match = re.fullmatch(r"Topic hint: ([a-z0-9-]+)", hint)
+    if not boundary or match is None:
+        return "", "", value
+    locator, _, rest = body.partition("\n")
+    if not locator.startswith("Repository locator: "):
+        return match[1], "", value
+    try:
+        workspace = json.loads(locator.removeprefix("Repository locator: "))
+    except ValueError:
+        workspace = None
+    repo = ""
+    if (isinstance(workspace, str) and "\x00" not in workspace and Path(workspace).is_absolute()
+            and scrub(workspace) == workspace):
+        try:
+            resolved = Path(workspace).resolve()
+            if str(resolved) == workspace and live_repo(workspace)[1] == workspace:
+                topic, _ = topic_for(workspace, {}, config)
+                if topic == match[1]:
+                    repo = workspace
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return match[1], repo, hint + "\n" + rest
+
+
+def rotated_notes(notes, cursor):
+    names = sorted(notes)
+    after, through = cursor.get("after", ""), cursor.get("through", "")
+    remaining = [name for name in names if after < name <= through]
+    # Freeze the upper bound for each sweep so continuous arrivals cannot
+    # postpone revisiting the head of the queue indefinitely.
+    return (remaining, through) if remaining else (names, names[-1] if names else "")
+
+
+def run(store, config, now, since, dry, explicit_since=False):
+    summary = {"distill_calls": 0, "consolidate_calls": 0, "candidates": 0, "oversized_turns": 0,
+               "collect": {}, "skips": Counter(), "deferred": Counter(), "operations": {}}
+    try:
+        run_batch(store, config, now, since, dry, explicit_since, summary)
+    except (MemoryError, OSError, ValueError, subprocess.SubprocessError):
+        summary["failed"] = True
+        raise
+    finally:
+        print("summary " + dump(summary), flush=True)
+
+
+def run_batch(store, config, now, since, dry, explicit_since, summary):
+    head = store.head()
+    before = store.snapshot(head)
+    files = dict(before)
+    sources = {row["source"] + ":" + row["id"]: row for row in read_rows(files, ".state/sources.jsonl")}
+    pending = {row["key"]: row for row in read_rows(files, ".state/pending.jsonl")}
+    aliases = json.loads(files.get(".state/aliases.json", "{}"))
+    tombstones = read_rows(files, ".state/tombstones.jsonl")
+    blocked = {row["source_key"] for row in tombstones}
+    dispatch_home = path(config.get("dispatch_home") or str(store.home))
+    dispatch_roots = [dispatch_home / "state" / "delegate" / "runs"]
+    runs = read_rows(files, ".state/runs.jsonl")
+    if runs and not explicit_since:
+        since = min(since, datetime.fromisoformat(runs[-1]["time"]).timestamp())
+    own_sessions = {session for row in runs for session in row.get("model_sessions", ())}
+    stats, candidates, pending = collect(config, sources, pending, aliases, since, now.timestamp(), dispatch_roots,
+                                         own_sessions)
+    summary["collect"] = dict(stats)
+    print("collect " + dump(dict(stats)), flush=True)
+    print("filter " + dump({"eligible_sessions": stats["eligible"], "complete_turns": stats["complete_turns"]}),
+          flush=True)
+    today = now.date().isoformat()
+    batch = identifier(now)
+    budget = Budget(store.home, config, today)
+    model = Model(store, config, budget)
+    waiting_notes = {name: text for name, text in store.notes() if "note:" + name not in blocked}
+    if dry and head:
+        for filename, value in before.items():
+            if filename.startswith(".state/batches/"):
+                for name in json.loads(value)["notes"]:
+                    waiting_notes.pop(name, None)
+    configured_rules = config.get("global_rules") or str(dispatch_home / "global" / "AGENTS.md")
+    rules, rule_status = read_rules(Path(os.path.expandvars(configured_rules)).expanduser(),
+                                    config.get("rules_bytes", 48000))
+    summary["global_rules"] = rule_status
+    skips = summary["skips"]
+    reasons, failures = {}, []
+    notes, contexts = {}, {}
+    known_topics = {candidate["topic"]: candidate["repo"] for candidate in candidates if candidate["repo"]}
+    known_topics.update({key: repo for repo, key in aliases.get("keys", {}).items() if "[REDACTED]" not in repo})
+    pick_limit = config.get("max_sessions", 40)
+    picks = select_sessions(candidates, pick_limit)
+    if rule_status.startswith("rules-"):
+        for session in candidates:
+            if session["turns"]:
+                reasons[session["key"]] = rule_status
+        picks = []
+    else:
+        cursor_path = ".state/note-cursor.json"
+        cursor = json.loads(files.get(cursor_path, "{}"))
+        queue, through = rotated_notes(waiting_notes, cursor)
+        window = queue[:config.get("max_notes", 40)]
+        for name in window:
+            topic, repo, body = note_context(waiting_notes[name], config)
+            augmented_notes = {**notes, name: body}
+            augmented_contexts = dict(contexts)
+            repo = repo or known_topics.get(topic)
+            if repo and topic not in contexts:
+                augmented_contexts[topic] = repo_context(repo, config)
+            payload = consolidation(files, rules, tombstones, [], augmented_contexts, augmented_notes)
+            size = model.input_size(model.prepare("consolidate", payload))
+            if size is not None and budget.fits(size):
+                notes, contexts = augmented_notes, augmented_contexts
+            else:
+                skips["note-oversize" if size is None else "note-budget"] += 1
+        if window:
+            files[cursor_path] = dump({"after": window[-1], "through": through}) + "\n"
+
+    distilled, succeeded, contributing, partial = [], set(), set(), {}
+    consolidation_reserve = config.get("consolidation_reserve", 32000)
+    for candidate in picks:
+        key = candidate["key"]
+        turns = [turn for turn in candidate["turns"] if turn["key"] not in blocked]
+        skips["withdrawn-turn"] += len(candidate["turns"]) - len(turns)
+        if not turns:
+            succeeded.add(key)
+            continue
+        topic = candidate["topic"]
+        context = candidate["context"]
+        context = evidence_turn(context, 8000) if context and context["key"] not in blocked else None
+        plan = consolidation(files, rules, tombstones, distilled, contexts, notes)
+        current_size = model.input_size(model.prepare("consolidate", plan)) or 0
+        retain = max(consolidation_reserve, current_size + budget.minimum)
+        full_count = len(turns)
+        while True:
+            payload = {"topic": topic, "context": context, "turns": turns}
+            size = model.input_size(model.prepare("distill", payload))
+            if len(turns) == 1 or (size is not None and budget.fits(size, retain)):
+                break
+            turns = turns[:max(1, len(turns) // 2)]
+        if size is None:
+            summary["oversized_turns"] += 1
+            capacity = budget.max_tokens - budget.spent - retain - budget.minimum
+            original = turns[0]
+            limit = max(2000, min(60000, capacity // 2))
+            while True:
+                turns = [evidence_turn(original, limit)]
+                payload["turns"] = turns
+                size = model.input_size(model.prepare("distill", payload))
+                if limit == 2000 or (size is not None and budget.fits(size, retain)):
+                    break
+                limit = max(2000, limit // 2)
+        if size is None or not budget.fits(size, retain):
+            reasons[key] = "oversize" if size is None else "budget"
+            continue
+        try:
+            response = model.ask("distill", payload, retain)
+            if response is None:
+                reasons[key] = "budget"
+                continue
+            new_items = inferred_candidates(response, turns, context)
+        except MemoryError as error:
+            failures.append(error)
+            reasons[key] = "model-failure"
+            continue
+        summary["candidates"] += len(new_items)
+        new_contexts = dict(contexts)
+        if candidate["repo"] and topic and topic not in contexts and new_items:
+            new_contexts[topic] = repo_context(candidate["repo"], config)
+        if new_items:
+            proposed = consolidation(files, rules, tombstones, distilled + new_items, new_contexts, notes)
+            size = model.input_size(model.prepare("consolidate", proposed))
+            if size is None or not budget.fits(size):
+                reasons[key] = "oversize" if size is None else "budget"
+                continue
+            distilled.extend(new_items)
+            contexts = new_contexts
+            contributing.add(key)
+        succeeded.add(key)
+        if len(turns) < full_count:
+            partial[key] = partial_checkpoint(candidate, {turn["key"] for turn in turns}, blocked)
+
+    acknowledgements, operations = {}, []
+    if distilled or notes:
+        try:
+            result = model.ask("consolidate", consolidation(files, rules, tombstones, distilled, contexts, notes))
+            if result is None:
+                reasons.update(dict.fromkeys(contributing, "budget"))
+                skips["consolidate-budget"] += 1
+                succeeded.difference_update(contributing)
+            else:
+                operations = result.get("operations")
+                if not isinstance(operations, list) or len(operations) > 150:
+                    raise MemoryError("consolidate 操作列表无效")
+                acknowledgements = note_acknowledgements(result, operations, notes, skips)
+        except MemoryError as error:
+            failures.append(error)
+            reasons.update(dict.fromkeys(contributing, "model-failure"))
+            skips["consolidate-failure"] += 1
+            succeeded.difference_update(contributing)
+            operations = []
+
+    for candidate in candidates:
+        key = candidate["key"]
+        if candidate["turns"] and key not in succeeded:
+            remember_pending(pending, candidate, reasons.get(key, "session-limit"))
+            summary["deferred"][pending[key]["reason"]] += 1
+            continue
+        state = partial.get(key, candidate["state"])
+        if state["context"]:
+            state["context"] = evidence_turn(state["context"], 8000)
+        sources[key] = state
+        if key in partial:
+            remember_pending(pending, candidate, "budget")
+            summary["deferred"]["budget"] += 1
+        elif candidate["incomplete"]:
+            remember_pending(pending, candidate, "incomplete")
+            summary["deferred"]["incomplete"] += 1
+        else:
+            pending.pop(key, None)
+    accepted = set()
+    evidence = {row["evidence"]["key"] for row in distilled}
+    counts, details, history = apply_operations(files, operations, evidence, tombstones,
+                                                 aliases.get("topics", {}), today, batch,
+                                                 note_operations=acknowledgements, accepted=accepted)
+    consumed = sorted(key[5:] for key, index in acknowledgements.items() if index in accepted)
+    if notes:
+        skips["note-unconfirmed"] += len(notes) - len(consumed)
+    for operation in history:
+        if operation["op"] == "skip":
+            skips[operation.get("skip_reason", "model-skip")] += 1
+    if rule_status.startswith("rules-"):
+        skips[rule_status] += len(waiting_notes)
+    summary.update(distill_calls=model.calls["distill"], consolidate_calls=model.calls["consolidate"],
+                   operations={key: value for key, value in counts.items() if value}, budget_charged=budget.spent)
+    summary["consolidate_operations"] = dict(Counter(
+        operation["op"] if isinstance(operation, dict) and isinstance(operation.get("op"), str)
+        and operation["op"] in counts else "invalid" for operation in operations
+    ))
+    summary["skips"] = {key: value for key, value in skips.items() if value}
+    summary["pending"] = len(pending)
+    if pending:
+        summary["oldest_pending"] = datetime.fromtimestamp(min(p["first"] for p in pending.values())).isoformat()
+    set_state(files, sources, pending, aliases)
+    if (files == before and not consumed and not history and not summary["deferred"] and not summary["skips"]
+            and not summary["oversized_turns"] and not failures):
+        if dry:
+            show_diff(before, files)
+        return
+
+    if failures:
+        details.extend(("deferred", str(error)) for error in failures)
+    if stats["corrupt_records"]:
+        details.append(("diagnostic", f"跳过 {stats['corrupt_records']} 条已结束的损坏记录并重新同步回合"))
+    append_report(files, today, {**counts, "revert": 0}, details, summary)
+    files[".state/runs.jsonl"] = files.get(".state/runs.jsonl", "") + jsonl([
+        {"id": batch, "time": now.isoformat(), "marker": MARKER, "model_sessions": sorted(model.sessions)}
+    ])
+    processed = set()
+    for candidate in candidates:
+        if candidate["key"] in succeeded:
+            processed.update(set(sources[candidate["key"]]["seen"]).intersection(
+                turn["key"] for turn in candidate["turns"]))
+    files[f".state/batches/{batch}.json"] = dump({
+        "sources": sorted(processed), "sessions": sorted(succeeded), "operations": history, "notes": consumed,
+        "counts": counts, "time": now.isoformat(),
+    }) + "\n"
+    if dry:
+        validate_files(files)
+        if not failures or any(counts.values()):
+            show_diff(before, files)
+    else:
+        store.commit(files, batch, head)
+        print("published " + dump({"batch": batch, "counts": counts, "pending": len(pending)}))
+    if failures:
+        raise failures[0]

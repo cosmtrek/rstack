@@ -1,0 +1,442 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from collect import collect, live_repo, topic_for
+from common import MARKER, MemoryError, dump
+from filter import scrub
+from pipeline import identifier
+from publish import Store, apply_operations, read_rows, set_state
+from sessions import Session, codex_retro_tool, read_session
+
+
+NOW = datetime.now(timezone.utc)
+TIME = (NOW - timedelta(minutes=1)).isoformat()
+ENTRY = "user/review-format.md"
+STUB = """import json, pathlib, sys
+prompt = sys.argv[-1]
+assert prompt.startswith("[RSTACK AGENT MEMORY INTERNAL v1]\\n")
+assert not any(pathlib.Path.cwd().iterdir())
+assert sys.stdin.read() == ""
+assert sys.argv[1:4] == ["-a", "never", "exec"]
+for flag in ("--ephemeral", "read-only", "mcp_servers={}", 'web_search="disabled"'):
+    assert flag in sys.argv
+data = json.loads(prompt.splitlines()[-1])
+if "turns" in data:
+    candidates = [
+        {"type":"user", "scope":"global", "claim":"The user prefers a short review.",
+         "why":"Use a short review during implementation.", "evidence":{"key":t["key"],"quote":"Prefer"}}
+        for t in data["turns"] if t["user"].startswith("Prefer")]
+    print(json.dumps({"candidates":candidates}))
+else:
+    sources = [c["evidence"]["key"] for c in data["candidates"]] + list(data["notes"])
+    operations = [] if not sources else [{
+       "op":"add", "type":"user", "scope":"global", "name":"Review format", "description":"When reviewing code",
+       "claim":"The user's review format is concise.", "why":"Short reviews are easier to scan.", "sources":sources[:5]
+    }]
+    dispositions = [{"id":note,"disposition":"add","operation":0}
+                    for note in data["notes"] if note in sources[:5]]
+    print(json.dumps({"operations":operations,"note_dispositions":dispositions}))
+"""
+
+
+def write_rows(file, rows, append=False):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("a" if append else "w") as handle:
+        for row in rows:
+            handle.write(dump(row) + "\n")
+
+
+def claude_rows(body="Prefer short reviews.", sid="session-one", sidechain=False):
+    return [
+        {"type":"user", "sessionId":sid, "uuid":"request-one", "timestamp":TIME, "isSidechain":sidechain,
+         "message":{"content":body}},
+        {"type":"assistant", "timestamp":TIME, "isSidechain":sidechain,
+         "message":{"content":[{"type":"text","text":"Recorded."}]}},
+    ]
+
+
+def codex_message(role, body, phase=None):
+    return {"type":"response_item", "timestamp":TIME, "payload":{
+        "type":"message", "role":role, "phase":phase, "content":[{"type":"text","text":body}]}}
+
+
+def codex_event(kind):
+    return {"type":"event_msg", "payload":{"type":kind}}
+
+
+def model_op(source="claude:fixture:1", expires=None, claim="Use short reviews."):
+    return {"op":"add", "name":"Review format", "description":"When reviewing code",
+            "type":"user", "scope":"global", "claim":claim, "why":"Readers can scan the feedback.",
+            "sources":[source], "expires":expires}
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "rstack"
+        self.home.mkdir()
+        self.config = {"quiet_seconds":0, "dispatch_home":str(self.home),
+                       "claude_dir":str(self.root/"claude"), "codex_dir":str(self.root/"codex"),
+                       "model_retries":0, "output_token_reserve":1000, "consolidation_reserve":1000}
+        self.claude = Path(self.config["claude_dir"]) / "projects" / "workspace" / "session.jsonl"
+        config_folder = self.home / "config"
+        config_folder.mkdir()
+        (config_folder / "agent-memory.json").write_text(dump(self.config))
+        stub = self.root / "model-stub.py"
+        stub.write_text(STUB)
+        self.env = dict(os.environ, RSTACK_HOME=str(self.home), GEMINI_HOME=str(self.root / "gemini"),
+                        T3CODE_HOME=str(self.root / "t3"), MEMORY_CODEX_COMMAND=f"{sys.executable} {stub}",
+                        MEMORY_MODEL="stub-sol", AGY_BRAIN_DIRS="", T3_USERDATA="")
+        self.store = Store(self.home)
+
+    def cli(self, *args, check=True, input=None):
+        return subprocess.run([sys.executable,"-I",str(SCRIPTS/"rstack-memory"),*args], env=self.env,
+                              capture_output=True, text=True, check=check, input=input, cwd=self.root)
+
+    def batch(self, notes=(), expires=None):
+        before = self.store.snapshot()
+        files = dict(before)
+        batch = identifier(NOW)
+        today = NOW.date().isoformat()
+        apply_operations(files, [model_op(expires=expires)], {"claude:fixture:1"}, [], {}, today, batch)
+        set_state(files, {}, {}, {})
+        files[".state/batches/" + batch + ".json"] = dump({"notes":list(notes),"sources":[],"operations":[]}) + "\n"
+        return files, batch, self.store.head()
+
+
+class PipelineTests(Fixture):
+    def test_model_stub_end_to_end_and_rerun(self):
+        write_rows(self.claude, claude_rows())
+        preview = self.cli("run","--dry-run").stdout
+        self.assertIn("Review format", preview)
+        self.assertFalse(self.store.root.exists())
+        self.assertIn("published", self.cli("run").stdout)
+        head = self.store.head()
+        first = self.store.snapshot()
+        self.assertIn(ENTRY, first)
+        self.assertIn("When reviewing code", self.cli("find","Review").stdout)
+        self.assertNotIn("concise", self.cli("find","Review").stdout)
+        self.assertNotIn("published", self.cli("run").stdout)
+        self.assertEqual(self.store.head(), head)
+        self.assertEqual(self.store.snapshot(), first)
+
+    def test_large_session_resumes_from_budget_slice(self):
+        rows = []
+        for i in range(4):
+            user, final = claude_rows(f"Prefer short reviews for example {i}. " + "Long review details. " * 1800)
+            user["uuid"] += str(i)
+            rows.extend([user, final])
+        write_rows(self.claude, rows)
+        self.cli("run")
+        first = self.store.snapshot()
+        state = read_rows(first, ".state/sources.jsonl")[0]
+        self.assertEqual(len(state["seen"]), 2)
+        self.assertEqual(len(first[".state/pending.jsonl"].splitlines()), 1)
+        self.assertLess(state["offset"], self.claude.stat().st_size)
+        self.cli("run")
+        last = self.store.snapshot()
+        self.assertEqual(last[".state/pending.jsonl"], "")
+        self.assertEqual(len(read_rows(last, ".state/sources.jsonl")[0]["seen"]), 4)
+
+    def test_revert_hard_blocks_paraphrase_and_rewritten_transcript(self):
+        write_rows(self.claude, claude_rows())
+        self.cli("run")
+        self.cli("revert",str(self.store.root/ENTRY))
+        self.assertNotIn(ENTRY,self.store.snapshot())
+        tomb = json.loads(self.store.snapshot()[".state/tombstones.jsonl"])
+        self.assertIn("concise", tomb["claim"])
+        replacement = self.claude.with_suffix(".new")
+        self.claude.rename(replacement)
+        write_rows(self.claude, claude_rows("Prefer brief reviews."))  # same event ID on a different inode
+        self.cli("run")
+        self.assertNotIn(ENTRY, self.store.snapshot())
+        files = dict(self.store.snapshot())
+        counts, _, _ = apply_operations(files, [model_op(tomb["source_key"], claim="Keep reviews brief.")],
+                                          {tomb["source_key"]}, [tomb], {}, NOW.date().isoformat(), identifier(NOW))
+        self.assertEqual(counts["skip"],1)
+        self.assertNotIn(ENTRY,files)
+
+    def test_expired_entry_is_archived_without_model(self):
+        files, batch, head = self.batch(expires=(NOW.date()+timedelta(days=2)).isoformat())
+        fields = files[ENTRY].replace((NOW.date()+timedelta(days=2)).isoformat(), NOW.date().isoformat())
+        files[ENTRY] = fields
+        self.store.commit(files,batch,head)
+        self.cli("run")
+        snap = self.store.snapshot()
+        self.assertNotIn(ENTRY,snap)
+        self.assertIn("archive/"+ENTRY,snap)
+        self.assertNotIn(ENTRY,snap["MEMORY.md"])
+
+    def test_concurrent_notes_only_consume_snapshot_ids(self):
+        first = self.cli("note","First note.").stdout.strip()
+        files, batch, head = self.batch([first])
+        def checkpoint(stage):
+            if stage == "stage":
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    newer.extend(pool.map(lambda i: self.cli("note", f"Parallel note {i}.").stdout.strip(), range(12)))
+        newer = []
+        with patch.object(self.store,"checkpoint",side_effect=checkpoint):
+            self.store.commit(files,batch,head)
+        self.assertEqual(len(set(newer)),12)
+        self.assertEqual({name for name,_ in self.store.notes()},set(newer))
+
+    def test_interruption_before_and_after_commit(self):
+        base_files, base_batch, base_head = self.batch()
+        self.store.commit(base_files,base_batch,base_head)
+        applied_path = self.store.root/".state/applied"
+        for stage in ("stage","before-commit","after-commit","materialize","write-batch",
+                      "advance-watermarks","consume-note"):
+            with self.subTest(stage=stage):
+                head = self.store.head()
+                before = self.store.snapshot()
+                original = applied_path.read_text()
+                current_note = self.cli("note","Another note.").stdout.strip()
+                files, batch, _ = self.batch([current_note])
+                files[".state/sources.jsonl"] = dump({"source":"claude","id":"new","path":"fixture",
+                                                       "offset":len(before)})+"\n"
+                def checkpoint(current):
+                    if stage == current:
+                        raise RuntimeError(stage)
+                with patch.object(self.store,"checkpoint",side_effect=checkpoint):
+                    with self.assertRaisesRegex(RuntimeError,stage):
+                        self.store.commit(files,batch,head)
+                self.store.recover()
+                manifest = self.store.root/".state/batches"/(batch+".json")
+                if stage in ("stage","before-commit"):
+                    self.assertEqual(self.store.head(),head)
+                    self.assertEqual(self.store.snapshot(),before)
+                    self.assertEqual(applied_path.read_text(),original)
+                    self.assertFalse(manifest.exists())
+                    self.assertTrue((self.store.root/"inbox"/current_note).exists())
+                else:
+                    self.assertNotEqual(self.store.head(),head)
+                    self.assertEqual(self.store.snapshot(),files)
+                    self.assertEqual(applied_path.read_text().strip(),self.store.head())
+                    self.assertTrue(manifest.is_file())
+                    self.assertFalse((self.store.root/"inbox"/current_note).exists())
+                self.assertFalse(any(self.home.glob(".memory-stage-*")))
+
+    def test_first_publish_process_kill_recovers_only_after_ref_is_visible(self):
+        note = self.cli("note","Original note.").stdout.strip()
+        files, batch, head = self.batch([note])
+        code = """
+import json, os, signal, sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from publish import Store
+store = Store(Path(sys.argv[2]))
+def kill(stage):
+    if sys.argv[3] == stage:
+        os.kill(os.getpid(), signal.SIGKILL)
+store.checkpoint = kill
+with store.locked():
+    store.commit(*json.load(sys.stdin))
+"""
+        for stage in ("before-commit", "after-commit"):
+            stopped = subprocess.run([sys.executable,"-I","-c",code,str(SCRIPTS),str(self.home),stage],
+                                     input=dump([files,batch,head]), text=True, capture_output=True)
+            self.assertEqual(stopped.returncode,-signal.SIGKILL,stopped.stderr)
+            self.assertEqual(bool(self.store.head()),stage == "after-commit")
+            self.assertTrue((self.store.root/"inbox"/note).exists())
+            self.cli("status")
+            self.assertEqual((self.store.root/"inbox"/note).exists(),stage == "before-commit")
+            self.assertEqual((self.store.root/ENTRY).exists(),stage == "after-commit")
+            self.assertFalse(any(self.home.glob(".memory-stage-*")))
+
+    def test_credentials_removed_from_model_and_every_persisted_surface(self):
+        secrets = [
+            "sk-"+"F0o1Abc1123"*4, "tokenValue-42", "myDatabasePassword",
+            "onetime-signed-value", "bare-secret-cookie", "my-header-value", "short-password",
+            "aZ4mM4dYDrkPzCBuFSUhjQ9a2tNHxYp8",
+        ]
+        text = (f"Prefer these safe coordinates. https://dashboard.example.com/board?tab=work&sig={secrets[3]}\n"
+                f"https://reader:{secrets[2]}@dashboard.example.com/board\n"
+                f"Token={secrets[1]}\nPASSWORD='{secrets[6]}'\nAuthorization: Bearer {secrets[5]}\n"
+                f"Cookie: session={secrets[4]}\n{secrets[0]} {secrets[7]}\n"
+                "192.0.2.3 build.example.com reader@example.com")
+        filtered = scrub(text)
+        self.assertEqual(scrub(filtered),filtered)
+        for secret in secrets:
+            self.assertNotIn(secret, filtered)
+        for item in ("192.0.2.3","build.example.com","reader@example.com","https://dashboard.example.com/board?tab=work"):
+            self.assertIn(item,filtered)
+        write_rows(self.claude,claude_rows(text))
+        note = self.cli("note",input=text).stdout.strip()
+        self.assertEqual((self.store.root/"inbox"/note).read_text().strip(),filtered)
+        stub = self.root/"model-stub.py"
+        checks = "\n".join(f"assert {secret!r} not in sys.argv[-1]" for secret in secrets)
+        stub.write_text(stub.read_text()+checks+"\n")
+        result = self.cli("run")
+        self.assertIn(ENTRY,self.store.snapshot())
+        surfaces = result.stdout + result.stderr + "\n".join(self.store.snapshot().values())
+        for file in self.store.root.rglob("*"):
+            if file.is_file() and ".git" not in file.parts:
+                surfaces += file.read_text()
+        for secret in secrets:
+            self.assertNotIn(secret,surfaces)
+
+    def test_quoted_headers_and_opaque_credentials_keep_urls(self):
+        value = scrub("curl -H 'Authorization: Bearer sample-password' https://dashboard.example.com/query "
+                      '"Cookie": "id=short-value" host.example.com\n'
+                      r"PASSWORD=an\ escaped\ password" "\n"
+                      "G7m+glBv/BkQS9n+X7PgkZQy/sbSiJW1")
+        self.assertIn("https://dashboard.example.com/query",value)
+        self.assertIn("host.example.com",value)
+        for credential in ("sample-password","short-value","escaped","G7m+glBv"):
+            self.assertNotIn(credential,value)
+
+    def test_repo_output_symlink_guard(self):
+        link = self.root / "repo-output"
+        link.symlink_to(SCRIPTS.parents[2], target_is_directory=True)
+        with patch.dict(self.env,{"RSTACK_HOME":str(link/"blocked-memory-output")}):
+            result = self.cli("note","No writes",check=False)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn("拒绝写入",result.stderr)
+
+
+class CollectionTests(Fixture):
+    def test_retro_script_execution_not_a_mention(self):
+        user, final = claude_rows()
+        tool = {"type":"assistant", "message":{"content":[{
+            "type":"tool_use","name":"Bash","input":{"command":"sed -n '1,80p' skills/agent-retro/scripts/scan.py"}
+        }]}}
+        write_rows(self.claude, [user, tool, final])
+        session = Session("claude", self.claude)
+        self.assertEqual(read_session(session, {}, ())[1], "")
+        tool["message"]["content"][0]["input"]["command"] = "cd workspace && python3 -I skills/agent-retro/scripts/scan.py --since yesterday"
+        write_rows(self.claude, [user, tool, final])
+        self.assertEqual(read_session(session, {}, ())[1], "retro")
+        wrapper = "const result = await tools.exec_command({cmd:`set -o pipefail\n{}\n`})"
+        self.assertTrue(codex_retro_tool({"name":"exec","input":wrapper.replace(
+            "{}", "python3 -I skills/agent-retro/scripts/scan.py --since yesterday")}))
+        self.assertFalse(codex_retro_tool({"name":"exec","input":wrapper.replace(
+            "{}", "sed -n '1,20p' skills/agent-retro/scripts/scan.py")}))
+
+    def test_watermark_and_reconciliation_with_first_line_cwd(self):
+        file = self.root/"rollout.jsonl"
+        meta = {"type":"session_meta","payload":{"id":"full-session-id","cwd":"/workspace/project",
+                                                  "source":"cli"}}
+        turn = [codex_event("task_started"),codex_message("user","First"),
+                codex_message("assistant","thinking aloud","commentary"),
+                codex_message("assistant","Final","final_answer"),codex_event("task_complete")]
+        open_turn = [codex_event("task_started"),codex_message("user","Second"),
+                     codex_message("assistant","Early answer","final_answer"),
+                     {"type":"response_item","payload":{"type":"function_call"}}]
+        write_rows(file,[meta,*turn,*open_turn])
+        session = Session("codex",file)
+        sid,_,state,turns,pending = read_session(session,{},())
+        self.assertEqual(sid,"full-session-id")
+        self.assertEqual(state["cwd"],"/workspace/project")
+        self.assertEqual([t["answer"] for t in turns],["Final"])
+        self.assertTrue(pending)
+        self.assertEqual(state["offset"],sum(len((dump(r)+"\n").encode()) for r in [meta,*turn]))
+        write_rows(file,[codex_message("assistant","Second final","final_answer"),
+                         codex_event("task_complete")],True)
+        _,_,next_state,next_turns,pending = read_session(session,state,())
+        self.assertFalse(pending)
+        self.assertEqual(next_state["cwd"],state["cwd"])
+        self.assertEqual(next_turns[0]["answer"],"Second final")
+        write_rows(file,[meta,*turn])  # truncate in place
+        _,_,truncated,turns,_ = read_session(session,next_state,())
+        self.assertEqual(turns,[])
+        self.assertLess(truncated["offset"],next_state["offset"])
+        file.rename(file.with_suffix(".previous"))
+        write_rows(file,[meta,*turn])
+        _,_,replacement,turns,_ = read_session(session,truncated,())
+        self.assertNotEqual(replacement["inode"],truncated["inode"])
+        self.assertEqual(turns,[])
+
+    def test_exclusions_and_read_only_bot_mapping(self):
+        write_rows(self.claude,claude_rows())
+        for name, body, sidechain in (
+            ("self",MARKER+"\nProcess",False),("retro","/bot-retro",False),
+            ("agent-retro","<command-name>/agent-retro</command-name>",False),
+            ("sidechain","A subagent",True),("bot-child","A bot relayed message",False),
+            ("bot-prefix",'<bot_context readonly="true">\n</bot_context>',False),
+            ("ordinary-t3","<t3_code_instructions>Instructions</t3_code_instructions>\n<user_request>Prefer the ordinary thread.</user_request>",False),
+            ("envelope","# 任务 sample（交付物：代码 · 阶段：施工）\n\n## 派发时的工作区快照（脚本自动采集，以此为准）",False),
+        ):
+            write_rows(self.claude.with_name(name+".jsonl"),claude_rows(body,name,sidechain))
+        codex = Path(self.config["codex_dir"])/"sessions"
+        for name, source in (("delegated","exec"),("subagent",{"subagent":{}}),("ordinary","cli")):
+            write_rows(codex/f"rollout-{name}.jsonl",[
+                {"type":"session_meta","payload":{"id":name,"source":source}},
+                codex_message("user","Normal text"),codex_message("assistant","Answer","final_answer")])
+        writes = self.home/"state/delegate/runs/fixture-codex/events.jsonl"
+        write_rows(writes,[{"type":"thread.started","thread_id":"delegated"}])
+        write_rows(writes.parent.parent/"fixture-agy"/"events.jsonl",[{"conversation_id":"agy-dispatch"}])
+        agy = self.root/"gemini/agy"
+        for name in ("agy-unknown","agy-sub","agy-normal","agy-dispatch"):
+            write_rows(agy/"brain"/name/".system_generated/logs/transcript.jsonl",[
+                {"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Regular user","created_at":TIME},
+                {"type":"PLANNER_RESPONSE","status":"DONE","content":"Complete","created_at":TIME}])
+        with closing(sqlite3.connect(agy/"conversation_summaries.db")) as db, db:
+            db.execute("CREATE TABLE conversation_summaries (conversation_id,workspace_uris,nesting_depth,parent_conversation_id)")
+            db.executemany("INSERT INTO conversation_summaries VALUES (?, '[]', ?, '')",
+                           [("agy-unknown",None),("agy-sub",1),("agy-normal",0),("agy-dispatch",0)])
+        t3 = self.root/"t3/userdata"
+        (t3/"bots").mkdir(parents=True)
+        with closing(sqlite3.connect(t3/"bots/bots.sqlite")) as db, db:
+            db.execute("CREATE TABLE threads (thread_id)")
+            db.execute("INSERT INTO threads VALUES ('worker')")
+            db.execute("CREATE TABLE bots (work_thread_id,memory_thread_id,memory_state)")
+        with closing(sqlite3.connect(t3/"statev2.sqlite")) as db, db:
+            db.execute("CREATE TABLE orchestration_v2_projection_provider_threads (thread_id,provider,payload_json)")
+            db.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)",
+                       ("worker","claudeAgent",dump({"nativeThreadRef":{"nativeId":"bot-child"}})))
+            db.execute("CREATE TABLE orchestration_v2_projection_provider_session_bindings (thread_id)")
+        t3_before = {p:p.read_bytes() for p in t3.rglob("*.sqlite")}
+        with patch.dict(os.environ,self.env):
+            counts, sessions, pending = collect(self.config,{}, {}, {}, NOW.timestamp()-86400,
+                                                 datetime.now().timestamp(), [writes.parent.parent])
+        for reason, count in (("memory",1),("retro",2),("claude-sidechain",1),("codex-subagent",1),
+                              ("t3-bot",1),("t3-prefix",1),("dispatch",2),("dispatch-envelope",1),
+                              ("agy-subagent",1),("agy-unknown",1)):
+            self.assertEqual(counts[reason],count,reason)
+        self.assertEqual({s["key"] for s in sessions},{"agy:agy-normal","codex:ordinary","claude:session-one","claude:ordinary-t3"})
+        self.assertIn("agy:agy-unknown",pending)
+        self.assertEqual({p:p.read_bytes() for p in t3_before},t3_before)
+
+    def test_deleted_worktree_and_remote_alias(self):
+        repo = self.root/"project"
+        repo.mkdir()
+        subprocess.run(["git","-C",str(repo),"init","-q"],check=True)
+        state = {}
+        old, _ = topic_for(str(repo),state,{})
+        self.assertTrue(old)
+        subprocess.run(["git","-C",str(repo),"remote","add","origin",
+                        "git@short-alias:fork/project.git"],check=True)
+        alias = {"known_repos":[str(repo)],"ssh_aliases":{"short-alias":"git.example.com"}}
+        worktree = self.root/"deleted-checkout"
+        marker = repo/".git/worktrees/deleted/gitdir"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(str(worktree/".git")+"\n")
+        new, inferred = topic_for(str(worktree),state,alias)
+        self.assertEqual(inferred,str(repo))
+        self.assertEqual(state["topics"][old],new)
+        self.assertEqual(topic_for(str(repo),state,alias)[0],new)
+        subprocess.run(["git","-C",str(repo),"remote","set-url","origin",
+                        "https://git.example.com/fork/project"],check=True)
+        self.assertEqual(topic_for(str(repo),state,alias)[0],new)
+
+
+if __name__ == "__main__":
+    unittest.main()

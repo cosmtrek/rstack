@@ -1,12 +1,13 @@
 # rstack
 
-三个让 coding agent「越用越准」的技能，加上配套的 hook。从一套日常在用的个人技能里抽出来，只留框架和思路。
+四个让 coding agent「越用越准」的技能，加上配套的 hook。从一套日常在用的个人技能里抽出来，只留框架和思路。
 
 | 技能 | 一句话 | 解决什么问题 |
 |---|---|---|
 | [`claude-lead`](skills/claude-lead/SKILL.md) | Claude 当主管，codex 当执行者 | 主会话上下文最贵，却把大量时间花在翻文件、跑测试上 |
 | [`agent-retro`](skills/agent-retro/SKILL.md) | 每周复盘会话记录，把 agent 的错误变成环境资产 | 同样的错这周纠正了，下周换个会话还会再犯 |
 | [`bot-retro`](skills/bot-retro/SKILL.md) | 定期复盘 T3 Code bot 的派活链路，分开修机制和补约束 | bot 转述时丢原话、加私货、传坏字符，派出去的活总要微调 |
+| [`agent-memory`](skills/agent-memory/SKILL.md) | 把各 agent 会话里已确认的事实和决定归入全局记忆 | 不同 agent 之间缺少共同的历史决定和偏好 |
 
 两者是一个闭环：claude-lead 每次派发都记账；agent-retro 每周扫描所有会话、在失败拐点归因，产出的补丁（hook、脚本、技能、约定）
 反过来改进包括 claude-lead 在内的整个环境。bot-retro 把同样的思路用到 bot 派活上：多出来的那一跳「转述」单独复盘。
@@ -48,6 +49,15 @@
 - **不让被复盘的 bot 复盘自己**：在独立会话里跑，bot 只负责提醒。
 
 链路模型、问题模式和指标的对照表见 [DESIGN.md](skills/bot-retro/DESIGN.md)。
+
+## agent-memory · 跨 agent 全局记忆
+
+每日增量扫描 Claude Code、Codex 和 agy 会话，经凭证过滤后提炼已确认的事实、偏好和决定。私有记忆库在 `$RSTACK_HOME/memory`，优先级低于全局约定、仓库现状和 agent 自身记忆。
+
+- `rstack-memory find <词>` 返回标题、触发条件与路径，`rstack-memory note <内容>` 提交待整理的条目。
+- `rstack-memory run --dry-run` 预览差异，`rstack-memory status` 查看状态，`rstack-memory revert <batch|条目>` 撤回。
+- 安装器把 CLI 链入 `~/.local/bin`，建好 `$RSTACK_HOME/memory/inbox/`，并把它加进 Codex 全局 `writable_roots`（先备份 `config.toml`），让沙箱里的 Codex 也能记便条；正式记忆仍只由定时任务写。全局约定的接入段落见 `global/AGENTS.example.md`。运行 `bash install.sh --hooks --memory-timer` 可同时安装 hook 和每日 03:30 的 systemd 用户定时单元。单元安装后需显式启用。
+- 可将 `skills/agent-memory/config.example.json` 复制到 `$RSTACK_HOME/config/agent-memory.json` 定制模型、预算、会话来源和别名。用 `MEMORY_MODEL` 覆盖模型名。定时任务可从 `~/.config/rstack/memory.env` 读取自定义环境。
 
 ## 支持的 harness
 
@@ -190,6 +200,13 @@ skills/
     scripts/workspace.py     只读体检各 bot 的 Instructions / memory / skills / items，并找该下沉到全局或项目规则的研发规范
     scripts/bot_data.py      链路拼接的只读数据层（scan.py / chain.py / workspace.py 共用）
     ledger/changes.md        改动台账模板
+  agent-memory/
+    SKILL.md                 记忆查询、提交及维护
+    DESIGN.md                增量、凭证过滤及事务发布
+    scripts/                 会话读取、提炼、归并和 rstack-memory CLI
+    prompts/                 两阶段 JSON 协议
+    systemd/                 每日 service 和 timer
+    config.example.json      私有配置示例
 hooks/
   pretool_guard.py           PreToolUse 守卫（读私有规则，没有就用内置示例，带自测）
   guard_rules.example.json   守卫规则格式示例

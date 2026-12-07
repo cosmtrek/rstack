@@ -1,0 +1,351 @@
+"""Regression coverage for the implementation review and live dry-run findings."""
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+from unittest.mock import patch
+
+from test_memory import Fixture, NOW, SCRIPTS, STUB, claude_rows, model_op, write_rows
+from collect import collect, topic_for
+from common import dump, jsonl
+from pipeline import identifier, run
+from publish import apply_operations, read_rows
+from sessions import Session, read_session
+
+
+class ReviewRegressions(Fixture):
+    def configure(self, **updates):
+        self.config.update(updates)
+        (self.home / "config/agent-memory.json").write_text(dump(self.config))
+
+    def stub(self, script):
+        (self.root / "model-stub.py").write_text(script)
+
+    def override_consolidate(self, body):
+        self.stub(STUB[:STUB.index("else:\n    sources")] + "else:\n" + body)
+
+    def summary(self, result):
+        line = result.stdout.splitlines()[-1]
+        self.assertTrue(line.startswith("summary "), result.stdout + result.stderr)
+        return json.loads(line.removeprefix("summary "))
+
+    def batches(self):
+        return [json.loads(value) for name, value in self.store.snapshot().items()
+                if name.startswith(".state/batches/")]
+
+    def test_R1_inline_credentials_never_enter_inbox_model_or_git(self):
+        secrets = ("demo-value", "short-sess", "short-color", "short-basic", "raw-cookie", "empty-first")
+        request = ("Prefer compact reviews. 请求头为 Authorization: Bearer " + secrets[0]
+                   + "，看板 https://dashboard.example.com/query 和 192.0.2.15\n"
+                   + "请求头为 Cookie: session=" + secrets[1] + "; color=" + secrets[2]
+                   + "，联系人 reader@example.com\n"
+                   + "HTTP Header Proxy-Authorization: Basic " + secrets[3] + " host.example.com\n"
+                   + "Cookie header value Cookie: " + secrets[4] + "\n"
+                   + "请求头为 Cookie: theme=; sid=" + secrets[5])
+        note = self.cli("note", input=request).stdout.strip()
+        content = (self.store.root / "inbox" / note).read_text()
+        for secret in secrets:
+            self.assertNotIn(secret, content)
+        for coordinate in ("https://dashboard.example.com/query", "192.0.2.15",
+                           "reader@example.com", "host.example.com"):
+            self.assertIn(coordinate, content)
+        write_rows(self.claude, claude_rows(request))
+        checks = "\n".join(f"assert {secret!r} not in prompt" for secret in secrets)
+        self.stub(STUB.replace('data = json.loads', checks + '\ndata = json.loads'))
+        result = self.cli("run")
+        files = self.store.snapshot()
+        self.assertIn("Prefer compact reviews", read_rows(files, ".state/sources.jsonl")[0]["context"]["user"])
+        committed = "\n".join(files.values()) + result.stdout + result.stderr
+        for secret in secrets:
+            self.assertNotIn(secret, committed)
+
+    def test_R2_only_valid_acknowledged_note_ids_are_consumed(self):
+        ids = [self.cli("note", text).stdout.strip()
+               for text in ("Skip this entry.", "Conflicting entry.", "Omitted entry.", "Invalid entry.")]
+        self.override_consolidate(
+            "    ids = sorted(data['notes'])\n"
+            "    ops = [{'op':'skip','reason':'already known'},{'op':'conflict','reason':'conflicting rule'},"
+            "{'op':'add','sources':[ids[3]],'type':'user','scope':'topic:bad'}]\n"
+            "    replies = [{'id':ids[0],'disposition':'skip','operation':0},"
+            "{'id':ids[1],'disposition':'conflict','operation':1},"
+            "{'id':ids[3],'disposition':'add','operation':2},"
+            "{'id':'note:unknown','disposition':'skip','operation':0}]\n"
+            "    print(json.dumps({'operations':ops,'note_dispositions':replies}))\n")
+        self.cli("run")
+        ids.sort()
+        consumed = set(self.batches()[0]["notes"])
+        self.assertEqual(len(consumed), 2)
+        self.assertEqual({name for name,_ in self.store.notes()}, set(ids) - consumed)
+        self.assertEqual(consumed, set(ids[:2]))
+
+    def test_R2_omitted_note_survives_an_otherwise_valid_response(self):
+        ids = sorted(self.cli("note", text).stdout.strip() for text in ("First entry.", "Second entry."))
+        self.override_consolidate(
+            "    note = sorted(data['notes'])[0]\n"
+            "    print(json.dumps({'operations':[{'op':'skip','reason':'already known'}],"
+            "'note_dispositions':[{'id':note,'disposition':'skip','operation':0}]}))\n")
+        self.cli("run")
+        self.assertEqual(self.batches()[0]["notes"], [ids[0]])
+        self.assertEqual(set(dict(self.store.notes())), {ids[1]})
+
+    def test_R3_production_fallback_envelopes_without_dispatch_ids(self):
+        # Layout matches dispatch.sh output: a blank line follows the resume title.
+        resume = ("# 续派（任务 fixture）\n\n"
+                  "下面是自上次以来的变化或返工意见；原任务契约与约束仍然有效。\n\n"
+                  "## 派发时的工作区快照（脚本自动采集，以此为准）\n")
+        material = ("# 方案评审任务 fixture\n\n"
+                    "本次评审的完整材料和要求在 /fixture/prompt.md，文件较长："
+                    "先分段读到末尾，再按其中的要求评审。你的最后一条回复就是评审报告。")
+        write_rows(self.claude, claude_rows(resume))
+        agy = self.root / "agy.jsonl"
+        write_rows(agy, [{"type":"USER_INPUT","source":"USER_EXPLICIT","content":material},
+                         {"type":"PLANNER_RESPONSE","content":"Completed."}])
+        for session in (Session("claude", self.claude), Session("agy", agy, depth=0)):
+            with self.subTest(source=session.source):
+                self.assertEqual(read_session(session, {}, ())[1], "dispatch-envelope")
+
+    def test_R4_oversized_first_turn_does_not_block_next_day(self):
+        first = claude_rows("Context " * 23000)
+        second = claude_rows("Prefer brief reviews.")
+        second[0]["uuid"] = "request-two"
+        write_rows(self.claude, first + second)
+        result = self.cli("run")
+        initial = self.store.snapshot()
+        row = read_rows(initial, ".state/sources.jsonl")[0]
+        self.assertGreater(row["offset"], 120000)
+        self.assertEqual(self.summary(result)["oversized_turns"], 1)
+        self.assertIn(row["context"]["key"], row["seen"])
+        tomorrow = NOW + timedelta(days=1, hours=2)
+        with patch.dict(os.environ, self.env), self.store.locked(), redirect_stdout(StringIO()):
+            run(self.store, self.config, tomorrow, (tomorrow - timedelta(days=1)).timestamp(), False)
+        after = self.store.snapshot()
+        self.assertIn("user/review-format.md", after)
+        self.assertEqual(len(read_rows(after, ".state/sources.jsonl")[0]["seen"]), 2)
+
+    def test_R5_large_existing_library_accepts_short_note(self):
+        files = {}
+        batch = identifier(NOW)
+        operations = [dict(model_op(), name=f"Existing item {i}", claim="Repeated old context. " * 290)
+                      for i in range(31)]
+        apply_operations(files, operations, {"claude:fixture:1"}, [], {}, NOW.date().isoformat(), batch)
+        tombs = [{"claim":"Old context. " * 300,"scope":"global","source_key":f"old:{i}"}
+                 for i in range(38)]
+        files[".state/tombstones.jsonl"] = jsonl(tombs)
+        files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
+        self.store.commit(files, batch, "")
+        note = self.cli("note", "Prefer brief reviews.").stdout.strip()
+        self.cli("run")
+        updated = self.store.snapshot()
+        self.assertIn("user/review-format.md", updated)
+        self.assertNotIn(note, dict(self.store.notes()))
+
+    def project_batch(self, topic, direction, claim, update=False):
+        files = self.store.snapshot()
+        head = self.store.head()
+        batch = identifier(NOW)
+        source = "claude:fixture:" + ("change" if update else "base")
+        op = dict(model_op(source, claim=claim), name="Project direction", type="project",
+                  scope="topic:" + topic, direction=direction)
+        if update:
+            op.update(op="update", target=f"topics/{topic}/project-direction.md")
+        apply_operations(files, [op], {source}, [], {}, NOW.date().isoformat(), batch)
+        files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
+        self.store.commit(files, batch, head)
+        return batch
+
+    def test_R6_batch_revert_restores_direction_and_indexes(self):
+        self.project_batch("example", "Old direction", "Original decision")
+        batch = self.project_batch("example", "New direction", "Changed decision", update=True)
+        self.cli("revert", batch)
+        files = self.store.snapshot()
+        self.assertIn("Original decision", files["topics/example/project-direction.md"])
+        for name in ("MEMORY.md", "topics/example/INDEX.md"):
+            self.assertIn("Old direction", files[name])
+            self.assertNotIn("New direction", files[name])
+
+    def test_R7_remote_change_back_publishes_using_current_topic(self):
+        repo = self.root / "repository"
+        repo.mkdir()
+        subprocess.run(["git","-C",str(repo),"init","-q"], check=True)
+        ref_a, ref_b = "https://git.example.com/team/a", "https://git.example.com/team/b"
+        subprocess.run(["git","-C",str(repo),"remote","add","origin",ref_a], check=True)
+        state = {}
+        first, _ = topic_for(str(repo), state, {})
+        self.project_batch(first, "Start", "Decision")
+        subprocess.run(["git","-C",str(repo),"remote","set-url","origin",ref_b], check=True)
+        second, _ = topic_for(str(repo), state, {})
+        files = self.store.snapshot()
+        batch = identifier(NOW)
+        apply_operations(files, [], set(), [], state["topics"], NOW.date().isoformat(), batch)
+        files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
+        self.store.commit(files, batch, self.store.head())
+        self.assertIn(f"topics/{second}/project-direction.md", files)
+        subprocess.run(["git","-C",str(repo),"remote","set-url","origin",ref_a], check=True)
+        topic_for(str(repo), state, {})
+        batch = identifier(NOW)
+        apply_operations(files, [], set(), [], state["topics"], NOW.date().isoformat(), batch)
+        files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
+        self.store.commit(files, batch, self.store.head())
+        self.assertIn(f"topics/{first}/project-direction.md", self.store.snapshot())
+        self.assertEqual(state["topics"], {second:first})
+
+    def test_R8_unreadable_or_incomplete_rules_defer_inputs(self):
+        rules = self.root / "rules.md"
+        self.configure(global_rules=str(rules), rules_bytes=32)
+        note = self.cli("note","Please retain this.").stdout.strip()
+        write_rows(self.claude, claude_rows())
+        rules.mkdir()
+        for reason in ("rules-unreadable", "rules-incomplete"):
+            result = self.cli("run")
+            files = self.store.snapshot()
+            self.assertIn(note, dict(self.store.notes()))
+            self.assertIn(reason, files[".state/pending.jsonl"])
+            self.assertIn(reason, self.summary(result)["deferred"])
+            self.assertNotIn("user/review-format.md", files)
+            if rules.is_dir():
+                rules.rmdir()
+                rules.write_text("Rule text. " * 14)
+        rules.unlink()
+        self.cli("run")
+        self.assertIn("user/review-format.md", self.store.snapshot())
+
+    def test_R9_dry_run_and_retries_share_budget_and_charge_usage(self):
+        self.configure(model_retries=1)
+        self.stub(
+            "import json, pathlib, sys\n"
+            f"marker = pathlib.Path({str(self.root / 'try-marker')!r})\n"
+            "first = not marker.exists()\n"
+            "marker.touch()\n"
+            "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':99,'output_tokens':17}}))\n"
+            "if first: sys.exit(1)\n"
+            "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'{\"candidates\":[]}'}}))\n")
+        write_rows(self.claude, claude_rows())
+        first = self.cli("run", "--dry-run")
+        ledger = self.home / "memory-budget.json"
+        self.assertEqual(json.loads(ledger.read_text())["tokens"], 232)
+        self.assertEqual(self.summary(first)["distill_calls"], 2)
+        self.cli("run","--dry-run")
+        self.assertEqual(json.loads(ledger.read_text())["tokens"], 348)
+        self.configure(model_retries=0,daily_tokens=349)
+        denied = self.cli("run","--dry-run")
+        self.assertEqual(self.summary(denied)["distill_calls"],0)
+        self.assertEqual(json.loads(ledger.read_text())["tokens"],348)
+        self.assertFalse(self.store.root.exists())
+
+    def test_R10_recovers_writer_temp_from_actual_replace_interrupt(self):
+        note = self.cli("note","Original note.").stdout.strip()
+        concurrent = self.store.root / "inbox/.write-note-work"
+        concurrent.write_text("In-progress note")
+        files,batch,head = self.batch([note])
+        code = """
+import json, os, signal, sys
+from pathlib import Path
+sys.dont_write_bytecode=True
+sys.path.insert(0, sys.argv[1])
+from publish import Store
+store = Store(Path(sys.argv[2]))
+replace = os.replace
+def interrupt(src, dst):
+    if Path(dst).name == 'MEMORY.md':
+        assert Path(src).is_file()
+        os.kill(os.getpid(), signal.SIGKILL)
+    replace(src, dst)
+os.replace = interrupt
+with store.locked():
+    store.commit(*json.load(sys.stdin))
+"""
+        stopped = subprocess.run([sys.executable,"-I","-c",code,str(SCRIPTS),str(self.home)],
+                                 input=dump([files,batch,head]), text=True, capture_output=True)
+        self.assertEqual(stopped.returncode, -signal.SIGKILL, stopped.stderr)
+        self.assertTrue(list(self.store.root.glob(".write-*")))
+        self.cli("status")
+        self.assertFalse(list(self.store.root.glob(".write-*")))
+        self.assertEqual(concurrent.read_text(), "In-progress note")
+        self.assertIn("MEMORY.md", self.store.snapshot())
+
+    def test_R11_corrupt_middle_line_resynchronizes_partial_tail_stays_pending(self):
+        first = claude_rows("Prefer this incomplete turn.")[:1]
+        follow = claude_rows("Prefer complete turns.")
+        follow[0]["uuid"] = "next-turn"
+        write_rows(self.claude, first)
+        with self.claude.open("ab") as handle:
+            handle.write(b"{bad completely written line}\n")
+        write_rows(self.claude, follow, append=True)
+        with self.claude.open("ab") as handle:
+            handle.write(b'{"type":')
+        outcome = self.cli("run")
+        files = self.store.snapshot()
+        state = read_rows(files, ".state/sources.jsonl")[0]
+        self.assertEqual(state["context"]["user"],"Prefer complete turns.")
+        self.assertEqual(len(state["seen"]),1)
+        self.assertIn("incomplete", files[".state/pending.jsonl"])
+        self.assertEqual(self.summary(outcome)["collect"]["corrupt_records"], 1)
+        self.assertNotIn("bad completely written line", "\n".join(files.values()))
+
+    def test_D1_only_verified_headless_and_temporary_cwds_are_excluded(self):
+        for i,(entrypoint,cwd) in enumerate((
+            ("sdk-cli","/workspace/ordinary"),("t3-code","/workspace/ordinary"),
+            ("cli","/transient-zone/chief-one"),("cli","/workspace/ordinary"),
+        )):
+            rows = claude_rows(sid=f"source-{i}")
+            rows[0].update(entrypoint=entrypoint,cwd=cwd)
+            write_rows(self.claude.with_name(f"s-{i}.jsonl"),rows)
+        codex = Path(self.config["codex_dir"]) / "sessions/rollout-headless.jsonl"
+        write_rows(codex,[{"type":"session_meta","payload":{"id":"headless","source":"exec","cwd":"/workspace/ordinary"}}])
+        config = {**self.config, "exclude_cwd_globs":["/transient-zone"]}
+        with patch.dict(os.environ,self.env):
+            counts, candidates, _ = collect(config, {}, {}, {}, NOW.timestamp()-86400,
+                                              datetime.now().timestamp(), [])
+        self.assertEqual(counts["claude-headless"],1)
+        self.assertEqual(counts["codex-headless"],1)
+        self.assertEqual(counts["excluded-cwd"],1)
+        self.assertEqual({row["key"] for row in candidates},{"claude:source-1","claude:source-3"})
+
+    def test_D1_default_temporary_roots_exclude_independently_of_entrypoint(self):
+        for i, cwd in enumerate(("/tmp/chief-fixture", str(self.root / "scratch/chief-fixture"))):
+            rows = claude_rows(sid=f"temp-{i}")
+            rows[0].update(entrypoint="t3-code", cwd=cwd)
+            write_rows(self.claude.with_name(f"t-{i}.jsonl"), rows)
+        with patch.dict(os.environ, {**self.env, "TMPDIR": str(self.root / "scratch")}):
+            counts, candidates, _ = collect(self.config, {}, {}, {}, NOW.timestamp()-86400,
+                                              datetime.now().timestamp(), [])
+        self.assertEqual(counts["excluded-cwd"], 2)
+        self.assertFalse(candidates)
+
+    def test_D2_no_change_budget_and_failure_have_final_stats(self):
+        empty = self.summary(self.cli("run","--dry-run"))
+        self.assertEqual(empty["distill_calls"], 0)
+        self.assertEqual(empty["candidates"], 0)
+        self.assertEqual(empty["operations"], {})
+        write_rows(self.claude,claude_rows())
+        self.configure(daily_tokens=1)
+        limited = self.summary(self.cli("run"))
+        self.assertEqual(limited["deferred"]["budget"],1)
+        self.assertTrue(any('"budget": 1' in value for name,value in self.store.snapshot().items()
+                            if name.startswith("log/")))
+        self.configure(daily_tokens=750000)
+        self.stub("import sys; sys.exit(3)\n")
+        error = self.cli("run", check=False)
+        self.assertEqual(self.summary(error)["deferred"]["model-failure"],1)
+        self.assertNotEqual(error.returncode,0)
+
+    def test_D3_bad_scope_skips_only_invalid_operation(self):
+        write_rows(self.claude, claude_rows())
+        self.override_consolidate(
+            "    key = data['candidates'][0]['evidence']['key']\n"
+            "    op = {'op':'add','type':'user','scope':'global','name':'Review format',"
+            "'description':'When reviewing code','claim':'Keep it concise.','why':'Easier to scan.',"
+            "'sources':[key]}\n"
+            "    bad = dict(op, scope='topic:bot-team', name='Invalid topic')\n"
+            "    print(json.dumps({'operations':[bad,op],'note_dispositions':[]}))\n")
+        outcome = self.cli("run")
+        files = self.store.snapshot()
+        self.assertIn("user/review-format.md", files)
+        self.assertNotIn("user/invalid-topic.md", files)
+        self.assertEqual(self.summary(outcome)["skips"]["invalid-operation"], 1)
+        self.assertTrue(any("scope" in value for name,value in files.items() if name.startswith("log/")))

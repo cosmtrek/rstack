@@ -1,0 +1,18 @@
+{
+  "daily_tokens": 750000,
+  "output_token_reserve": 8192,
+  "consolidation_reserve": 32000,
+  "max_sessions": 40,
+  "max_notes": 40,
+  "quiet_seconds": 3600,
+  "model": "",
+  "model_retries": 1,
+  "model_timeout": 240,
+  "t3_userdata": "",
+  "t3_bot_prefixes": [],
+  "agy_brain_dirs": [],
+  "exclude_cwd_globs": ["/tmp", "$TMPDIR"],
+  "known_repos": [],
+  "ssh_aliases": {},
+  "worktree_roots": {}
+}

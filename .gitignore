@@ -21,3 +21,21 @@ skills/bot-retro/config.json
 [0-9][0-9][0-9][0-9]-W*/
 skills/agent-retro/replays/*.json
 !skills/agent-retro/replays/examples/*.json
+
+# agent-memory 的私有配置、Git 树、对账状态和预算
+skills/agent-memory/config.json
+**/agent-memory.json
+**/memory-budget.json
+**/.memory.lock
+**/.memory-budget.lock
+**/.budget-write-*
+**/.memory-model-*/
+**/.memory-stage-*/
+**/memory/
+**/.state/
+**/sources.jsonl
+**/pending.jsonl
+**/tombstones.jsonl
+**/runs.jsonl
+**/aliases.json
+**/directions.json

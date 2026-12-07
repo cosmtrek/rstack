@@ -1,0 +1,223 @@
+#!/usr/bin/env -S python3 -I
+"""Command-line interface for rstack's private cross-agent memory."""
+import argparse
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from collect import live_repo, path, topic_for
+from common import MemoryError, atomic_write, dump, jsonl, private_path
+from filter import scrub
+from pipeline import identifier, run
+from publish import (BATCH, ENTRY, Store, append_report, entry_items, parse_entry, read_rows,
+                     rebuild_indexes)
+
+
+def options(home):
+    filename = private_path(home, home / "config" / "agent-memory.json")
+    if not filename.exists():
+        return {}
+    data = json.loads(filename.read_text())
+    if not isinstance(data, dict):
+        raise MemoryError("私有配置必须为 JSON 对象")
+    for key in ("daily_tokens", "output_token_reserve", "max_sessions", "max_notes",
+                "model_timeout", "consolidation_reserve", "rules_bytes"):
+        if key in data and (type(data[key]) is not int or data[key] <= 0):
+            raise MemoryError("私有配置的预算和上限必须为正整数")
+    for key in ("quiet_seconds", "model_retries"):
+        if key in data and (type(data[key]) is not int or data[key] < 0):
+            raise MemoryError("等待时长和重试次数必须为非负整数")
+    for key in ("known_repos", "t3_bot_prefixes", "agy_brain_dirs", "exclude_cwd_globs"):
+        if key in data and (not isinstance(data[key], list)
+                            or not all(isinstance(item, str) and item for item in data[key])):
+            raise MemoryError("目录和排除前缀配置必须为字符串列表")
+    for key in ("worktree_roots", "ssh_aliases"):
+        if key in data and (not isinstance(data[key], dict)
+                            or not all(isinstance(value, str) and value for value in data[key].values())):
+            raise MemoryError("别名配置必须为字符串映射")
+    for key in ("claude_dir", "codex_dir", "t3_userdata", "dispatch_home", "global_rules", "model"):
+        if key in data and not isinstance(data[key], str):
+            raise MemoryError("目录和模型配置必须为字符串")
+    return data
+
+
+def note(store, config, now, words):
+    content = " ".join(words) if words else sys.stdin.read(16385)
+    if not content.strip() or len(content.encode()) > 16384:
+        raise MemoryError("note 不能为空或超过 16 KiB")
+    cwd = os.getcwd()
+    key, workspace = topic_for(cwd, {}, config)
+    filename = identifier(now) + ".md"
+    target = store.safe("inbox/" + filename)
+    header = ""
+    if key:
+        header = f"Topic hint: {key}\n"
+        if workspace and live_repo(cwd)[1] == workspace and scrub(workspace) == workspace:
+            header += "Repository locator: " + dump(workspace) + "\n"
+        header += "\n"
+    atomic_write(target, header + scrub(content.strip()) + "\n")
+    print(filename)
+
+
+def find(store, words):
+    query = " ".join(words).casefold()
+    head = store.head()
+    if head:
+        applied = store.safe(".state/applied")
+        if not applied.is_file() or applied.read_text().strip() != head:
+            raise MemoryError("当前记忆批次等待发布器完成对账")
+    for name, (fields, body) in sorted(entry_items(store.snapshot(head)).items()):
+        values = (fields["name"], fields["description"], body, name)
+        if any(query in value.casefold() for value in values):
+            print(f"{fields['name']}\t{fields['description']}\t{store.root / name}")
+
+
+def revert(store, target, now):
+    head = store.head()
+    files = store.snapshot(head)
+    tombstones = read_rows(files, ".state/tombstones.jsonl")
+    batch = identifier(now)
+    removals = {}
+    restored = {}
+    directions = json.loads(files.get(".state/directions.json", "{}"))
+    changed_directions = set()
+    if Path(target).is_absolute():
+        try:
+            target = str(Path(target).relative_to(store.root))
+        except ValueError:
+            raise MemoryError("条目路径必须位于私有记忆库内") from None
+    if BATCH.fullmatch(target):
+        revisions = store.git("log", "--format=%H", "--fixed-strings",
+                              "--grep=Memory-Batch: " + target, optional=True).splitlines()
+        if len(revisions) != 1:
+            raise MemoryError("找不到指定批次")
+        revision = revisions[0]
+        after = store.snapshot(revision)
+        parent = store.git("rev-parse", "--verify", revision + "^", optional=True).strip()
+        before = store.snapshot(parent)
+        earlier_directions = json.loads(before.get(".state/directions.json", "{}"))
+        batch_directions = json.loads(after.get(".state/directions.json", "{}"))
+        changed_directions = {key for key in earlier_directions.keys() | batch_directions.keys()
+                              if earlier_directions.get(key) != batch_directions.get(key)}
+        for key in changed_directions:
+            if directions.get(key) != batch_directions.get(key):
+                raise MemoryError("批次 topic 方向已有后续改动")
+            if key in earlier_directions:
+                directions[key] = earlier_directions[key]
+            else:
+                directions.pop(key, None)
+        changes = {name for name in before.keys() | after.keys() if (
+            (ENTRY.fullmatch(name) or name.startswith("archive/")) and before.get(name) != after.get(name))}
+        for name in changes:
+            if files.get(name) != after.get(name):
+                raise MemoryError("批次条目已有后续改动")
+            if ENTRY.fullmatch(name) and name in after:
+                removals[name] = after[name]
+            if name in before:
+                restored[name] = before[name]
+            else:
+                files.pop(name, None)
+    else:
+        if not ENTRY.fullmatch(target):
+            matches = [name for name in entry_items(files) if Path(name).stem == target]
+            if len(matches) != 1:
+                raise MemoryError("找不到唯一条目，请用相对路径")
+            target = matches[0]
+        if target not in files:
+            raise MemoryError("找不到指定条目")
+        removals[target] = files.pop(target)
+    if not removals and not restored and not changed_directions:
+        raise MemoryError("批次中没有可撤回的条目")
+    for name, value in removals.items():
+        fields, body = parse_entry(value)
+        prior = parse_entry(restored[name])[0]["sources"] if name in restored else []
+        claim = body.partition("\n\n**Why:** ")[0]
+        rows = [{"claim": claim, "scope": fields["scope"], "source_key": key}
+                for key in fields["sources"] if key not in prior]
+        if not rows and prior:
+            rows = [{"claim": claim, "scope": fields["scope"], "source_key": key}
+                    for key in fields["sources"]]
+        for row in rows:
+            if row not in tombstones:
+                tombstones.append(row)
+    files.update(restored)
+    files[".state/tombstones.jsonl"] = jsonl(tombstones)
+    files[".state/directions.json"] = dump(directions) + "\n"
+    rebuild_indexes(files, directions)
+    counts = {"add": 0, "update": 0, "revert": max(len(removals), len(restored), len(changed_directions)), "conflict": 0}
+    append_report(files, now.date().isoformat(), counts, [], {})
+    files[f".state/batches/{batch}.json"] = dump({
+        "sources": [], "notes": [], "operations": [{"op": "revert", "target": target}],
+        "counts": counts, "time": now.isoformat(),
+    }) + "\n"
+    store.commit(files, batch, head)
+    print("reverted " + batch)
+
+
+def status(store):
+    files = store.snapshot()
+    print(dump({
+        "entries": len(entry_items(files)),
+        "sources": len(read_rows(files, ".state/sources.jsonl")),
+        "pending": len(read_rows(files, ".state/pending.jsonl")),
+        "inbox": sum(1 for _ in store.notes()),
+        "withdrawn_sources": len(read_rows(files, ".state/tombstones.jsonl")),
+        "head": store.head() or None,
+    }))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="rstack-memory")
+    commands = parser.add_subparsers(dest="command", required=True)
+    batch = commands.add_parser("run")
+    batch.add_argument("--dry-run", action="store_true")
+    batch.add_argument("--since", help="ISO 日期或时间，默认最近 24 小时")
+    commands.add_parser("note").add_argument("text", nargs="*")
+    commands.add_parser("find").add_argument("query", nargs="+")
+    commands.add_parser("revert").add_argument("target")
+    commands.add_parser("status")
+    args = parser.parse_args()
+    os.umask(0o077)
+    home = path(os.environ.get("RSTACK_HOME") or "~/.rstack")
+    private_path(home, home)
+    store = Store(home)
+    now = datetime.now().astimezone()
+    if args.command == "note":
+        note(store, options(home), now, args.text)
+        return
+    if args.command == "find":
+        find(store, args.query)
+        return
+    if args.command == "run":
+        try:
+            since = datetime.fromisoformat(args.since.replace("Z", "+00:00")) if args.since else now - timedelta(days=1)
+        except ValueError:
+            raise MemoryError("--since 需要 ISO 日期或时间") from None
+        config = options(home)
+        if args.dry_run:
+            run(store, config, now, since.timestamp(), True, explicit_since=args.since is not None)
+            return
+    with store.locked():
+        store.recover()
+        if args.command == "run":
+            run(store, config, now, since.timestamp(), False, explicit_since=args.since is not None)
+        elif args.command == "revert":
+            revert(store, args.target, now)
+        else:
+            status(store)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except MemoryError as error:
+        sys.exit("rstack-memory：" + scrub(str(error)))
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError, TypeError) as error:
+        # Raw I/O and parsing exceptions can contain private paths or line content.
+        sys.exit("rstack-memory：操作失败（" + type(error).__name__ + "）")
