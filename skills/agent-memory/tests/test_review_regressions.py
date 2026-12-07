@@ -237,6 +237,17 @@ class ReviewRegressions(Fixture):
         self.assertEqual(json.loads(ledger.read_text())["tokens"],348)
         self.assertFalse(self.store.root.exists())
 
+    def test_missing_runtime_refunds_budget(self):
+        # A timer whose PATH lacks node makes the codex launcher exit 127 before any model call.
+        self.configure(model_retries=1)
+        self.stub("import sys\nsys.exit(127)\n")
+        write_rows(self.claude, claude_rows())
+        result = self.cli("run", "--dry-run", check=False)
+        self.assertIn("PATH", result.stderr)
+        self.assertEqual(self.summary(result)["distill_calls"], 2)
+        ledger = self.home / "memory-budget.json"
+        self.assertEqual(json.loads(ledger.read_text())["tokens"] if ledger.exists() else 0, 0)
+
     def test_R10_recovers_writer_temp_from_actual_replace_interrupt(self):
         note = self.cli("note","Original note.").stdout.strip()
         concurrent = self.store.root / "inbox/.write-note-work"

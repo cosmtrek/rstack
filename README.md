@@ -57,7 +57,7 @@
 - `rstack-memory find <词>` 返回标题、触发条件与路径，`rstack-memory note <内容>` 提交待整理的条目。
 - `rstack-memory run --dry-run` 预览差异，`rstack-memory status` 查看状态，`rstack-memory revert <batch|条目>` 撤回。
 - 安装器把 CLI 链入 `~/.local/bin`，建好 `$RSTACK_HOME/memory/inbox/`，并把它加进 Codex 全局 `writable_roots`（先备份 `config.toml`），给 agy 的 `settings.json` 加上 `rstack-memory note`/`find` 的放行和记忆目录读权限，让 Codex 和 agy 也能查记忆、记便条；正式记忆仍只由定时任务写。全局约定的接入段落见 `global/AGENTS.example.md`。运行 `bash install.sh --hooks --memory-timer` 可同时安装 hook 和每日 03:30 的 systemd 用户定时单元。单元安装后需显式启用。
-- 可将 `skills/agent-memory/config.example.json` 复制到 `$RSTACK_HOME/config/agent-memory.json` 定制模型、预算、会话来源和别名。用 `MEMORY_MODEL` 覆盖模型名。定时任务可从 `~/.config/rstack/memory.env` 读取自定义环境。
+- 可将 `skills/agent-memory/config.example.json` 复制到 `$RSTACK_HOME/config/agent-memory.json` 定制模型、预算、会话来源和别名。用 `MEMORY_MODEL` 覆盖模型名。定时任务从 `~/.config/rstack/memory.env` 读取环境；`--memory-timer` 首次安装时会生成它，写入包含 node 的 PATH（systemd 用户单元默认找不到 fnm / nvm 装的 codex）。
 
 ## 支持的 harness
 

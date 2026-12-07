@@ -214,7 +214,12 @@ class Model:
             self.account_usage(error.stdout, reserved)
             raise MemoryError("Codex 调用超时") from None
         except OSError:
+            self.budget.reconcile(reserved, 0)
             raise MemoryError("无法启动 Codex") from None
+        if result.returncode in (126, 127):
+            # The shell could not run codex or its runtime, so no tokens were used.
+            self.budget.reconcile(reserved, 0)
+            raise MemoryError(f"Codex 退出码 {result.returncode}（找不到 codex 或 node，检查定时任务的 PATH）")
         self.account_usage(result.stdout, reserved)
         if result.returncode:
             detail = (result.stderr + "\n" + result.stdout).lower()

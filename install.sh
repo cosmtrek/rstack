@@ -95,6 +95,24 @@ if [[ -n $AGY_DIR ]]; then
     || echo "提示：没能自动给 agy 放行 rstack-memory，agy 里记便条会被拒绝；见上面的原因"
 fi
 if $INSTALL_MEMORY_TIMER; then
+  # systemd 用户单元只有系统 PATH；codex 常是 node 脚本（fnm / nvm 装的），把 node 所在目录写进环境文件。
+  # 沿 codex 的软链逐级找同目录有 node 的那一层，跳过 fnm 每个 shell 临时生成的目录。
+  env_file=${XDG_CONFIG_HOME:-$HOME/.config}/rstack/memory.env
+  if [[ ! -e $env_file ]]; then
+    node_dir="" hop=$(command -v codex || true)
+    while [[ -n $hop ]]; do
+      dir=$(dirname "$hop")
+      if [[ -x $dir/node && $dir != */fnm_multishells/* ]]; then node_dir=$dir; break; fi
+      [[ -L $hop ]] || break
+      next=$(readlink "$hop"); [[ $next == /* ]] || next=$dir/$next; hop=$next
+    done
+    if [[ -z $node_dir ]] && command -v node >/dev/null; then node_dir=$(dirname "$(readlink -f "$(command -v node)")"); fi
+    mkdir -p "$(dirname "$env_file")"
+    echo "PATH=$HOME/.local/bin${node_dir:+:$node_dir}:/usr/local/bin:/usr/bin:/bin" > "$env_file"
+    echo "定时任务环境：$env_file（$(cat "$env_file")）"
+  else
+    echo "定时任务环境：$env_file 已存在，未改动"
+  fi
   mkdir -p "$unit_dir"
   for unit in "$ROOT"/skills/agent-memory/systemd/*; do
     dst="$unit_dir/$(basename "$unit")"
