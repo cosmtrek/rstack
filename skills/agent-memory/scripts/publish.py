@@ -124,6 +124,9 @@ def validate_entry(name, fields, body):
         raise MemoryError("条目超过行数或大小上限，或正文为空")
 
 
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
 def slug(label):
     value = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:50].rstrip("-")
     if value:
@@ -213,7 +216,10 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
 
 
 def apply_operation(files, directions, operation, evidence, blocked, today, batch, counts, details, history):
-    if not isinstance(operation, dict) or clean(operation) != operation:
+    # A slug is restricted to short kebab-case below, and English filenames such as
+    # "delegate-reply-sends-confirmed-text" trip the long-token entropy check, so it is checked separately.
+    unchecked = {key: value for key, value in operation.items() if key != "slug"} if isinstance(operation, dict) else None
+    if unchecked is None or clean(unchecked) != unchecked:
         raise MemoryError("模型操作包含凭证或结构无效")
     try:
         dump(operation).encode()
@@ -275,7 +281,9 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
         if direction is not None:
             raise MemoryError("只有 project 能更新 topic 方向")
         directory = category
-    target = old if kind == "update" else f"{directory}/{slug(name)}.md"
+    proposed = operation.get("slug")
+    stem = proposed if isinstance(proposed, str) and len(proposed) <= 50 and SLUG.fullmatch(proposed) else slug(name)
+    target = old if kind == "update" else f"{directory}/{stem}.md"
     fields = dict(name=name, description=trigger, type=category, scope=scope, sources=sources,
                   confirmed=today, expires=operation.get("expires"),
                   supersedes=old if kind == "supersede" else None, native=operation.get("native"))
@@ -296,11 +304,16 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
             history.append({"op": "skip", "reason": "already exists", "skip_reason": "duplicate"})
             return
         if target == old and kind == "supersede":
-            target = f"{directory}/{slug(name)}-{batch[-8:]}.md"
+            target = f"{directory}/{stem}-{batch[-8:]}.md"
         else:
-            counts["conflict"] += 1
-            details.append(("conflict", "Entry path already exists: " + target))
-            return
+            # Different entries can share a filename (e.g. two Chinese titles that both reduce to "bot").
+            # The path is only a locator, so give the newcomer a stable suffix instead of dropping it.
+            digest = sha256((name + "\0" + body).encode()).hexdigest()
+            for size in (6, 12, 24):
+                target = f"{directory}/{stem}-{digest[:size]}.md"
+                if target not in files:
+                    break
+            validate_entry(target, fields, body)
     if kind == "supersede":
         archive(files, old, batch)
     if scrub(target) != target or scrub(body) != body:

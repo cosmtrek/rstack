@@ -3,6 +3,7 @@ Return exactly one JSON object {"operations": [...], "note_dispositions": [...]}
 Each operation has "op": "add", "update", "supersede", "archive", "skip", "conflict", or "to-retro". For skip, conflict, and to-retro provide a one-line "reason". For add, update, supersede, and archive provide "sources", a nonempty list of at most five source keys from supplied candidate evidence or inbox note IDs (including the note: prefix). Update, supersede, and archive also require "target", the exact existing entry path. Add, update, and supersede also require:
 - "type" and "scope": "user", "feedback", and "reference" require "global"; "project" requires "topic:<key>"
 - "name" up to 100 characters and "description" up to 240 characters describing the trigger
+- "slug": a short English kebab-case filename stem (lowercase letters, digits and hyphens, at most 50 characters) that says what the entry is about, e.g. "delegate-reply-sends-confirmed-text"
 - "claim" and "why" with the decision, rationale and how it applies
 - "expires" as an ISO date or null, "native" as the existing native memory path or null
 - For a new topic, give the topic itself a one-line "direction": say what the project or domain is and its current direction. A single entry's trigger belongs only in "description". For an existing topic, provide "direction" only when its overall direction changes.

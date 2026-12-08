@@ -16,7 +16,7 @@ from common import MemoryError, atomic_write, dump, jsonl, private_path
 from filter import scrub
 from pipeline import identifier, run
 from publish import (BATCH, ENTRY, Store, append_report, entry_items, parse_entry, read_rows,
-                     rebuild_indexes)
+                     rebuild_indexes, set_state)
 
 
 def options(home):
@@ -160,6 +160,37 @@ def revert(store, target, now):
     print("reverted " + batch)
 
 
+def rescan(store, target, now):
+    """Forget the progress of a batch's sessions that published nothing, so the next run reads them again.
+
+    For recovering from a publisher bug that dropped valid operations. Sessions that already
+    published an entry keep their progress, so the rescan does not duplicate what is there.
+    """
+    head = store.head()
+    files = store.snapshot(head)
+    if not BATCH.fullmatch(target) or f".state/batches/{target}.json" not in files:
+        raise MemoryError("找不到指定批次")
+    record = json.loads(files[f".state/batches/{target}.json"])
+    published = {":".join(key.split(":")[:2]) for op in record.get("operations", []) for key in op.get("sources", [])}
+    sessions = [key for key in record.get("sessions", []) if key not in published]
+    sources = {row["source"] + ":" + row["id"]: row for row in read_rows(files, ".state/sources.jsonl")}
+    dropped = [key for key in sessions if sources.pop(key, None) is not None]
+    if not dropped:
+        print("rescan 0")
+        return
+    pending = {row["key"]: row for row in read_rows(files, ".state/pending.jsonl")}
+    set_state(files, sources, pending, json.loads(files.get(".state/aliases.json", "{}")))
+    batch = identifier(now)
+    counts = {"add": 0, "update": 0, "rescan": len(dropped), "conflict": 0}
+    append_report(files, now.date().isoformat(), counts, [], {})
+    files[f".state/batches/{batch}.json"] = dump({
+        "sources": [], "notes": [], "operations": [{"op": "rescan", "target": target}],
+        "counts": counts, "time": now.isoformat(),
+    }) + "\n"
+    store.commit(files, batch, head)
+    print(f"rescan {len(dropped)}（下次运行时用 --since 覆盖这些会话的时间范围）")
+
+
 def status(store):
     files = store.snapshot()
     print(dump({
@@ -181,6 +212,7 @@ def main():
     commands.add_parser("note").add_argument("text", nargs="*")
     commands.add_parser("find").add_argument("query", nargs="+")
     commands.add_parser("revert").add_argument("target")
+    commands.add_parser("rescan", help="重新读取某批次里没有发布条目的会话").add_argument("batch")
     commands.add_parser("status")
     args = parser.parse_args()
     os.umask(0o077)
@@ -209,6 +241,8 @@ def main():
             run(store, config, now, since.timestamp(), False, explicit_since=args.since is not None)
         elif args.command == "revert":
             revert(store, args.target, now)
+        elif args.command == "rescan":
+            rescan(store, args.batch, now)
         else:
             status(store)
 

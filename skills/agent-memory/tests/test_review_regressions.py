@@ -174,6 +174,36 @@ class ReviewRegressions(Fixture):
         self.assertFalse((self.store.root / "topics/lonely").exists())
         self.assertNotIn("lonely", self.store.snapshot()["MEMORY.md"])
 
+    def test_same_filename_entries_are_both_published(self):
+        # Two Chinese titles that both reduce to "bot" used to drop the second entry as a conflict.
+        files = {}
+        today, batch = NOW.date().isoformat(), identifier(NOW)
+        ops = [dict(model_op("claude:fixture:a", claim="First claim."), name="Bot 侧栏排序"),
+               dict(model_op("claude:fixture:b", claim="Second claim."), name="Bot 工作区导航"),
+               dict(model_op("claude:fixture:c", claim="Third claim."), name="任意", slug="reply-sends-confirmed-text"),
+               dict(model_op("claude:fixture:d", claim="Fourth claim."), name="Ignored", slug="Not A Slug")]
+        counts = apply_operations(files, ops, {"claude:fixture:a", "claude:fixture:b", "claude:fixture:c",
+                                               "claude:fixture:d"}, [], {}, today, batch)[0]
+        entries = sorted(name for name in files if name.startswith("user/"))
+        self.assertEqual(counts["add"], 4, files.get(f"log/{today}.md"))
+        self.assertIn("user/bot.md", entries)
+        self.assertTrue(any(name.startswith("user/bot-") for name in entries), entries)
+        self.assertIn("user/reply-sends-confirmed-text.md", entries)
+        self.assertIn("user/ignored.md", entries)
+
+    def test_rescan_rereads_sessions_that_published_nothing(self):
+        self.stub("import json\nprint(json.dumps({'candidates': []}))\n")
+        write_rows(self.claude, claude_rows())
+        self.cli("run")
+        again = self.cli("run")
+        self.assertEqual(self.summary(again)["distill_calls"], 0)
+        batch = next(name for name, value in self.store.snapshot().items()
+                     if name.startswith(".state/batches/") and json.loads(value).get("sessions"))
+        batch = batch.removeprefix(".state/batches/").removesuffix(".json")
+        self.assertIn("rescan 1", self.cli("rescan", batch).stdout)
+        since = (NOW - timedelta(days=1)).isoformat()
+        self.assertEqual(self.summary(self.cli("run", "--since", since))["distill_calls"], 1)
+
     def test_R7_remote_change_back_publishes_using_current_topic(self):
         repo = self.root / "repository"
         repo.mkdir()

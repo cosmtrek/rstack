@@ -10,6 +10,6 @@ description: 查询和提交跨 agent 的长期事实、偏好与决定。涉及
 - 采用全局约定、仓库现状、agent 自身记忆、全局记忆的优先顺序。Claude 保留项目自动记忆。
 - 按「谁在什么条件下会改变哪一步」判断是否值得记。规则进全局约定，反复失误进复盘。授权、凭证、第三方隐私、会话原文、任务进度和代码细节不进入记忆。
 
-维护者可用 `rstack-memory run --dry-run` 预览，`rstack-memory status` 查看状态，`rstack-memory revert <batch|条目路径>` 撤回。
+维护者可用 `rstack-memory run --dry-run` 预览，`rstack-memory status` 查看状态，`rstack-memory revert <batch|条目路径>` 撤回，`rstack-memory rescan <batch>` 让该批次里没发布条目的会话在下次带 `--since` 的运行中重读（修复发布器问题后补回丢失的条目）。
 私有数据目录为 `${RSTACK_HOME:-$HOME/.rstack}/memory`。条目及索引由发布器维护。
 修改流水线或配置时，参阅 [DESIGN.md](DESIGN.md)。
