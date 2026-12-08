@@ -16,6 +16,9 @@ from filter import clean, scrub
 from sessions import AGY, Session, read_session
 
 
+# Bot workspaces in any T3 home, including dev and test homes the bot database lookup does not cover.
+# Their transcripts are bot runs with bot prompts and test data, not the user's own conversations.
+BOT_WORKSPACES = ["*/userdata/bots/*"]
 PROVIDERS = {"claudeAgent": "claude", "codex": "codex", "antigravity": "agy"}
 
 
@@ -364,6 +367,8 @@ def collect(config, sources, pending, aliases, since, now, dispatch_roots, model
         if session.source == "codex" and sid in model_sessions:
             reason = "memory"
         reason = reason or bots.classify(session.source, sid, state.get("cwd", session.cwd))
+        if not reason and excluded_cwd(state.get("cwd", session.cwd), BOT_WORKSPACES):
+            reason = "bot-workspace"
         if not reason and excluded_cwd(state.get("cwd", session.cwd), exclusion):
             reason = "excluded-cwd"
         if not reason and stat.st_mtime > now - config.get("quiet_seconds", 3600):

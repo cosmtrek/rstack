@@ -390,6 +390,17 @@ with store.locked():
         self.assertEqual(counts["excluded-cwd"], 2)
         self.assertFalse(candidates)
 
+    def test_bot_workspaces_in_any_t3_home_are_excluded(self):
+        workspace = "/srv/dev-home/userdata/bots/bot-1/workspace/memory"
+        rows = claude_rows(sid="bot-run")
+        rows[0].update(cwd=workspace)
+        write_rows(self.claude.with_name("bot.jsonl"), rows)
+        with patch.dict(os.environ, self.env):
+            counts, candidates, _ = collect(self.config, {}, {}, {}, NOW.timestamp()-86400,
+                                              datetime.now().timestamp(), [])
+        self.assertEqual(counts["bot-workspace"], 1)
+        self.assertFalse(candidates)
+
     def test_D2_no_change_budget_and_failure_have_final_stats(self):
         empty = self.summary(self.cli("run","--dry-run"))
         self.assertEqual(empty["distill_calls"], 0)
