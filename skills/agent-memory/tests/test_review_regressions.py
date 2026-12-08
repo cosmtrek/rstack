@@ -124,7 +124,7 @@ class ReviewRegressions(Fixture):
         with patch.dict(os.environ, self.env), self.store.locked(), redirect_stdout(StringIO()):
             run(self.store, self.config, tomorrow, (tomorrow - timedelta(days=1)).timestamp(), False)
         after = self.store.snapshot()
-        self.assertIn("user/review-format.md", after)
+        self.assertIn("global/review-format.md", after)
         self.assertEqual(len(read_rows(after, ".state/sources.jsonl")[0]["seen"]), 2)
 
     def test_R5_large_existing_library_accepts_short_note(self):
@@ -141,7 +141,7 @@ class ReviewRegressions(Fixture):
         note = self.cli("note", "Prefer brief reviews.").stdout.strip()
         self.cli("run")
         updated = self.store.snapshot()
-        self.assertIn("user/review-format.md", updated)
+        self.assertIn("global/review-format.md", updated)
         self.assertNotIn(note, dict(self.store.notes()))
 
     def project_batch(self, topic, direction, claim, update=False):
@@ -152,8 +152,8 @@ class ReviewRegressions(Fixture):
         op = dict(model_op(source, claim=claim), name="Project direction", type="project",
                   scope="topic:" + topic, direction=direction)
         if update:
-            op.update(op="update", target=f"topics/{topic}/project-direction.md")
-        apply_operations(files, [op], {source}, [], {}, NOW.date().isoformat(), batch)
+            op.update(op="update", target=f"projects/{topic}/project-direction.md")
+        apply_operations(files, [op], {source}, [], {}, NOW.date().isoformat(), batch, known_topics={topic})
         files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
         self.store.commit(files, batch, head)
         return batch
@@ -163,15 +163,15 @@ class ReviewRegressions(Fixture):
         batch = self.project_batch("example", "New direction", "Changed decision", update=True)
         self.cli("revert", batch)
         files = self.store.snapshot()
-        self.assertIn("Original decision", files["topics/example/project-direction.md"])
-        for name in ("MEMORY.md", "topics/example/INDEX.md"):
+        self.assertIn("Original decision", files["projects/example/project-direction.md"])
+        for name in ("MEMORY.md", "projects/example/MEMORY.md"):
             self.assertIn("Old direction", files[name])
             self.assertNotIn("New direction", files[name])
 
     def test_reverting_last_topic_entry_removes_empty_folder(self):
         batch = self.project_batch("lonely", "Direction", "Only decision")
         self.cli("revert", batch)
-        self.assertFalse((self.store.root / "topics/lonely").exists())
+        self.assertFalse((self.store.root / "projects/lonely").exists())
         self.assertNotIn("lonely", self.store.snapshot()["MEMORY.md"])
 
     def test_same_filename_entries_are_both_published(self):
@@ -184,12 +184,12 @@ class ReviewRegressions(Fixture):
                dict(model_op("claude:fixture:d", claim="Fourth claim."), name="Ignored", slug="Not A Slug")]
         counts = apply_operations(files, ops, {"claude:fixture:a", "claude:fixture:b", "claude:fixture:c",
                                                "claude:fixture:d"}, [], {}, today, batch)[0]
-        entries = sorted(name for name in files if name.startswith("user/"))
+        entries = sorted(name for name in files if name.startswith("global/"))
         self.assertEqual(counts["add"], 4, files.get(f"log/{today}.md"))
-        self.assertIn("user/bot.md", entries)
-        self.assertTrue(any(name.startswith("user/bot-") for name in entries), entries)
-        self.assertIn("user/reply-sends-confirmed-text.md", entries)
-        self.assertIn("user/ignored.md", entries)
+        self.assertIn("global/bot.md", entries)
+        self.assertTrue(any(name.startswith("global/bot-") for name in entries), entries)
+        self.assertIn("global/reply-sends-confirmed-text.md", entries)
+        self.assertIn("global/ignored.md", entries)
 
     def test_rescan_rereads_sessions_that_published_nothing(self):
         self.stub("import json\nprint(json.dumps({'candidates': []}))\n")
@@ -213,6 +213,7 @@ class ReviewRegressions(Fixture):
         state = {}
         first, _ = topic_for(str(repo), state, {})
         self.project_batch(first, "Start", "Decision")
+        original = self.store.snapshot()[f"projects/{first}/project-direction.md"]
         subprocess.run(["git","-C",str(repo),"remote","set-url","origin",ref_b], check=True)
         second, _ = topic_for(str(repo), state, {})
         files = self.store.snapshot()
@@ -220,15 +221,33 @@ class ReviewRegressions(Fixture):
         apply_operations(files, [], set(), [], state["topics"], NOW.date().isoformat(), batch)
         files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
         self.store.commit(files, batch, self.store.head())
-        self.assertIn(f"topics/{second}/project-direction.md", files)
+        self.assertEqual((first, second), ("a", "b"))
+        self.assertEqual(files[f"projects/{second}/project-direction.md"], original)
+        self.assertNotIn(f"projects/{first}/MEMORY.md", files)
+        self.assertIn("Start", files[f"projects/{second}/MEMORY.md"])
         subprocess.run(["git","-C",str(repo),"remote","set-url","origin",ref_a], check=True)
         topic_for(str(repo), state, {})
         batch = identifier(NOW)
         apply_operations(files, [], set(), [], state["topics"], NOW.date().isoformat(), batch)
         files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
         self.store.commit(files, batch, self.store.head())
-        self.assertIn(f"topics/{first}/project-direction.md", self.store.snapshot())
+        self.assertEqual(self.store.snapshot()[f"projects/{first}/project-direction.md"], original)
         self.assertEqual(state["topics"], {second:first})
+
+    def test_alias_move_preserves_both_files_when_project_paths_collide(self):
+        self.project_batch("old", "Old direction", "Old project decision")
+        self.project_batch("new", "Current direction", "Current project decision")
+        files = self.store.snapshot()
+        old = files["projects/old/project-direction.md"]
+        current = files["projects/new/project-direction.md"]
+        batch = identifier(NOW)
+        apply_operations(files, [], set(), [], {"old": "new"}, NOW.date().isoformat(), batch)
+        files[f".state/batches/{batch}.json"] = dump({"notes": []})
+        self.store.commit(files, batch, self.store.head())
+        self.assertEqual(files["projects/new/project-direction-old.md"], old)
+        self.assertEqual(files["projects/new/project-direction.md"], current)
+        self.assertIn("Current direction", files["projects/new/MEMORY.md"])
+        self.assertFalse((self.store.root / "projects/old").exists())
 
     def test_R8_unreadable_or_incomplete_rules_defer_inputs(self):
         rules = self.root / "rules.md"
@@ -242,13 +261,13 @@ class ReviewRegressions(Fixture):
             self.assertIn(note, dict(self.store.notes()))
             self.assertIn(reason, files[".state/pending.jsonl"])
             self.assertIn(reason, self.summary(result)["deferred"])
-            self.assertNotIn("user/review-format.md", files)
+            self.assertNotIn("global/review-format.md", files)
             if rules.is_dir():
                 rules.rmdir()
                 rules.write_text("Rule text. " * 14)
         rules.unlink()
         self.cli("run")
-        self.assertIn("user/review-format.md", self.store.snapshot())
+        self.assertIn("global/review-format.md", self.store.snapshot())
 
     def test_R9_dry_run_and_retries_share_budget_and_charge_usage(self):
         self.configure(model_retries=1)
@@ -310,8 +329,15 @@ with store.locked():
                                  input=dump([files,batch,head]), text=True, capture_output=True)
         self.assertEqual(stopped.returncode, -signal.SIGKILL, stopped.stderr)
         self.assertTrue(list(self.store.root.glob(".write-*")))
+        projected_temps = []
+        for folder in ("global", "projects/demo"):
+            path = self.store.root / folder / ".write-interrupted"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("Interrupted projection")
+            projected_temps.append(path)
         self.cli("status")
         self.assertFalse(list(self.store.root.glob(".write-*")))
+        self.assertTrue(all(not path.exists() for path in projected_temps))
         self.assertEqual(concurrent.read_text(), "In-progress note")
         self.assertIn("MEMORY.md", self.store.snapshot())
 
@@ -392,7 +418,36 @@ with store.locked():
             "    print(json.dumps({'operations':[bad,op],'note_dispositions':[]}))\n")
         outcome = self.cli("run")
         files = self.store.snapshot()
-        self.assertIn("user/review-format.md", files)
-        self.assertNotIn("user/invalid-topic.md", files)
+        self.assertIn("global/review-format.md", files)
+        self.assertNotIn("projects/bot-team/invalid-topic.md", files)
         self.assertEqual(self.summary(outcome)["skips"]["invalid-operation"], 1)
         self.assertTrue(any("scope" in value for name,value in files.items() if name.startswith("log/")))
+
+    def test_non_repository_session_cannot_publish_to_known_project(self):
+        repo = self.root / "known-project"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        self.configure(known_repos=[str(repo)])
+        rows = claude_rows()
+        rows[0]["cwd"] = "/"
+        write_rows(self.claude, rows)
+        self.stub("""import json, sys
+data = json.loads(sys.argv[-1].splitlines()[-1])
+if "turns" in data:
+    assert data["topic"] == ""
+    candidate = {"type": "feedback", "scope": "global", "claim": "Use brief reviews.",
+                 "why": "They are easy to read.", "evidence": {"key": data["turns"][0]["key"], "quote": "Prefer"}}
+    invalid = dict(candidate, scope="topic:known-project")
+    print(json.dumps({"candidates": [invalid, candidate]}))
+else:
+    assert data["known_topics"] == ["known-project"]
+    candidate, = data["candidates"]
+    operation = {"op": "add", "type": "feedback", "scope": "topic:known-project", "name": "Brief review",
+                 "description": "When reviewing", "claim": candidate["claim"], "why": candidate["why"],
+                 "sources": [candidate["evidence"]["key"]]}
+    print(json.dumps({"operations": [operation, dict(operation, scope="global")]}))
+""")
+        outcome = self.summary(self.cli("run"))
+        self.assertEqual(outcome["skips"], {"invalid-candidate": 1, "invalid-operation": 1})
+        self.assertTrue((self.store.root / "global/brief-review.md").exists())
+        self.assertFalse((self.store.root / "projects").exists())

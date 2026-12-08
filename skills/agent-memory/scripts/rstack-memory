@@ -15,7 +15,7 @@ from collect import live_repo, path, topic_for
 from common import MemoryError, atomic_write, dump, jsonl, private_path
 from filter import scrub
 from pipeline import identifier, run
-from publish import (BATCH, ENTRY, Store, append_report, entry_items, parse_entry, read_rows,
+from publish import (BATCH, ENTRY, Store, append_report, entry_items, entry_project, parse_entry, read_rows,
                      rebuild_indexes, set_state)
 
 
@@ -112,12 +112,12 @@ def revert(store, target, now):
                 directions[key] = earlier_directions[key]
             else:
                 directions.pop(key, None)
-        changes = {name for name in before.keys() | after.keys() if (
-            (ENTRY.fullmatch(name) or name.startswith("archive/")) and before.get(name) != after.get(name))}
+        changes = {name for name in before.keys() | after.keys()
+                   if ENTRY.fullmatch(name) and before.get(name) != after.get(name)}
         for name in changes:
             if files.get(name) != after.get(name):
                 raise MemoryError("批次条目已有后续改动")
-            if ENTRY.fullmatch(name) and name in after:
+            if name in after:
                 removals[name] = after[name]
             if name in before:
                 restored[name] = before[name]
@@ -136,12 +136,14 @@ def revert(store, target, now):
         raise MemoryError("批次中没有可撤回的条目")
     for name, value in removals.items():
         fields, body = parse_entry(value)
+        project = entry_project(name)
+        scope = "topic:" + project if project else "global"
         prior = parse_entry(restored[name])[0]["sources"] if name in restored else []
         claim = body.partition("\n\n**Why:** ")[0]
-        rows = [{"claim": claim, "scope": fields["scope"], "source_key": key}
+        rows = [{"claim": claim, "scope": scope, "source_key": key}
                 for key in fields["sources"] if key not in prior]
         if not rows and prior:
-            rows = [{"claim": claim, "scope": fields["scope"], "source_key": key}
+            rows = [{"claim": claim, "scope": scope, "source_key": key}
                     for key in fields["sources"]]
         for row in rows:
             if row not in tombstones:

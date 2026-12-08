@@ -41,7 +41,7 @@ class SecondReview(Fixture):
         self.assertEqual(len(keys), 2)
         manifest = next(json.loads(value) for name, value in files.items() if name.startswith(".state/batches/"))
         self.assertEqual(set(manifest["sources"]), keys)
-        self.assertEqual(set(json.loads(files["user/review-format.md"].split("\nsources: ", 1)[1].splitlines()[0])), keys)
+        self.assertEqual(set(json.loads(files["global/review-format.md"].split("\nsources: ", 1)[1].splitlines()[0])), keys)
         head = self.store.head()
         self.cli("run")
         self.assertEqual(self.store.head(), head)
@@ -151,7 +151,7 @@ class SecondReview(Fixture):
         self.assertIn("claude:session-one", rows)
         self.assertEqual({key: rows[key] for key in saved}, saved)
         self.assertNotIn(note, dict(self.store.notes()))
-        self.assertIn("user/review-format.md", updated)
+        self.assertIn("global/review-format.md", updated)
 
     def test_R7_legacy_state_migrates_on_next_publish(self):
         row = {"source":"codex", "id":"historic", "path":"/fixture/archive.jsonl",
@@ -182,10 +182,13 @@ class SecondReview(Fixture):
                               cwd=repo,env=self.env,capture_output=True,text=True,check=True).stdout.strip()
         self.cli("run")
         self.assertNotIn(note, dict(self.store.notes()))
-        self.assertIn("user/review-format.md", self.store.snapshot())
+        self.assertIn("global/review-format.md", self.store.snapshot())
 
     def test_cross_repository_claim_loads_that_repository(self):
-        # A decision about repo B made in a session elsewhere must be checked against B's commits.
+        # A decision about repo B made in repo A must be checked against B's commits.
+        current = self.root / "current-repo"
+        current.mkdir()
+        subprocess.run(["git", "-C", str(current), "init", "-q"], check=True)
         repo = self.root / "otherrepo"
         repo.mkdir()
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t"]
@@ -196,20 +199,23 @@ class SecondReview(Fixture):
         (self.root / "model-stub.py").write_text(f"""import json, pathlib, sys
 data = json.loads(sys.argv[-1].splitlines()[-1])
 if "turns" in data:
-    keys = [k for k in data["known_topics"] if k.startswith("otherrepo-")]
-    assert len(keys) == 1, data["known_topics"]
+    assert data["known_topics"] == ["current-repo", "otherrepo"], data["known_topics"]
+    assert data["topic"] == "current-repo"
     turn = data["turns"][0]
     print(json.dumps({{"candidates": [{{"type": "project", "scope": "topic:otherrepo",
         "claim": "Plan a review stage.", "why": "Second opinion.",
         "evidence": {{"key": turn["key"], "quote": "Prefer"}}}}]}}))
 else:
-    key, context = next((k, v) for k, v in data["contexts"].items() if k.startswith("otherrepo-"))
+    key = "otherrepo"
+    context = data["contexts"][key]
     assert "ship review stage" in context["recent_commits"]
     assert data["candidates"][0]["scope"] == "topic:" + key
     pathlib.Path({str(marker)!r}).touch()
     print(json.dumps({{"operations": [{{"op": "skip", "reason": "already shipped"}}], "note_dispositions": []}}))
 """)
-        write_rows(self.claude, claude_rows())
+        rows = claude_rows()
+        rows[0]["cwd"] = str(current)
+        write_rows(self.claude, rows)
         self.cli("run")
         self.assertTrue(marker.exists())
 
@@ -218,13 +224,13 @@ else:
         operation = dict(model_op(), type="project", scope="topic:demo", name="Review decision",
                          description="When checking this narrow feature")
         today, batch = NOW.date().isoformat(), identifier(NOW)
-        apply_operations(files, [operation], {"claude:fixture:1"}, [], {}, today, batch)
-        for name in ("MEMORY.md", "topics/demo/INDEX.md"):
+        apply_operations(files, [operation], {"claude:fixture:1"}, [], {}, today, batch, known_topics={"demo"})
+        for name in ("MEMORY.md", "projects/demo/MEMORY.md"):
             direction_line = next(line for line in files[name].splitlines() if "相关决定与事实" in line)
             self.assertIn("demo", direction_line)
         self.assertNotIn("When checking this narrow feature", files["MEMORY.md"])
-        operation.update(op="update", target="topics/demo/review-decision.md", direction="Build a readable demo.")
-        apply_operations(files, [operation], {"claude:fixture:1"}, [], {}, today, batch)
-        for name in ("MEMORY.md", "topics/demo/INDEX.md"):
+        operation.update(op="update", target="projects/demo/review-decision.md", direction="Build a readable demo.")
+        apply_operations(files, [operation], {"claude:fixture:1"}, [], {}, today, batch, known_topics={"demo"})
+        for name in ("MEMORY.md", "projects/demo/MEMORY.md"):
             self.assertIn("Build a readable demo.", files[name])
             self.assertNotIn("相关决定与事实", files[name])

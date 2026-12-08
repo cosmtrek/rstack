@@ -76,7 +76,7 @@ class ThirdReview(Fixture):
         first = self.summary(self.cli("run", "--since", "2026-11-01", "--until", "2026-11-15"))
         self.assertEqual((first["candidates"], first["deferred"]), (1, {"until": 1}))
         files = self.store.snapshot()
-        entry = next(value for name, value in files.items() if name.startswith("user/"))
+        entry = next(value for name, value in files.items() if name.startswith("global/"))
         self.assertIn('confirmed: "2026-11-10"', entry)
         authored = self.store.git("log", "-1", "--format=%at %ct").split()
         self.assertEqual(int(authored[0]), int(datetime.fromisoformat(early).timestamp()))

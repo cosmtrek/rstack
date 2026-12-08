@@ -20,13 +20,14 @@ from filter import clean, scrub
 
 TYPES = {"user", "feedback", "project", "reference"}
 KEY = r"[a-z0-9][a-z0-9-]{0,79}"
-ENTRY = re.compile(rf"(?:user|feedback|reference|topics/{KEY})/{KEY}\.md")
+ENTRY = re.compile(rf"(?:global|projects/(?P<project>{KEY}))/{KEY}\.md")
+INDEX = re.compile(rf"(?:projects/{KEY}/)?MEMORY\.md")
 BATCH_PATTERN = r"[0-9]{8}T[0-9]{6}\.[0-9a-f]{8}\.[0-9a-f]{8}"
 NOTE = re.compile(BATCH_PATTERN + r"\.md")
 BATCH = re.compile(BATCH_PATTERN)
 # Keep every source an updated entry merges, so reverting a batch can withdraw all of them.
 MAX_SOURCES = 20
-FIELDS = {"name", "description", "type", "scope", "sources", "confirmed", "expires", "supersedes", "native"}
+FIELDS = {"name", "description", "type", "sources", "confirmed"}
 LEGACY_SOURCES = ".state/sources.jsonl"
 SOURCE_SHARD = re.compile(r"\.state/sources/[0-9a-f]-[0-9]{8}\.jsonl")
 SOURCE_SHARD_BYTES = 4 * 1024 * 1024
@@ -57,6 +58,10 @@ def entry_items(files):
     return {name: parse_entry(value) for name, value in files.items() if ENTRY.fullmatch(name)}
 
 
+def entry_project(name):
+    return ENTRY.fullmatch(name)["project"]
+
+
 def single(value, limit):
     return (isinstance(value, str) and bool(value.strip()) and len(value) <= limit
             and not any(ord(c) < 32 for c in value))
@@ -66,65 +71,52 @@ def markdown(text):
     return text.replace("\\", "\\\\").replace("[", r"\[").replace("]", r"\]").replace("<", "&lt;")
 
 
-def rebuild_indexes(files, directions, *, legacy_direction=False):
+def rebuild_indexes(files, directions):
     for name in list(files):
-        if name == "MEMORY.md" or re.fullmatch(rf"topics/{KEY}/INDEX\.md", name):
+        if INDEX.fullmatch(name):
             del files[name]
     topics = {}
     top = ["# Global memory", ""]
     for name, (fields, _) in sorted(entry_items(files).items()):
         label = markdown(fields["name"])
         trigger = markdown(fields["description"])
-        if fields["type"] == "project":
-            key = name.split("/")[1]
+        key = entry_project(name)
+        if key:
             topics.setdefault(key, []).append(f"- [{label}]({PurePosixPath(name).name}) — {trigger}")
         else:
             top.append(f"- [{label}]({name}) — {trigger}")
     for key, lines in sorted(topics.items()):
         direction = directions.get(key)
-        if direction is None and legacy_direction:
-            first = next(name for name in sorted(files) if name.startswith(f"topics/{key}/") and ENTRY.fullmatch(name))
-            direction = parse_entry(files[first])[0]["description"]
         if direction is None:
             direction = f"{key} 相关决定与事实"
         if not single(direction, 240):
             raise MemoryError("topic 方向无效")
         direction = markdown(direction)
-        top.append(f"- [{key}](topics/{key}/INDEX.md) — {direction}")
-        files[f"topics/{key}/INDEX.md"] = "\n".join([f"# {key}", "", direction, "", *lines]) + "\n"
+        index = f"projects/{key}/MEMORY.md"
+        top.append(f"- [{key}]({index}) — {direction}")
+        files[index] = "\n".join([f"# {key}", "", direction, "", *lines]) + "\n"
     files["MEMORY.md"] = "\n".join(top) + "\n"
 
 
 def validate_entry(name, fields, body):
     if set(fields) != FIELDS or not single(fields["name"], 100) or not single(fields["description"], 240):
         raise MemoryError("条目名称、触发条件或字段无效")
-    category, scope = fields["type"], fields["scope"]
-    if category not in TYPES or not ENTRY.fullmatch(name):
+    if not isinstance(fields["type"], str) or fields["type"] not in TYPES or not ENTRY.fullmatch(name):
         raise MemoryError("条目类型或路径无效")
-    expected = "topic:" + name.split("/")[1] if category == "project" else "global"
-    if scope != expected or (category != "project" and not name.startswith(category + "/")):
-        raise MemoryError("条目路径、类型与 scope 不一致")
-    if category == "project" and not name.startswith("topics/"):
-        raise MemoryError("project 必须位于 topics")
     sources = fields["sources"]
     if (not isinstance(sources, list) or not 1 <= len(sources) <= MAX_SOURCES
             or not all(single(s, 256) for s in sources)):
         raise MemoryError("条目来源无效")
     try:
-        for value in (fields["confirmed"], fields["expires"]):
-            if value is not None and date.fromisoformat(value).isoformat() != value:
-                raise ValueError
-        if fields["confirmed"] is None:
+        if date.fromisoformat(fields["confirmed"]).isoformat() != fields["confirmed"]:
             raise ValueError
     except (TypeError, ValueError):
         raise MemoryError("条目日期无效") from None
-    if fields["native"] is not None and not single(fields["native"], 500):
-        raise MemoryError("原生记忆溯源无效")
-    if fields["supersedes"] is not None and (not isinstance(fields["supersedes"], str)
-                                            or not ENTRY.fullmatch(fields["supersedes"])):
-        raise MemoryError("supersedes 路径无效")
-    if not body or len(body.splitlines()) > 80 or len(body.encode()) > 8192:
-        raise MemoryError("条目超过行数或大小上限，或正文为空")
+    claim, _, why = body.partition("\n\n**Why:** ")
+    if not claim.strip() or not why.strip():
+        raise MemoryError("条目需要命题与理由")
+    if len(body.splitlines()) > 80 or len(body.encode()) > 8192:
+        raise MemoryError("条目超过行数或大小上限")
 
 
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -137,22 +129,8 @@ def slug(label):
     return "entry-" + sha256(label.encode()).hexdigest()[:12]
 
 
-def archive(files, name, batch):
-    destination = "archive/" + name
-    if destination in files:
-        destination = f"archive/{batch}/{name}"
-    if destination in files:
-        raise MemoryError("本批归档路径重复")
-    files[destination] = files.pop(name)
-
-
-def apply_operations(files, operations, evidence, tombstones, aliases, today, batch, *,
-                     note_operations=None, accepted=None, times=None):
+def migrate_aliases(files, aliases):
     directions = json.loads(files.get(".state/directions.json", "{}"))
-    counts = {name: 0 for name in ("add", "update", "supersede", "archive", "skip", "conflict", "to-retro")}
-    details, history = [], []
-    blocked = {row["source_key"] for row in tombstones}
-
     for old, new in aliases.items():
         visited = {old}
         while new in aliases and new not in visited:
@@ -160,28 +138,43 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
             new = aliases[new]
         if new in visited:
             raise MemoryError("topic 别名形成循环")
-        for name in sorted(entry_items(files)):
-            if name.startswith(f"topics/{old}/") and old != new:
-                renamed = f"topics/{new}/" + Path(name).name
+        for name in sorted(files):
+            if ENTRY.fullmatch(name) and entry_project(name) == old:
+                renamed = f"projects/{new}/" + Path(name).name
                 if renamed in files:
                     if files[renamed] == files[name]:
                         del files[name]
                         continue
                     stem = Path(name).stem[:48]
-                    renamed = f"topics/{new}/{stem}-{slug(old)[:16]}.md"
+                    renamed = f"projects/{new}/{stem}-{slug(old)[:16]}.md"
                     if renamed in files:
                         raise MemoryError("topic 别名归并遇到条目路径冲突")
-                fields, body = parse_entry(files.pop(name))
-                fields["scope"] = "topic:" + new
-                files[renamed] = render_entry(fields, body)
+                files[renamed] = files.pop(name)
         if old in directions and old != new:
             directions.setdefault(new, directions.pop(old))
 
-    for name, (fields, _) in sorted(entry_items(files).items()):
-        if fields["expires"] and fields["expires"] <= today:
-            archive(files, name, batch)
-            counts["archive"] += 1
-            history.append({"op": "archive", "path": name, "reason": "expired"})
+    files[".state/directions.json"] = dump(directions) + "\n"
+    rebuild_indexes(files, directions)
+
+
+def scope_project(scope, known_topics):
+    if scope == "global":
+        return None
+    if isinstance(scope, str) and scope.startswith("topic:"):
+        key = scope.removeprefix("topic:")
+        if re.fullmatch(KEY, key) and key in known_topics:
+            return key
+    raise MemoryError("scope 必须为 global 或已知项目")
+
+
+def apply_operations(files, operations, evidence, tombstones, aliases, today, batch, *,
+                     known_topics=(), global_only=(), note_operations=None, accepted=None, times=None):
+    if aliases:
+        migrate_aliases(files, aliases)
+    directions = json.loads(files.get(".state/directions.json", "{}"))
+    counts = {name: 0 for name in ("add", "update", "supersede", "archive", "skip", "conflict", "to-retro")}
+    details, history = [], []
+    blocked = {row["source_key"] for row in tombstones}
 
     acknowledged = note_operations or {}
     for index, operation in enumerate(operations):
@@ -192,7 +185,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
         allowed = evidence | {key for key, target in acknowledged.items() if target == index}
         try:
             apply_operation(trial, trial_directions, operation, allowed, blocked, today, batch,
-                            delta, new_details, new_history, times or {})
+                            delta, new_details, new_history, times or {}, known_topics, global_only)
             if trial != files or trial_directions != directions:
                 rebuild_indexes(trial, trial_directions)
                 validate_index_limits(trial)
@@ -219,7 +212,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
 
 
 def apply_operation(files, directions, operation, evidence, blocked, today, batch, counts, details, history,
-                    times=None):
+                    times, known_topics, global_only):
     # A slug is restricted to short kebab-case below, and English filenames such as
     # "delegate-reply-sends-confirmed-text" trip the long-token entropy check, so it is checked separately.
     unchecked = {key: value for key, value in operation.items() if key != "slug"} if isinstance(operation, dict) else None
@@ -250,60 +243,55 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
         history.append({"op": "skip", "reason": "withdrawn source", "skip_reason": "withdrawn-source"})
         return
     old = operation.get("target")
+    old_project = None
     if kind != "add":
         if not isinstance(old, str) or not ENTRY.fullmatch(old):
             raise MemoryError("操作目标路径无效")
+        old_project = entry_project(old)
+        if old_project and old_project not in known_topics:
+            raise MemoryError("目标路径引用了未知项目 scope")
+    project = old_project
+    if kind != "archive" or "scope" in operation:
+        project = scope_project(operation.get("scope"), known_topics)
+    if (old_project or project) and any(key in global_only for key in sources):
+        raise MemoryError("无仓库会话的来源只允许 global scope")
+    if kind in ("update", "archive") and project != old_project:
+        raise MemoryError("操作目标路径与 scope 不一致")
+    if kind != "add":
         if old not in files:
             counts["skip"] += 1
             history.append({"op": "skip", "reason": "target already absent", "path": old, "skip_reason": "missing-target"})
             return
     if kind == "archive":
-        archive(files, old, batch)
+        del files[old]
         counts[kind] += 1
         history.append({"op": kind, "path": old, "sources": sources})
         return
     category = operation.get("type")
-    scope = operation.get("scope")
-    if not isinstance(category, str) or category not in TYPES or not isinstance(scope, str):
-        raise MemoryError("模型输出的条目类型或 scope 无效")
+    if not isinstance(category, str) or category not in TYPES:
+        raise MemoryError("模型输出的条目类型无效")
     name, trigger, claim, why = (operation.get(k) for k in ("name", "description", "claim", "why"))
     if not single(name, 100) or not single(trigger, 240) or not isinstance(claim, str) or not isinstance(why, str):
         raise MemoryError("模型输出的条目内容无效")
     if not claim.strip() or not why.strip():
         raise MemoryError("条目需要命题与理由")
     direction = operation.get("direction")
-    if category == "project":
-        key = scope.removeprefix("topic:")
-        if not scope.startswith("topic:") or not re.fullmatch(KEY, key):
-            raise MemoryError("project 的 scope 无效")
-        directory = f"topics/{key}"
-        if direction is not None and not single(direction, 240):
-            raise MemoryError("topic 方向无效")
-    else:
-        if scope != "global":
-            raise MemoryError("user、feedback 和 reference 的 scope 必须为 global")
-        if direction is not None:
-            raise MemoryError("只有 project 能更新 topic 方向")
-        directory = category
+    if direction is not None and (not project or not single(direction, 240)):
+        raise MemoryError("项目方向需要有效的项目 scope 和单行内容")
+    directory = f"projects/{project}" if project else "global"
     proposed = operation.get("slug")
     stem = proposed if isinstance(proposed, str) and len(proposed) <= 50 and SLUG.fullmatch(proposed) else slug(name)
     target = old if kind == "update" else f"{directory}/{stem}.md"
     # The date the user last said it, not the publish date, so replays and backfills order correctly.
-    said = [times[s][:10] for s in sources if (times or {}).get(s)]
-    fields = dict(name=name, description=trigger, type=category, scope=scope, sources=sources,
-                  confirmed=max(said) if said else today, expires=operation.get("expires"),
-                  supersedes=old if kind == "supersede" else None, native=operation.get("native"))
+    said = [times[s][:10] for s in sources if times.get(s)]
+    fields = dict(name=name, description=trigger, type=category, sources=sources,
+                  confirmed=max(said) if said else today)
     prior = parse_entry(files[old])[0] if kind == "update" else None
     if prior:
         fields["sources"] = list(dict.fromkeys(sources + prior["sources"]))[:MAX_SOURCES]
         fields["confirmed"] = max(fields["confirmed"], prior["confirmed"])
-        fields["supersedes"] = prior["supersedes"]
     body = claim.strip() + "\n\n**Why:** " + why.strip()
     validate_entry(target, fields, body)
-    if fields["expires"] and fields["expires"] <= today:
-        counts["skip"] += 1
-        history.append({"op": "skip", "reason": "already expired", "skip_reason": "expired"})
-        return
     if target in files and kind != "update":
         other, other_body = parse_entry(files[target])
         if (other["name"], other_body) == (name, body) and kind != "supersede":
@@ -322,26 +310,26 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
                     break
             validate_entry(target, fields, body)
     if kind == "supersede":
-        archive(files, old, batch)
+        del files[old]
     if scrub(target) != target or scrub(body) != body:
         raise MemoryError("新条目路径或正文复扫发现凭证")
     files[target] = render_entry(fields, body)
     if direction is not None:
-        directions[key] = direction
+        directions[project] = direction
     counts[kind] += 1
     history.append({"op": kind, "path": target, "previous": old, "sources": sources})
 
 
 def validate_index_limits(files):
     for name, value in files.items():
-        if name == "MEMORY.md" or name.endswith("/INDEX.md"):
+        if INDEX.fullmatch(name):
             if len(value.splitlines()) > 250 or len(value.encode()) > 32768:
                 raise MemoryError("索引超过行数或大小上限")
             if scrub(value) != value:
                 raise MemoryError("索引复扫发现凭证")
 
 
-def validate_files(files, *, allow_legacy_indexes=False):
+def validate_files(files):
     validate_index_limits(files)
     for name, value in files.items():
         if not managed(name) or scrub(name) != name:
@@ -357,11 +345,10 @@ def validate_files(files, *, allow_legacy_indexes=False):
                 notes = data.get("notes") if isinstance(data, dict) else None
                 if not isinstance(notes, list) or not all(isinstance(note, str) and NOTE.fullmatch(note) for note in notes):
                     raise MemoryError("批次包含无效 note ID")
-        elif ENTRY.fullmatch(name) or name.startswith("archive/"):
+        elif ENTRY.fullmatch(name):
             fields, body = parse_entry(value)
             data = [fields, body]
-            if ENTRY.fullmatch(name):
-                validate_entry(name, fields, body)
+            validate_entry(name, fields, body)
         else:
             data = value
         if clean(data) != data:
@@ -369,28 +356,16 @@ def validate_files(files, *, allow_legacy_indexes=False):
     projection = dict(files)
     directions = json.loads(files.get(".state/directions.json", "{}"))
 
-    def indexes_match(expected):
-        keys = {k for k in files.keys() | expected.keys() if k == "MEMORY.md" or k.endswith("/INDEX.md")}
-        return all(files.get(key) == expected.get(key) for key in keys)
-
     rebuild_indexes(projection, directions)
-    if indexes_match(projection):
-        return
-    if allow_legacy_indexes:
-        rebuild_indexes(projection, directions, legacy_direction=True)
-        if indexes_match(projection):
-            return
-    raise MemoryError("两级索引与条目不一致")
+    if any(files.get(key) != projection.get(key) for key in files.keys() | projection.keys() if INDEX.fullmatch(key)):
+        raise MemoryError("两级索引与条目不一致")
 
 
 def managed(name):
-    return (name == "MEMORY.md" or bool(ENTRY.fullmatch(name)) or bool(SOURCE_SHARD.fullmatch(name)) or bool(re.fullmatch(
-        rf"topics/{KEY}/INDEX\.md|(?:log|retro-candidates)/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}\.md|"
+    return (bool(INDEX.fullmatch(name)) or bool(ENTRY.fullmatch(name)) or bool(SOURCE_SHARD.fullmatch(name)) or bool(re.fullmatch(
+        r"(?:log|retro-candidates)/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md|"
         r"\.state/(?:sources|pending|runs|tombstones)\.jsonl|\.state/(?:aliases|directions|note-cursor)\.json",
-        name)) or (name.startswith("archive/") and (
-            bool(ENTRY.fullmatch(name[len("archive/"):])) or (
-                bool(BATCH.fullmatch(name.split("/")[1])) and bool(ENTRY.fullmatch(name.split("/", 2)[-1]))
-            ))) or (name.startswith(".state/batches/") and name.endswith(".json")
+        name)) or (name.startswith(".state/batches/") and name.endswith(".json")
                    and bool(BATCH.fullmatch(name.removeprefix(".state/batches/")[:-5]))))
 
 
@@ -428,7 +403,7 @@ class Store:
 
     def clean_projection_temps(self):
         # Notes are written independently and may have a live temp in inbox.
-        roots = [".state", "user", "feedback", "reference", "topics", "archive", "log", "retro-candidates"]
+        roots = [".state", "global", "projects", "log", "retro-candidates"]
         for directory in [self.root, *(self.safe(name) for name in roots)]:
             for parent, subdirs, names in os.walk(directory, followlinks=False):
                 if Path(parent) == self.root:
@@ -540,16 +515,16 @@ class Store:
             # The marker can be lost independently of the Git history.
             history = self.git("log", "--format=", "--name-only", "-z", head).split("\0")
             stale |= {name for name in history if managed(name)} - snapshot.keys()
-        validate_files(snapshot, allow_legacy_indexes=True)
+        validate_files(snapshot)
         self.checkpoint("materialize")
         for name in sorted(stale):
             target = self.safe(name)
             if target.exists():
                 target.unlink()
                 sync_dir(target.parent)
-            # A topic whose last entry was withdrawn should not leave an empty folder behind.
+            # Remove a project folder after its last projected file is deleted.
             folder = target.parent
-            if name.startswith("topics/") and folder != self.root and folder.is_dir() and not any(folder.iterdir()):
+            if name.startswith("projects/") and folder.is_dir() and not any(folder.iterdir()):
                 folder.rmdir()
                 sync_dir(folder.parent)
         for name in sorted(snapshot):

@@ -20,13 +20,13 @@ from collect import collect, live_repo, topic_for
 from common import MARKER, MemoryError, dump
 from filter import scrub
 from pipeline import identifier
-from publish import Store, apply_operations, read_rows, set_state
+from publish import Store, apply_operations, parse_entry, read_rows, set_state
 from sessions import Session, codex_retro_tool, read_session
 
 
 NOW = datetime.now(timezone.utc)
 TIME = (NOW - timedelta(minutes=1)).isoformat()
-ENTRY = "user/review-format.md"
+ENTRY = "global/review-format.md"
 STUB = """import json, pathlib, sys
 prompt = sys.argv[-1]
 assert prompt.startswith("[RSTACK AGENT MEMORY INTERNAL v1]\\n")
@@ -79,10 +79,10 @@ def codex_event(kind):
     return {"type":"event_msg", "payload":{"type":kind}}
 
 
-def model_op(source="claude:fixture:1", expires=None, claim="Use short reviews."):
+def model_op(source="claude:fixture:1", claim="Use short reviews."):
     return {"op":"add", "name":"Review format", "description":"When reviewing code",
             "type":"user", "scope":"global", "claim":claim, "why":"Readers can scan the feedback.",
-            "sources":[source], "expires":expires}
+            "sources":[source]}
 
 
 class Fixture(unittest.TestCase):
@@ -90,6 +90,8 @@ class Fixture(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
         self.home = self.root / "rstack"
         self.home.mkdir()
         self.config = {"quiet_seconds":0, "dispatch_home":str(self.home),
@@ -101,7 +103,7 @@ class Fixture(unittest.TestCase):
         (config_folder / "agent-memory.json").write_text(dump(self.config))
         stub = self.root / "model-stub.py"
         stub.write_text(STUB)
-        self.env = dict(os.environ, RSTACK_HOME=str(self.home), GEMINI_HOME=str(self.root / "gemini"),
+        self.env = dict(os.environ, RSTACK_HOME=str(self.home), TMPDIR=str(scratch), GEMINI_HOME=str(self.root / "gemini"),
                         T3CODE_HOME=str(self.root / "t3"), MEMORY_CODEX_COMMAND=f"{sys.executable} {stub}",
                         MEMORY_MODEL="stub-sol", AGY_BRAIN_DIRS="", T3_USERDATA="")
         self.store = Store(self.home)
@@ -110,12 +112,12 @@ class Fixture(unittest.TestCase):
         return subprocess.run([sys.executable,"-I",str(SCRIPTS/"rstack-memory"),*args], env=self.env,
                               capture_output=True, text=True, check=check, input=input, cwd=self.root)
 
-    def batch(self, notes=(), expires=None):
+    def batch(self, notes=()):
         before = self.store.snapshot()
         files = dict(before)
         batch = identifier(NOW)
         today = NOW.date().isoformat()
-        apply_operations(files, [model_op(expires=expires)], {"claude:fixture:1"}, [], {}, today, batch)
+        apply_operations(files, [model_op()], {"claude:fixture:1"}, [], {}, today, batch)
         set_state(files, {}, {}, {})
         files[".state/batches/" + batch + ".json"] = dump({"notes":list(notes),"sources":[],"operations":[]}) + "\n"
         return files, batch, self.store.head()
@@ -173,16 +175,62 @@ class PipelineTests(Fixture):
         self.assertEqual(counts["skip"],1)
         self.assertNotIn(ENTRY,files)
 
-    def test_expired_entry_is_archived_without_model(self):
-        files, batch, head = self.batch(expires=(NOW.date()+timedelta(days=2)).isoformat())
-        fields = files[ENTRY].replace((NOW.date()+timedelta(days=2)).isoformat(), NOW.date().isoformat())
-        files[ENTRY] = fields
-        self.store.commit(files,batch,head)
-        self.cli("run")
-        snap = self.store.snapshot()
-        self.assertNotIn(ENTRY,snap)
-        self.assertIn("archive/"+ENTRY,snap)
-        self.assertNotIn(ENTRY,snap["MEMORY.md"])
+    def test_archive_and_supersede_delete_entries_and_batch_revert_restores_them(self):
+        for kind in ("archive", "supersede"):
+            with self.subTest(kind=kind):
+                files, batch, head = self.batch()
+                original = files[ENTRY]
+                self.store.commit(files, batch, head)
+                source = f"claude:fixture:{kind}"
+                batch = identifier(NOW)
+                operation = {"op": kind, "target": ENTRY, "sources": [source]}
+                if kind == "supersede":
+                    operation = dict(model_op(source, claim="Review only the changed behavior."),
+                                     **operation, name="Changed review format")
+                counts, _, _ = apply_operations(files, [operation], {source}, [], {},
+                                                 NOW.date().isoformat(), batch)
+                self.assertEqual(counts[kind], 1)
+                files[f".state/batches/{batch}.json"] = dump({"notes": []})
+                self.store.commit(files, batch, self.store.head())
+                self.assertNotIn(ENTRY, self.store.snapshot())
+                self.assertFalse((self.store.root / ENTRY).exists())
+                self.assertNotIn(ENTRY, files["MEMORY.md"])
+                self.assertFalse((self.store.root / "archive").exists())
+                replacement = "global/changed-review-format.md"
+                self.assertEqual((self.store.root / replacement).exists(), kind == "supersede")
+                self.cli("revert", batch)
+                self.assertEqual((self.store.root / ENTRY).read_text(), original)
+                self.assertIn(ENTRY, self.store.snapshot()["MEMORY.md"])
+                self.assertFalse((self.store.root / replacement).exists())
+
+    def test_layout_indexes_and_find_follow_scope_for_any_type(self):
+        files = {}
+        batch = identifier(NOW)
+        operations = [
+            dict(model_op(), type="feedback", scope="topic:demo", direction="Keep reviews concise."),
+            dict(model_op(), type="reference", name="Review handbook", description="When looking up examples"),
+        ]
+        counts, _, _ = apply_operations(files, operations, {"claude:fixture:1"}, [], {},
+                                         NOW.date().isoformat(), batch, known_topics={"demo"})
+        self.assertEqual(counts["add"], 2)
+        files[f".state/batches/{batch}.json"] = dump({"notes": []})
+        self.store.commit(files, batch, "")
+        project_entry = "projects/demo/review-format.md"
+        global_entry = "global/review-handbook.md"
+        for name, category in ((project_entry, "feedback"), (global_entry, "reference")):
+            fields, body = parse_entry(files[name])
+            self.assertEqual(set(fields), {"name", "description", "type", "sources", "confirmed"})
+            self.assertEqual(fields["type"], category)
+            self.assertEqual(body, "Use short reviews.\n\n**Why:** Readers can scan the feedback.")
+        self.assertEqual(files["MEMORY.md"], "# Global memory\n\n"
+                         "- [Review handbook](global/review-handbook.md) — When looking up examples\n"
+                         "- [demo](projects/demo/MEMORY.md) — Keep reviews concise.\n")
+        self.assertEqual(files["projects/demo/MEMORY.md"], "# demo\n\nKeep reviews concise.\n\n"
+                         "- [Review format](review-format.md) — When reviewing code\n")
+        result = self.cli("find", "review").stdout
+        self.assertIn(project_entry, result)
+        self.assertIn(global_entry, result)
+        self.assertEqual(json.loads(self.cli("status").stdout)["entries"], 2)
 
     def test_concurrent_notes_only_consume_snapshot_ids(self):
         first = self.cli("note","First note.").stdout.strip()
@@ -431,11 +479,37 @@ class CollectionTests(Fixture):
         marker.write_text(str(worktree/".git")+"\n")
         new, inferred = topic_for(str(worktree),state,alias)
         self.assertEqual(inferred,str(repo))
+        self.assertEqual((old, new), ("project", "fork-project"))
         self.assertEqual(state["topics"][old],new)
         self.assertEqual(topic_for(str(repo),state,alias)[0],new)
         subprocess.run(["git","-C",str(repo),"remote","set-url","origin",
                         "https://git.example.com/fork/project"],check=True)
         self.assertEqual(topic_for(str(repo),state,alias)[0],new)
+
+    def test_project_names_stay_allocated_across_colliding_identities(self):
+        state = {}
+
+        def checkout(folder, remote=None):
+            repo = self.root / folder / "My_Repo"
+            repo.mkdir(parents=True)
+            git = ["git", "-C", str(repo)]
+            subprocess.run([*git, "init", "-q"], check=True)
+            if remote:
+                subprocess.run([*git, "remote", "add", "origin", remote], check=True)
+            return str(repo)
+
+        first = checkout("first", "https://example.com/team/My_Repo.git")
+        second = checkout("second", "git@example.com:other/My_Repo.git")
+        local = checkout("local")
+        clone = checkout("clone", "git@example.com:team/My_Repo.git")
+        self.assertEqual(topic_for(first, state, {})[0], "my-repo")
+        self.assertEqual(topic_for(second, state, {})[0], "other-my-repo")
+        local_name = topic_for(local, state, {})[0]
+        self.assertRegex(local_name, r"^my-repo-[0-9a-f]{8}$")
+        reloaded = json.loads(dump(state))
+        self.assertEqual(topic_for(clone, reloaded, {})[0], "my-repo")
+        self.assertEqual(topic_for(local, reloaded, {})[0], local_name)
+        self.assertEqual(topic_for(second, reloaded, {})[0], "other-my-repo")
 
 
 if __name__ == "__main__":

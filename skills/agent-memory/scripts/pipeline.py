@@ -17,7 +17,8 @@ from uuid import uuid4
 from collect import collect, live_repo, path, topic_for
 from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path
 from filter import clean, scrub
-from publish import apply_operations, append_report, entry_items, read_rows, set_state, validate_files
+from publish import (apply_operations, append_report, entry_items, entry_project, migrate_aliases,
+                     read_rows, scope_project, set_state, validate_files)
 
 
 def identifier(now):
@@ -263,7 +264,7 @@ def inferred_candidates(answer, turns, context):
     by_id = {turn["key"]: turn for turn in turns}
     for row in values:
         required = {"type", "scope", "claim", "why"}
-        if (not isinstance(row, dict) or row.keys() - required - {"expires", "evidence"}
+        if (not isinstance(row, dict) or row.keys() - required - {"evidence"}
                 or not all(isinstance(row.get(k), str) and row[k].strip() for k in required)):
             raise MemoryError("distill 候选格式无效")
         if row["type"] not in ("user", "feedback", "project", "reference"):
@@ -291,18 +292,6 @@ def said_at(timestamp):
     if timestamp is None:
         return None
     return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="minutes")
-
-
-def canonical_topic(scope, known_topics):
-    """Map a model-chosen topic onto a known repository key, e.g. "rstack" -> "rstack-<hash>"."""
-    if not scope.startswith("topic:"):
-        return ""
-    key = scope.removeprefix("topic:")
-    if key in known_topics:
-        return key
-    slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
-    matches = [known for known in known_topics if known.rsplit("-", 1)[0] == slug]
-    return matches[0] if len(matches) == 1 else ""
 
 
 def repo_context(repo, config):
@@ -413,7 +402,7 @@ def bounded_records(ranked, max_items, byte_limit):
     return result
 
 
-def consolidation(files, rules, withdrawn, candidates, contexts, notes):
+def consolidation(files, rules, withdrawn, candidates, contexts, notes, known_topics):
     source_keys = {row["evidence"]["key"] for row in candidates} | {"note:" + key for key in notes}
     scopes = {row["scope"] for row in candidates}
     related = {scope.removeprefix("topic:") for scope in scopes if scope.startswith("topic:")}
@@ -425,15 +414,16 @@ def consolidation(files, rules, withdrawn, candidates, contexts, notes):
     terms = keywords(" ".join([row["claim"] + " " + row["why"] for row in candidates] + list(notes.values())))
     ranks = {"topics": [], "global_entries": []}
     for name, (fields, body) in entry_items(files).items():
-        topic = fields["scope"].removeprefix("topic:")
+        topic = entry_project(name)
         matched = len(terms & keywords(fields["name"] + " " + fields["description"] + " " + body[:900]))
         related_topic = topic in related
         if not matched and not related_topic:
             continue
-        section = "topics" if fields["type"] == "project" else "global_entries"
+        section = "topics" if topic else "global_entries"
         rank = (not related_topic, -matched, name)
         ranks[section].append((rank, (name, {"name": fields["name"], "description": fields["description"],
-                                           "confirmed": fields["confirmed"], "body": excerpt(body, 1800)})))
+                                           "type": fields["type"], "confirmed": fields["confirmed"],
+                                           "body": excerpt(body, 1800)})))
     withdrawals = []
     for index, row in enumerate(withdrawn):
         exact = row["source_key"] in source_keys
@@ -446,11 +436,12 @@ def consolidation(files, rules, withdrawn, candidates, contexts, notes):
         "candidates": candidates, "notes": {"note:" + k: v for k, v in notes.items()},
         "index": files.get("MEMORY.md", ""),
         "global_rules": rules,
+        "known_topics": sorted(known_topics),
     }
     # Make space for the full rules and task inputs before loading optional context.
     remaining = max(0, MODEL_INPUT_BYTES - len(dump(payload).encode()) - 6000)
-    topic_indexes = [(key, (key, excerpt(files[f"topics/{key}/INDEX.md"], 12000)))
-                     for key in related if f"topics/{key}/INDEX.md" in files]
+    topic_indexes = [(key, (key, excerpt(files[f"projects/{key}/MEMORY.md"], 12000)))
+                     for key in related if f"projects/{key}/MEMORY.md" in files]
     context_rows = [(key, (key, value)) for key, value in contexts.items()]
     for section, ranked, count, cap, as_map in (
         ("withdrawn", withdrawals, 15, 6500, False),
@@ -593,13 +584,28 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
     skips = summary["skips"]
     reasons, failures = {}, []
     notes, contexts = {}, {}
-    known_topics = {candidate["topic"]: candidate["repo"] for candidate in candidates if candidate["repo"]}
-    known_topics.update({key: repo for repo, key in aliases.get("keys", {}).items() if "[REDACTED]" not in repo})
     for repository in config.get("known_repos", []):
-        if str(path(repository)) not in known_topics.values():
-            key_for_repo, top = topic_for(str(path(repository)), {}, config)
-            if key_for_repo:
-                known_topics.setdefault(key_for_repo, top)
+        topic_for(str(path(repository)), aliases, config)
+    cursor_path = ".state/note-cursor.json"
+    note_inputs, through = {}, ""
+    if not rule_status.startswith("rules-"):
+        cursor = json.loads(files.get(cursor_path, "{}"))
+        queue, through = rotated_notes(waiting_notes, cursor)
+        # Register verified note repositories before projecting aliases and building model context.
+        for name in queue[:config.get("max_notes", 40)]:
+            hint, repo, body = note_context(waiting_notes[name], config)
+            topic = topic_for(repo, aliases, config)[0] if repo else hint
+            note_inputs[name] = (hint, topic, repo, body)
+    topic_aliases = aliases.get("topics", {})
+    if topic_aliases:
+        migrate_aliases(files, topic_aliases)
+    known_topics = {key: repo for repo, key in aliases.get("keys", {}).items() if "[REDACTED]" not in repo}
+    for candidate in candidates:
+        topic = candidate["topic"]
+        if topic:
+            topic = topic_aliases.get(topic, topic)
+            candidate["topic"] = candidate["state"]["topic"] = topic
+            known_topics[topic] = candidate["repo"]
     pick_limit = config.get("max_sessions", 40)
     picks = select_sessions(candidates, pick_limit, ready)
     for session in candidates:
@@ -611,25 +617,23 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
                 reasons[session["key"]] = rule_status
         picks = []
     else:
-        cursor_path = ".state/note-cursor.json"
-        cursor = json.loads(files.get(cursor_path, "{}"))
-        queue, through = rotated_notes(waiting_notes, cursor)
-        window = queue[:config.get("max_notes", 40)]
-        for name in window:
-            topic, repo, body = note_context(waiting_notes[name], config)
+        for name, (hint, topic, repo, body) in note_inputs.items():
+            topic = topic_aliases.get(topic, topic)
+            if topic != hint:
+                body = f"Topic hint: {topic}\n" + body.partition("\n")[2]
             augmented_notes = {**notes, name: body}
             augmented_contexts = dict(contexts)
             repo = repo or known_topics.get(topic)
             if repo and topic not in contexts:
                 augmented_contexts[topic] = repo_context(repo, config)
-            payload = consolidation(files, rules, tombstones, [], augmented_contexts, augmented_notes)
+            payload = consolidation(files, rules, tombstones, [], augmented_contexts, augmented_notes, known_topics)
             size = model.input_size(model.prepare("consolidate", payload))
             if size is not None and budget.fits(size):
                 notes, contexts = augmented_notes, augmented_contexts
             else:
                 skips["note-oversize" if size is None else "note-budget"] += 1
-        if window:
-            files[cursor_path] = dump({"after": window[-1], "through": through}) + "\n"
+        if note_inputs:
+            files[cursor_path] = dump({"after": next(reversed(note_inputs)), "through": through}) + "\n"
 
     distilled, succeeded, contributing, partial = [], set(), set(), {}
     consolidation_reserve = config.get("consolidation_reserve", 32000)
@@ -648,11 +652,12 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         topic = candidate["topic"]
         context = candidate["context"]
         context = evidence_turn(context, 8000) if context and context["key"] not in blocked else None
-        plan = consolidation(files, rules, tombstones, distilled, contexts, notes)
+        plan = consolidation(files, rules, tombstones, distilled, contexts, notes, known_topics)
         current_size = model.input_size(model.prepare("consolidate", plan)) or 0
         retain = max(consolidation_reserve, current_size + budget.minimum)
         while True:
-            payload = {"topic": topic, "known_topics": sorted(known_topics), "context": context, "turns": turns}
+            payload = {"topic": topic, "known_topics": sorted(known_topics) if topic else [],
+                       "context": context, "turns": turns}
             size = model.input_size(model.prepare("distill", payload))
             if len(turns) == 1 or (size is not None and budget.fits(size, retain)):
                 break
@@ -682,20 +687,27 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             failures.append(error)
             reasons[key] = "model-failure"
             continue
+        valid_items, referenced_projects = [], set()
+        for item in new_items:
+            try:
+                project = scope_project(item["scope"], known_topics if topic else ())
+            except MemoryError:
+                skips["invalid-candidate"] += 1
+                continue
+            if project:
+                referenced_projects.add(project)
+            item["topic"] = topic
+            valid_items.append(item)
+        new_items = valid_items
         summary["candidates"] += len(new_items)
         new_contexts = dict(contexts)
         if candidate["repo"] and topic and topic not in contexts and new_items:
             new_contexts[topic] = repo_context(candidate["repo"], config)
-        for item in new_items:
-            # A session in one repo can decide something about another; load that repo too,
-            # so consolidate can see the decision is already implemented there.
-            item_topic = canonical_topic(item["scope"], known_topics)
-            if item_topic:
-                item["scope"] = "topic:" + item_topic
-                if item_topic not in new_contexts:
-                    new_contexts[item_topic] = repo_context(known_topics[item_topic], config)
+        # Cross-repository decisions need the target repository's context as well.
+        for item_topic in sorted(referenced_projects - new_contexts.keys()):
+            new_contexts[item_topic] = repo_context(known_topics[item_topic], config)
         if new_items:
-            proposed = consolidation(files, rules, tombstones, distilled + new_items, new_contexts, notes)
+            proposed = consolidation(files, rules, tombstones, distilled + new_items, new_contexts, notes, known_topics)
             size = model.input_size(model.prepare("consolidate", proposed))
             if size is None or not budget.fits(size):
                 reasons[key] = "oversize" if size is None else "budget"
@@ -711,7 +723,8 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
     acknowledgements, operations = {}, []
     if distilled or notes:
         try:
-            result = model.ask("consolidate", consolidation(files, rules, tombstones, distilled, contexts, notes))
+            result = model.ask("consolidate", consolidation(files, rules, tombstones, distilled, contexts, notes,
+                                                            known_topics))
             if result is None:
                 reasons.update(dict.fromkeys(contributing, "budget"))
                 skips["consolidate-budget"] += 1
@@ -748,9 +761,10 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             pending.pop(key, None)
     accepted = set()
     evidence = {row["evidence"]["key"] for row in distilled}
+    global_only = {row["evidence"]["key"] for row in distilled if not row["topic"]}
     times = {row["evidence"]["key"]: row["said_at"] for row in distilled if row.get("said_at")}
-    counts, details, history = apply_operations(files, operations, evidence, tombstones,
-                                                 aliases.get("topics", {}), today, batch,
+    counts, details, history = apply_operations(files, operations, evidence, tombstones, {}, today, batch,
+                                                 known_topics=known_topics, global_only=global_only,
                                                  note_operations=acknowledgements, accepted=accepted, times=times)
     consumed = sorted(key[5:] for key, index in acknowledgements.items() if index in accepted)
     if notes:

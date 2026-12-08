@@ -197,10 +197,33 @@ def remote_identity(remote, aliases):
     return host + "/" + route.strip("/").removesuffix(".git")
 
 
-def make_key(identity):
-    project = Path(identity).name.lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", project).strip("-")[:10].rstrip("-") or "project"
-    return slug + "-" + sha256(identity.encode()).hexdigest()[:12]
+def project_slug(value):
+    if scrub(value) != value:
+        return ""
+    name = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:50].rstrip("-")
+    return name if scrub(name) == name else ""
+
+
+def assign_project(identity, remote, names, reserved):
+    fingerprint = path_id(identity)
+    if fingerprint in names:
+        return names[fingerprint]
+    parts = Path(identity).parts
+    repo = project_slug(parts[-1]) or "project"
+    owner = project_slug(parts[-2]) if remote and len(parts) > 2 else ""
+    used = set(names.values()) | set(reserved)
+    key = repo
+    if key in used and owner:
+        key = f"{owner[:29].rstrip('-')}-{repo}"
+    if key in used or scrub(key) != key:
+        digest = fingerprint.split(".")[0]
+        key = f"{repo[:10].rstrip('-')}-{digest[:8]}"
+        suffix = 2
+        while key in used:
+            key = f"{repo[:10].rstrip('-')}-{digest[:8]}-{suffix}"
+            suffix += 1
+    names[fingerprint] = key
+    return key
 
 
 def retarget_aliases(aliases, previous, current, canonical):
@@ -238,7 +261,7 @@ def topic_for(cwd, state, config):
             if cwd == prefix or cwd.startswith(prefix.rstrip("/") + "/"):
                 root = saved[prefix]
                 break
-        if not root:
+        if not root and not Path(cwd).exists():
             matches = [p for p in known if Path(p).parent == Path(cwd).parent
                        and Path(cwd).name.startswith(Path(p).name + "-")]
             if len(matches) == 1:
@@ -251,7 +274,7 @@ def topic_for(cwd, state, config):
         if remotes:
             remote = inspect_git(root, "config", "--get", "remote." + sorted(remotes)[0] + ".url")
     identity = remote_identity(remote, config.get("ssh_aliases", {})) if remote else ""
-    key = make_key(identity or root)
+    key = assign_project(identity or root, bool(identity), state.setdefault("names", {}), keys.values())
     prior = keys.get(root)
     keys[root] = key
     if prior and (prior != key or state.get("topics")):

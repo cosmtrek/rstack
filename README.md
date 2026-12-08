@@ -54,6 +54,7 @@
 
 每日增量扫描 Claude Code、Codex 和 agy 会话，经凭证过滤后提炼已确认的事实、偏好和决定。私有记忆库在 `$RSTACK_HOME/memory`，优先级低于全局约定、仓库现状和 agent 自身记忆。
 
+- 浏览时读顶层 `MEMORY.md` 和 `projects/<当前仓库名>/MEMORY.md`，再按需打开条目。顶层列出 `global/` 条目和项目入口，项目索引列出方向及同目录条目。
 - `rstack-memory find <词>` 返回标题、触发条件与路径，`rstack-memory note <内容>` 提交待整理的条目。
 - `rstack-memory run --dry-run` 预览差异，`rstack-memory status` 查看状态，`rstack-memory revert <batch|条目>` 撤回，`rstack-memory rescan <batch>` 重读该批次里没发布条目的会话，`rstack-memory run --since <起点> --until <日期>` 按时间顺序回放历史。
 - 安装器把 CLI 链入 `~/.local/bin`，建好 `$RSTACK_HOME/memory/inbox/`，并把它加进 Codex 全局 `writable_roots`（先备份 `config.toml`），给 agy 的 `settings.json` 加上 `rstack-memory note`/`find` 的放行和记忆目录读权限，让 Codex 和 agy 也能查记忆、记便条；正式记忆仍只由定时任务写。全局约定的接入段落见 `global/AGENTS.example.md`。运行 `bash install.sh --hooks --memory-timer` 可同时安装 hook 和每日 03:30 的 systemd 用户定时单元。单元安装后需显式启用。
