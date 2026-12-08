@@ -16,7 +16,7 @@ from common import MemoryError, atomic_write, dump, jsonl, private_path
 from filter import scrub
 from pipeline import identifier, run
 from publish import (BATCH, ENTRY, Store, append_report, entry_items, entry_project, parse_entry, read_rows,
-                     rebuild_indexes, set_state)
+                     rebuild_indexes, set_state, split_body)
 
 
 def options(home):
@@ -140,7 +140,7 @@ def revert(store, target, now):
         project = entry_project(name)
         scope = "topic:" + project if project else "global"
         prior = parse_entry(restored[name])[0]["sources"] if name in restored else []
-        claim = body.partition("\n\n**Why:** ")[0]
+        claim, _, _ = split_body(body)
         rows = [{"claim": claim, "scope": scope, "source_key": key}
                 for key in fields["sources"] if key not in prior]
         if not rows and prior:

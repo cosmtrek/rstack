@@ -28,6 +28,8 @@ BATCH = re.compile(BATCH_PATTERN)
 # Keep every source an updated entry merges, so reverting a batch can withdraw all of them.
 MAX_SOURCES = 20
 FIELDS = {"name", "description", "type", "sources", "confirmed"}
+WHY = "\n\n**Why:** "
+HOW = "\n\n**How to apply:** "
 LEGACY_SOURCES = ".state/sources.jsonl"
 SOURCE_SHARD = re.compile(r"\.state/sources/[0-9a-f]-[0-9]{8}\.jsonl")
 SOURCE_SHARD_BYTES = 4 * 1024 * 1024
@@ -52,6 +54,12 @@ def parse_entry(value):
 
 def render_entry(fields, body):
     return "---\n" + "".join(f"{key}: {dump(value)}\n" for key, value in fields.items()) + "---\n\n" + body.strip() + "\n"
+
+
+def split_body(body):
+    statement, _, how = body.partition(HOW)
+    claim, _, why = statement.partition(WHY)
+    return claim, why, how
 
 
 def entry_items(files):
@@ -112,9 +120,11 @@ def validate_entry(name, fields, body):
             raise ValueError
     except (TypeError, ValueError):
         raise MemoryError("条目日期无效") from None
-    claim, _, why = body.partition("\n\n**Why:** ")
-    if not claim.strip() or not why.strip():
-        raise MemoryError("条目需要命题与理由")
+    claim, why, _ = split_body(body)
+    if not claim.strip():
+        raise MemoryError("条目需要命题")
+    if fields["type"] in ("feedback", "project") and not why.strip():
+        raise MemoryError("条目需要理由")
     if len(body.splitlines()) > 80 or len(body.encode()) > 8192:
         raise MemoryError("条目超过行数或大小上限")
 
@@ -273,11 +283,15 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
     category = operation.get("type")
     if not isinstance(category, str) or category not in TYPES:
         raise MemoryError("模型输出的条目类型无效")
-    name, trigger, claim, why = (operation.get(k) for k in ("name", "description", "claim", "why"))
-    if not single(name, 100) or not single(trigger, 240) or not isinstance(claim, str) or not isinstance(why, str):
+    name, trigger, claim = (operation.get(k) for k in ("name", "description", "claim"))
+    if not single(name, 100) or not single(trigger, 240) or not isinstance(claim, str):
         raise MemoryError("模型输出的条目内容无效")
-    if not claim.strip() or not why.strip():
-        raise MemoryError("条目需要命题与理由")
+    for key in ("why", "how"):
+        if key in operation and (not isinstance(operation[key], str) or not operation[key].strip()):
+            raise MemoryError("模型输出的理由或应用方式无效")
+    why, how = (operation.get(key, "").strip() for key in ("why", "how"))
+    if category == "feedback" and not how:
+        raise MemoryError("feedback 条目需要应用方式")
     direction = operation.get("direction")
     if direction is not None and (not project or not single(direction, 240)):
         raise MemoryError("项目方向需要有效的项目 scope 和单行内容")
@@ -293,7 +307,9 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
     if prior:
         fields["sources"] = list(dict.fromkeys(sources + prior["sources"]))[:MAX_SOURCES]
         fields["confirmed"] = max(fields["confirmed"], prior["confirmed"])
-    body = claim.strip() + "\n\n**Why:** " + why.strip()
+    body = claim.strip() + (WHY + why if why else "") + (HOW + how if how else "")
+    if split_body(body) != (claim.strip(), why, how):
+        raise MemoryError("模型输出的正文包含段落分隔符")
     validate_entry(target, fields, body)
     if target in files and kind != "update":
         other, other_body = parse_entry(files[target])

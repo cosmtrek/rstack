@@ -5,8 +5,17 @@ Each operation has "op": "add", "update", "supersede", "archive", "skip", "confl
 - "scope": "global" or "topic:<project>" with an exact key from "known_topics". Default to the session's project. Use a different known project when the user's statement explicitly belongs to it. Use "global" when the user's words explicitly generalize across projects or the content is repository-independent, such as communication style, reporting format, or personal habits. Repetition across projects alone does not make a claim global. A session with an empty "topic" can support a known project only when the statement explicitly refers to that project. Never create a project outside "known_topics".
 - "name" up to 100 characters and "description" up to 240 characters describing the trigger
 - "slug": a short English kebab-case filename stem (lowercase letters, digits and hyphens, at most 50 characters) that says what the entry is about, e.g. "delegate-reply-sends-confirmed-text"
-- "claim" and "why" with the decision, rationale and how it applies
+- "claim": the self-contained statement
+- "why": the rationale, required for feedback and project and optional for user and reference
+- "how": when and how to apply it, required for feedback and optional for other types
 - For the first entry in a known project, give the project a one-line "direction" describing what it is and where it is headed. A single entry's trigger belongs only in "description". For an indexed project, provide "direction" only when its overall direction changes.
+
+Use the following content criteria for each type:
+
+- **user** — who the user is: their role, expertise, background, and personal preferences across projects, such as language and communication style. A UI or strategy preference specific to a project belongs to project.
+- **feedback** — how agents should work: corrections expressed as general requirements, standing authorizations (e.g. commit when checks pass), explicit defaults (e.g. use claude-lead going forward), or instructions to keep using an approach after comparing it with others. Omit corrections to a single output, one-off approvals of a proposal, and one-time authorizations (e.g. permission to push this time).
+- **project** — decisions and commitments the repository cannot show: why an approach was chosen, rejected options and conditions for reopening them, conventions across repositories or environments, release and operations boundaries, ownership, and goals or deadlines with absolute dates. Convert relative dates to absolute dates using the source date. Omit progress and one-off arrangements such as how to upgrade for the current release.
+- **reference** — where to find things: hosts, dashboards, channels, accounts, entry-point commands, and key pitfalls. A concise multiline list is allowed in the claim, up to about 15 lines within the entry limits. Multi-step procedures belong in repository documentation. Omit credentials.
 
 An update keeps the target path and scope. An archive deletes the target without a replacement. A supersede deletes the target and writes the replacement entry.
 

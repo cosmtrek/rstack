@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sqlite3
 import subprocess
@@ -20,7 +21,7 @@ from collect import collect, live_repo, topic_for
 from common import MARKER, MemoryError, dump
 from filter import scrub
 from pipeline import identifier
-from publish import Store, apply_operations, parse_entry, read_rows, set_state
+from publish import Store, apply_operations, parse_entry, read_rows, render_entry, set_state, validate_files
 from sessions import Session, codex_retro_tool, read_session
 
 
@@ -213,7 +214,8 @@ class PipelineTests(Fixture):
         files = {}
         batch = identifier(NOW)
         operations = [
-            dict(model_op(), type="feedback", scope="topic:demo", direction="Keep reviews concise."),
+            dict(model_op(), type="feedback", scope="topic:demo", direction="Keep reviews concise.",
+                 how="Lead with the findings when reviewing."),
             dict(model_op(), type="reference", name="Review handbook", description="When looking up examples"),
         ]
         counts, _, _ = apply_operations(files, operations, {"claude:fixture:1"}, [], {},
@@ -227,7 +229,10 @@ class PipelineTests(Fixture):
             fields, body = parse_entry(files[name])
             self.assertEqual(set(fields), {"name", "description", "type", "sources", "confirmed"})
             self.assertEqual(fields["type"], category)
-            self.assertEqual(body, "Use short reviews.\n\n**Why:** Readers can scan the feedback.")
+            expected = "Use short reviews.\n\n**Why:** Readers can scan the feedback."
+            if category == "feedback":
+                expected += "\n\n**How to apply:** Lead with the findings when reviewing."
+            self.assertEqual(body, expected)
         self.assertEqual(files["MEMORY.md"], "# Global memory\n\n"
                          "- [Review handbook](global/review-handbook.md) — When looking up examples\n"
                          "- [demo](projects/demo/MEMORY.md) — Keep reviews concise.\n")
@@ -237,6 +242,109 @@ class PipelineTests(Fixture):
         self.assertIn(project_entry, result)
         self.assertIn(global_entry, result)
         self.assertEqual(json.loads(self.cli("status").stdout)["entries"], 2)
+
+    def test_feedback_without_how_does_not_block_reference_publication(self):
+        files = {}
+        batch = identifier(NOW)
+        reference = dict(model_op(), type="reference", name="Review handbook",
+                         claim="- Handbook: Engineering docs\n- Dashboard: Review queue")
+        del reference["why"]
+        operations = [dict(model_op(), type="feedback"), reference]
+        counts, _, history = apply_operations(files, operations, {"claude:fixture:1"}, [], {},
+                                              NOW.date().isoformat(), batch)
+        self.assertEqual(counts["skip"], 1)
+        self.assertEqual(history[0]["skip_reason"], "invalid-operation")
+        self.assertNotIn(ENTRY, files)
+        self.assertEqual(counts["add"], 1)
+        files[f".state/batches/{batch}.json"] = dump({"notes": []})
+        self.store.commit(files, batch, "")
+        _, body = parse_entry(self.store.snapshot()["global/review-handbook.md"])
+        self.assertEqual(body, reference["claim"])
+
+    def test_revert_tombstones_only_the_claim_for_each_body_format(self):
+        for fields in ({"type": "feedback", "how": "Lead with findings."},
+                       {"type": "reference", "how": "Open the queue for pending reviews."},
+                       {"type": "reference"}):
+            with self.subTest(fields=fields):
+                source = f"claude:fixture:{identifier(NOW)}"
+                operation = dict(model_op(source), **fields)
+                if operation["type"] == "reference":
+                    del operation["why"]
+                files = self.store.snapshot()
+                batch = identifier(NOW)
+                counts, _, _ = apply_operations(files, [operation], {source}, [], {},
+                                                NOW.date().isoformat(), batch)
+                self.assertEqual(counts["add"], 1)
+                files[f".state/batches/{batch}.json"] = dump({"notes": []})
+                self.store.commit(files, batch, self.store.head())
+                self.cli("revert", str(self.store.root / ENTRY))
+                tombstone = read_rows(self.store.snapshot(), ".state/tombstones.jsonl")[-1]
+                self.assertEqual(tombstone, {"claim": operation["claim"], "scope": "global", "source_key": source})
+
+    def test_legacy_feedback_survives_validation_later_publication_and_recovery(self):
+        files, batch, head = self.batch()
+        fields, body = parse_entry(files[ENTRY])
+        files[ENTRY] = legacy = render_entry(dict(fields, type="feedback"), body)
+        validate_files(files)
+        first = self.store.commit(files, batch, head)
+
+        follow_up = dict(model_op("claude:fixture:2"), name="Follow-up preference")
+        batch = identifier(NOW)
+        counts, _, _ = apply_operations(files, [follow_up], {"claude:fixture:2"}, [], {},
+                                        NOW.date().isoformat(), batch)
+        self.assertEqual(counts["add"], 1)
+        files[f".state/batches/{batch}.json"] = dump({"notes": []})
+
+        def interrupt(stage):
+            if stage == "after-commit":
+                raise RuntimeError("after-commit")
+
+        with patch.object(self.store, "checkpoint", side_effect=interrupt):
+            with self.assertRaisesRegex(RuntimeError, "after-commit"):
+                self.store.commit(files, batch, first)
+        applied = self.store.root / ".state/applied"
+        self.assertEqual(applied.read_text().strip(), first)
+        self.store.recover()
+        self.assertEqual(applied.read_text().strip(), self.store.head())
+        self.assertEqual(self.store.snapshot()[ENTRY], legacy)
+        self.assertEqual((self.store.root / ENTRY).read_text(), legacy)
+        self.assertTrue((self.store.root / "global/follow-up-preference.md").is_file())
+
+    def test_consolidate_selects_native_memory_by_candidate_keywords(self):
+        repo = self.root / "demo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        encoded = re.sub(r"[^A-Za-z0-9-]", "-", str(repo))
+        native = Path(self.config["claude_dir"]) / "projects" / encoded / "memory"
+        native.mkdir(parents=True)
+        (native / "MEMORY.md").write_text("Directory\n" + "x" * 2000)
+        for index in range(4):
+            (native / f"irrelevant-{index}.md").write_text("Ordinary gardening.")
+        for index in range(5):
+            (native / f"observatory-{index}.md").write_text("Observatory handbook.")
+        (native / "z-nebula.md").write_text("Observatory nebula handbook.")
+        rows = claude_rows("Use the observatory handbook.")
+        rows[0]["cwd"] = str(repo)
+        write_rows(self.claude, rows)
+        (self.root / "model-stub.py").write_text(r"""
+import json
+from pathlib import Path
+import sys
+data = json.loads(sys.argv[-1].splitlines()[-1])
+if "turns" in data:
+    print(json.dumps({"candidates": [{"type": "reference", "scope": "topic:demo",
+        "claim": "Observatory", "how": "Nebula", "evidence": {
+            "key": data["turns"][0]["key"], "quote": "observatory handbook"}}]}))
+else:
+    native = {Path(name).name: body for name, body in data["contexts"]["demo"]["native"].items()}
+    assert set(native) == {"MEMORY.md", "z-nebula.md"} | {f"observatory-{i}.md" for i in range(4)}, native
+    assert native["MEMORY.md"] == "Directory\n" + "x" * 1790
+    print(json.dumps({"operations": []}))
+""")
+        result = self.cli("run")
+        summary = json.loads(result.stdout.splitlines()[-1].removeprefix("summary "))
+        self.assertEqual(summary["consolidate_calls"], 1)
+        self.assertFalse(summary["skips"].get("consolidate-failure"))
 
     def test_concurrent_notes_only_consume_snapshot_ids(self):
         first = self.cli("note","First note.").stdout.strip()

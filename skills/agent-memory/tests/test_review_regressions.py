@@ -447,7 +447,8 @@ data = json.loads(sys.argv[-1].splitlines()[-1])
 if "turns" in data:
     assert data["topic"] == "" and data["known_topics"] == ["known-project"], data
     candidate = {"type": "feedback", "scope": "global", "claim": "Use brief reviews.",
-                 "why": "They are easy to read.", "evidence": {"key": data["turns"][0]["key"], "quote": "Prefer"}}
+                 "why": "They are easy to read.", "how": "Lead with findings.",
+                 "evidence": {"key": data["turns"][0]["key"], "quote": "Prefer"}}
     known = dict(candidate, scope="topic:known-project")
     invented = dict(candidate, scope="topic:invented")
     print(json.dumps({"candidates": [known, invented, candidate]}))
@@ -456,6 +457,7 @@ else:
     candidate = data["candidates"][0]
     operation = {"op": "add", "type": "feedback", "scope": "topic:known-project", "name": "Brief review",
                  "description": "When reviewing", "claim": candidate["claim"], "why": candidate["why"],
+                 "how": candidate["how"],
                  "sources": [candidate["evidence"]["key"]]}
     print(json.dumps({"operations": [operation, dict(operation, scope="topic:invented", name="Other"),
                                      dict(operation, scope="global")]}))

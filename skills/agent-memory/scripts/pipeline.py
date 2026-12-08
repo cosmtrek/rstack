@@ -17,7 +17,7 @@ from uuid import uuid4
 from collect import collect, live_repo, path, topic_for
 from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path
 from filter import clean, scrub
-from publish import (apply_operations, append_report, entry_items, entry_project, migrate_aliases,
+from publish import (TYPES, apply_operations, append_report, entry_items, entry_project, migrate_aliases,
                      read_rows, scope_project, set_state, validate_files)
 
 
@@ -263,12 +263,16 @@ def inferred_candidates(answer, turns, context):
         raise MemoryError("distill 候选列表无效")
     by_id = {turn["key"]: turn for turn in turns}
     for row in values:
-        required = {"type", "scope", "claim", "why"}
-        if (not isinstance(row, dict) or row.keys() - required - {"evidence"}
-                or not all(isinstance(row.get(k), str) and row[k].strip() for k in required)):
+        required = {"type", "scope", "claim"}
+        body_fields = {"why", "how"}
+        if (not isinstance(row, dict) or row.keys() - required - body_fields - {"evidence"}
+                or not all(isinstance(row.get(k), str) and row[k].strip()
+                           for k in required | (row.keys() & body_fields))):
             raise MemoryError("distill 候选格式无效")
-        if row["type"] not in ("user", "feedback", "project", "reference"):
+        if row["type"] not in TYPES:
             raise MemoryError("distill 候选类型无效")
+        if row["type"] in ("feedback", "project") and "why" not in row:
+            raise MemoryError("distill 候选缺少理由")
         evidence = row.get("evidence")
         if (not isinstance(evidence, dict) or evidence.keys() - {"key", "quote", "confirmed_statement"}
                 or not isinstance(evidence.get("key"), str)):
@@ -323,17 +327,21 @@ def said_at(timestamp):
     return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="minutes")
 
 
+NATIVE_FILE_BYTES = 1800
+NATIVE_FILES_PER_DIRECTORY = 6
+
+
 def repo_context(repo, config):
     main, top = live_repo(repo)
     if not main:
         return {}
     claude = path(config.get("claude_dir") or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
-    sources = {}
-    for directory in {main, top}:
+    sources = []
+    for directory in sorted({main, top}):
         encoded = re.sub(r"[^A-Za-z0-9-]", "-", directory)
         memory = claude / "projects" / encoded / "memory"
-        for file in sorted(memory.glob("*.md"), key=lambda file: (file.name != "MEMORY.md", file.name))[:6]:
-            sources[scrub(str(file))] = read_private(file, 1800)
+        sources.append({scrub(str(file)): read_private(file, NATIVE_FILE_BYTES)
+                        for file in sorted(memory.glob("*.md"))})
     rules = {}
     names = ["AGENTS.md", "CLAUDE.md", "README.md", "DESIGN.md", "docs/README.md"]
     for filename in names:
@@ -431,6 +439,20 @@ def bounded_records(ranked, max_items, byte_limit):
     return result
 
 
+def select_native(sources, terms):
+    indexes, ranked = {}, []
+    for directory in sources:
+        for name, body in directory.items():
+            if Path(name).name == "MEMORY.md":
+                indexes[name] = body
+                continue
+            matched = len(terms & keywords(body))
+            if matched:
+                ranked.append(((-matched, name), (name, body)))
+    slots = NATIVE_FILES_PER_DIRECTORY * len(sources) - len(indexes)
+    return {**indexes, **dict(bounded_records(ranked, slots, slots * NATIVE_FILE_BYTES))}
+
+
 def consolidation(files, rules, withdrawn, candidates, contexts, notes, known_topics):
     source_keys = {row["evidence"]["key"] for row in candidates} | {"note:" + key for key in notes}
     scopes = {row["scope"] for row in candidates}
@@ -440,7 +462,8 @@ def consolidation(files, rules, withdrawn, candidates, contexts, notes, known_to
         if hint:
             related.add(hint[1])
     related.update(contexts)
-    terms = keywords(" ".join([row["claim"] + " " + row["why"] for row in candidates] + list(notes.values())))
+    candidate_terms = keywords(" ".join(row.get(key, "") for row in candidates for key in ("claim", "why", "how")))
+    terms = candidate_terms | keywords(" ".join(notes.values()))
     ranks = {"topics": [], "global_entries": []}
     for name, (fields, body) in entry_items(files).items():
         topic = entry_project(name)
@@ -471,7 +494,10 @@ def consolidation(files, rules, withdrawn, candidates, contexts, notes, known_to
     remaining = max(0, MODEL_INPUT_BYTES - len(dump(payload).encode()) - 6000)
     topic_indexes = [(key, (key, excerpt(files[f"projects/{key}/MEMORY.md"], 12000)))
                      for key in related if f"projects/{key}/MEMORY.md" in files]
-    context_rows = [(key, (key, value)) for key, value in contexts.items()]
+    context_rows = [
+        (key, (key, {**value, "native": select_native(value["native"], candidate_terms)} if value else value))
+        for key, value in contexts.items()
+    ]
     for section, ranked, count, cap, as_map in (
         ("withdrawn", withdrawals, 15, 6500, False),
         ("topics", ranks["topics"], 12, 9500, True),
