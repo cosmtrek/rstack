@@ -282,7 +282,15 @@ def inferred_candidates(answer, turns, context):
         if confirmation is not None and (not isinstance(confirmation, str) or not confirmation.strip()
                                          or not any(confirmation in t["answer"] for t in earlier)):
             raise MemoryError("distill 的确认命题无法定位")
+        row["said_at"] = said_at(turn.get("time"))
     return values
+
+
+def said_at(timestamp):
+    """When the user said it, to the minute; consolidate orders statements by it."""
+    if timestamp is None:
+        return None
+    return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="minutes")
 
 
 def canonical_topic(scope, known_topics):
@@ -336,7 +344,7 @@ def show_diff(before, after, limit=240):
 
 def remember_pending(pending, session, reason):
     pending[session["key"]] = {"key": session["key"], "path": session["state"]["path"],
-                               "first": session["first"], "reason": reason, "since": session["state"]["since"]}
+                               "path_id": session["state"]["path_id"], "first": session["first"], "reason": reason, "since": session["state"]["since"]}
 
 
 def partial_checkpoint(candidate, sent, blocked):
@@ -353,10 +361,11 @@ def partial_checkpoint(candidate, sent, blocked):
     return {**state, **checkpoint, "seen": [key for key in state["seen"] if key not in remaining]}
 
 
-def select_sessions(candidates, maximum):
-    eligible = [candidate for candidate in candidates if candidate["turns"]]
+def select_sessions(candidates, maximum, ready=lambda turn: True):
+    eligible = [candidate for candidate in candidates if any(map(ready, candidate["turns"]))]
     pending = sorted((c for c in eligible if c["was_pending"]), key=lambda c: c["first"])
-    fresh = sorted((c for c in eligible if not c["was_pending"]), key=lambda c: -c["first"])
+    # Oldest first in both queues, so a later statement is always published after an earlier one.
+    fresh = sorted((c for c in eligible if not c["was_pending"]), key=lambda c: c["first"])
     # When both queues have work, start with the oldest pending session and
     # alternate so fresh work progresses during a backlog.
     selected = []
@@ -424,7 +433,7 @@ def consolidation(files, rules, withdrawn, candidates, contexts, notes):
         section = "topics" if fields["type"] == "project" else "global_entries"
         rank = (not related_topic, -matched, name)
         ranks[section].append((rank, (name, {"name": fields["name"], "description": fields["description"],
-                                           "body": excerpt(body, 1800)})))
+                                           "confirmed": fields["confirmed"], "body": excerpt(body, 1800)})))
     withdrawals = []
     for index, row in enumerate(withdrawn):
         exact = row["source_key"] in source_keys
@@ -440,14 +449,14 @@ def consolidation(files, rules, withdrawn, candidates, contexts, notes):
     }
     # Make space for the full rules and task inputs before loading optional context.
     remaining = max(0, MODEL_INPUT_BYTES - len(dump(payload).encode()) - 6000)
-    topic_indexes = [(key, (key, excerpt(files[f"topics/{key}/INDEX.md"], 900)))
+    topic_indexes = [(key, (key, excerpt(files[f"topics/{key}/INDEX.md"], 12000)))
                      for key in related if f"topics/{key}/INDEX.md" in files]
     context_rows = [(key, (key, value)) for key, value in contexts.items()]
     for section, ranked, count, cap, as_map in (
         ("withdrawn", withdrawals, 15, 6500, False),
         ("topics", ranks["topics"], 12, 9500, True),
         ("global_entries", ranks["global_entries"], 10, 7000, True),
-        ("topic_indexes", topic_indexes, 6, 5500, True),
+        ("topic_indexes", topic_indexes, 4, 16000, True),
         ("contexts", context_rows, 5, 21000, True),
     ):
         selected = bounded_records(ranked, count, min(cap, remaining))
@@ -530,11 +539,11 @@ def rotated_notes(notes, cursor):
     return (remaining, through) if remaining else (names, names[-1] if names else "")
 
 
-def run(store, config, now, since, dry, explicit_since=False):
+def run(store, config, now, since, dry, explicit_since=False, until=None):
     summary = {"distill_calls": 0, "consolidate_calls": 0, "candidates": 0, "oversized_turns": 0,
                "collect": {}, "skips": Counter(), "deferred": Counter(), "operations": {}}
     try:
-        run_batch(store, config, now, since, dry, explicit_since, summary)
+        run_batch(store, config, now, since, dry, explicit_since, summary, until)
     except (MemoryError, OSError, ValueError, subprocess.SubprocessError):
         summary["failed"] = True
         raise
@@ -542,7 +551,11 @@ def run(store, config, now, since, dry, explicit_since=False):
         print("summary " + dump(summary), flush=True)
 
 
-def run_batch(store, config, now, since, dry, explicit_since, summary):
+def run_batch(store, config, now, since, dry, explicit_since, summary, until=None):
+    def ready(turn):
+        # --until replays history in order: later turns wait for a later run.
+        return until is None or turn["time"] is None or turn["time"] < until
+
     head = store.head()
     before = store.snapshot(head)
     files = dict(before)
@@ -588,7 +601,10 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
             if key_for_repo:
                 known_topics.setdefault(key_for_repo, top)
     pick_limit = config.get("max_sessions", 40)
-    picks = select_sessions(candidates, pick_limit)
+    picks = select_sessions(candidates, pick_limit, ready)
+    for session in candidates:
+        if session["turns"] and not any(map(ready, session["turns"])):
+            reasons[session["key"]] = "until"
     if rule_status.startswith("rules-"):
         for session in candidates:
             if session["turns"]:
@@ -624,13 +640,17 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
         if not turns:
             succeeded.add(key)
             continue
+        full_count = len(turns)
+        turns = [turn for turn in turns if ready(turn)]
+        if not turns:
+            reasons[key] = "until"
+            continue
         topic = candidate["topic"]
         context = candidate["context"]
         context = evidence_turn(context, 8000) if context and context["key"] not in blocked else None
         plan = consolidation(files, rules, tombstones, distilled, contexts, notes)
         current_size = model.input_size(model.prepare("consolidate", plan)) or 0
         retain = max(consolidation_reserve, current_size + budget.minimum)
-        full_count = len(turns)
         while True:
             payload = {"topic": topic, "known_topics": sorted(known_topics), "context": context, "turns": turns}
             size = model.input_size(model.prepare("distill", payload))
@@ -686,6 +706,7 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
         succeeded.add(key)
         if len(turns) < full_count:
             partial[key] = partial_checkpoint(candidate, {turn["key"] for turn in turns}, blocked)
+            reasons[key] = "until" if not all(map(ready, candidate["turns"])) else "budget"
 
     acknowledgements, operations = {}, []
     if distilled or notes:
@@ -718,8 +739,8 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
             state["context"] = evidence_turn(state["context"], 8000)
         sources[key] = state
         if key in partial:
-            remember_pending(pending, candidate, "budget")
-            summary["deferred"]["budget"] += 1
+            remember_pending(pending, candidate, reasons[key])
+            summary["deferred"][reasons[key]] += 1
         elif candidate["incomplete"]:
             remember_pending(pending, candidate, "incomplete")
             summary["deferred"]["incomplete"] += 1
@@ -727,9 +748,10 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
             pending.pop(key, None)
     accepted = set()
     evidence = {row["evidence"]["key"] for row in distilled}
+    times = {row["evidence"]["key"]: row["said_at"] for row in distilled if row.get("said_at")}
     counts, details, history = apply_operations(files, operations, evidence, tombstones,
                                                  aliases.get("topics", {}), today, batch,
-                                                 note_operations=acknowledgements, accepted=accepted)
+                                                 note_operations=acknowledgements, accepted=accepted, times=times)
     consumed = sorted(key[5:] for key, index in acknowledgements.items() if index in accepted)
     if notes:
         skips["note-unconfirmed"] += len(notes) - len(consumed)
@@ -763,11 +785,13 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
     files[".state/runs.jsonl"] = files.get(".state/runs.jsonl", "") + jsonl([
         {"id": batch, "time": now.isoformat(), "marker": MARKER, "model_sessions": sorted(model.sessions)}
     ])
-    processed = set()
+    processed, latest = set(), None
     for candidate in candidates:
         if candidate["key"] in succeeded:
-            processed.update(set(sources[candidate["key"]]["seen"]).intersection(
-                turn["key"] for turn in candidate["turns"]))
+            done = set(sources[candidate["key"]]["seen"]).intersection(turn["key"] for turn in candidate["turns"])
+            processed.update(done)
+            latest = max([latest or 0] + [turn["time"] for turn in candidate["turns"]
+                                          if turn["key"] in done and turn["time"] is not None]) or None
     files[f".state/batches/{batch}.json"] = dump({
         "sources": sorted(processed), "sessions": sorted(succeeded), "operations": history, "notes": consumed,
         "counts": counts, "time": now.isoformat(),
@@ -777,7 +801,8 @@ def run_batch(store, config, now, since, dry, explicit_since, summary):
         if not failures or any(counts.values()):
             show_diff(before, files)
     else:
-        store.commit(files, batch, head)
+        # Author date: the newest conversation this batch covers; commit date stays the publish time.
+        store.commit(files, batch, head, authored=latest)
         print("published " + dump({"batch": batch, "counts": counts, "pending": len(pending)}))
     if failures:
         raise failures[0]

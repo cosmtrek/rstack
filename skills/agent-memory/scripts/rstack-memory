@@ -209,6 +209,7 @@ def main():
     batch = commands.add_parser("run")
     batch.add_argument("--dry-run", action="store_true")
     batch.add_argument("--since", help="ISO 日期或时间，默认最近 24 小时")
+    batch.add_argument("--until", help="只处理这个时间之前的对话，用于按时间顺序回放历史")
     commands.add_parser("note").add_argument("text", nargs="*")
     commands.add_parser("find").add_argument("query", nargs="+")
     commands.add_parser("revert").add_argument("target")
@@ -229,16 +230,17 @@ def main():
     if args.command == "run":
         try:
             since = datetime.fromisoformat(args.since.replace("Z", "+00:00")) if args.since else now - timedelta(days=1)
+            until = datetime.fromisoformat(args.until.replace("Z", "+00:00")).timestamp() if args.until else None
         except ValueError:
-            raise MemoryError("--since 需要 ISO 日期或时间") from None
+            raise MemoryError("--since 和 --until 需要 ISO 日期或时间") from None
         config = options(home)
         if args.dry_run:
-            run(store, config, now, since.timestamp(), True, explicit_since=args.since is not None)
+            run(store, config, now, since.timestamp(), True, explicit_since=args.since is not None, until=until)
             return
     with store.locked():
         store.recover()
         if args.command == "run":
-            run(store, config, now, since.timestamp(), False, explicit_since=args.since is not None)
+            run(store, config, now, since.timestamp(), False, explicit_since=args.since is not None, until=until)
         elif args.command == "revert":
             revert(store, args.target, now)
         elif args.command == "rescan":

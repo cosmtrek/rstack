@@ -57,9 +57,10 @@ def agy_meta(brain):
 def discover(config, t3_path):
     claude = path(config.get("claude_dir") or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
     codex = path(config.get("codex_dir") or os.environ.get("CODEX_HOME") or "~/.codex")
-    for pattern in ("projects/*/*.jsonl", "projects/*/*/subagents/*.jsonl"):
-        for file in claude.glob(pattern):
-            yield Session("claude", file)
+    # Subagent transcripts are never distilled, and they reuse the parent's session id,
+    # so reading them would only risk touching the parent's progress record.
+    for file in claude.glob("projects/*/*.jsonl"):
+        yield Session("claude", file)
     for pattern in ("sessions/**/rollout-*.jsonl", "archived_sessions/rollout-*.jsonl"):
         for file in codex.glob(pattern):
             yield Session("codex", file)
@@ -269,6 +270,21 @@ def excluded_cwd(cwd, patterns):
                for pattern in patterns)
 
 
+def path_id(raw_path):
+    """A stable locator for a transcript; the stored path is scrubbed and may collide."""
+    digest = sha256(raw_path.encode()).hexdigest()
+    return digest[:12] + "." + digest[12:24]
+
+
+def guessed_key(session):
+    """The session key a transcript most likely carries, from its filename."""
+    stem = session.path.stem
+    if session.source == "codex":
+        match = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", stem)
+        return "codex:" + match[0] if match else ""
+    return session.source + ":" + (session.id or stem)
+
+
 def collect(config, sources, pending, aliases, since, now, dispatch_roots, model_sessions=()):
     t3_override = config.get("t3_userdata") or os.environ.get("T3_USERDATA")
     t3_path = path(t3_override or str(path(os.environ.get("T3CODE_HOME") or "~/.t3") / "userdata"))
@@ -277,9 +293,14 @@ def collect(config, sources, pending, aliases, since, now, dispatch_roots, model
     exclusion = config.get("exclude_cwd_globs", ["/tmp", os.environ.get("TMPDIR", "")])
     exclusion = [os.path.normpath(os.path.expanduser(os.path.expandvars(glob))) for glob in exclusion if glob]
     counts = Counter()
-    by_path = {s["path"]: s for s in sources.values()}
-    codex_names = {Path(s["path"]).name: s for s in sources.values() if s["source"] == "codex"}
-    retry_paths = {p["path"]: p for p in pending.values()}
+    by_id = {s["path_id"]: s for s in sources.values() if s.get("path_id")}
+    # Older rows only carry the scrubbed path; trust it only when it is unique and intact.
+    legacy_paths = Counter(s["path"] for s in sources.values() if not s.get("path_id"))
+    by_path = {s["path"]: s for s in sources.values()
+               if not s.get("path_id") and legacy_paths[s["path"]] == 1 and "[REDACTED]" not in s["path"]}
+    by_key = {key: s for key, s in sources.items() if not s.get("path_id")}
+    retry_ids = {p["path_id"]: p for p in pending.values() if p.get("path_id")}
+    retry_paths = {p["path"]: p for p in pending.values() if not p.get("path_id") and "[REDACTED]" not in p["path"]}
     candidates = []
     next_pending = dict(pending)
     discovered_paths = set()
@@ -290,15 +311,15 @@ def collect(config, sources, pending, aliases, since, now, dispatch_roots, model
             continue
         raw_path = str(session.path)
         stored_path = scrub(raw_path)
-        discovered_paths.add(stored_path)
-        previous = by_path.get(stored_path, {})
-        if not previous and session.source == "codex":
-            previous = codex_names.get(Path(stored_path).name, {})
-        if not previous and stored_path not in retry_paths and stat.st_mtime < since:
+        locator = path_id(raw_path)
+        discovered_paths.update((stored_path, locator))
+        previous = (by_id.get(locator) or by_path.get(stored_path) or by_key.get(guessed_key(session)) or {})
+        retrying = retry_ids.get(locator) or retry_paths.get(stored_path)
+        if not previous and not retrying and stat.st_mtime < since:
             continue
         changed = (stat.st_mtime_ns, stat.st_size, [stat.st_dev, stat.st_ino]) != (
             previous.get("mtime_ns"), previous.get("size"), previous.get("inode"))
-        if not changed and stored_path == previous.get("path") and stored_path not in retry_paths:
+        if not changed and previous.get("path_id", locator) == locator and not retrying:
             continue
         counts["discovered"] += 1
         counts[session.source] += 1
@@ -308,7 +329,7 @@ def collect(config, sources, pending, aliases, since, now, dispatch_roots, model
         except OSError:
             sid, reason, state, turns, incomplete = session.id or session.path.stem, "unreadable", {}, [], True
         key = session.source + ":" + scrub(sid)
-        retry = pending.get(key) or retry_paths.get(stored_path, {})
+        retry = pending.get(key) or retrying or {}
         if retry and retry["key"] != key:
             next_pending.pop(retry["key"], None)
         cutoff = previous.get("since", retry.get("since", None if previous else since))
@@ -327,14 +348,18 @@ def collect(config, sources, pending, aliases, since, now, dispatch_roots, model
         if reason:
             counts[reason] += 1
             if reason in ("active", "agy-unknown", "t3-pending", "unreadable"):
-                next_pending[key] = {"key": key, "path": stored_path, "first": first_pending,
-                                     "reason": reason, "since": cutoff}
+                next_pending[key] = {"key": key, "path": stored_path, "path_id": locator,
+                                     "first": first_pending, "reason": reason, "since": cutoff}
             else:
                 next_pending.pop(key, None)
-                sources.pop(key, None)
+                # A sidechain or helper transcript can share its parent's id; only drop a
+                # progress record that belongs to this very file.
+                if sources.get(key, {}).get("path_id", locator) == locator and previous is sources.get(key):
+                    sources.pop(key, None)
             continue
         topic, repo = topic_for(state["cwd"], aliases, config)
         state["topic"] = topic
+        state["path_id"] = locator
         state["since"] = cutoff
         counts["corrupt_records"] += state.pop("corrupt_records")
         if turns:
@@ -352,7 +377,7 @@ def collect(config, sources, pending, aliases, since, now, dispatch_roots, model
                            "turns": turns, "topic": topic, "repo": repo, "incomplete": incomplete,
                            "first": first_pending, "was_pending": bool(retry)})
     for row in next_pending.values():
-        if row["path"] not in discovered_paths:
+        if row.get("path_id", row["path"]) not in discovered_paths:
             # Retain a pointer for a disappeared transcript. It may be restored.
             counts["missing_pending"] += 1
     return counts, candidates, next_pending

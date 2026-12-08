@@ -24,6 +24,8 @@ ENTRY = re.compile(rf"(?:user|feedback|reference|topics/{KEY})/{KEY}\.md")
 BATCH_PATTERN = r"[0-9]{8}T[0-9]{6}\.[0-9a-f]{8}\.[0-9a-f]{8}"
 NOTE = re.compile(BATCH_PATTERN + r"\.md")
 BATCH = re.compile(BATCH_PATTERN)
+# Keep every source an updated entry merges, so reverting a batch can withdraw all of them.
+MAX_SOURCES = 20
 FIELDS = {"name", "description", "type", "scope", "sources", "confirmed", "expires", "supersedes", "native"}
 LEGACY_SOURCES = ".state/sources.jsonl"
 SOURCE_SHARD = re.compile(r"\.state/sources/[0-9a-f]-[0-9]{8}\.jsonl")
@@ -105,7 +107,8 @@ def validate_entry(name, fields, body):
     if category == "project" and not name.startswith("topics/"):
         raise MemoryError("project 必须位于 topics")
     sources = fields["sources"]
-    if not isinstance(sources, list) or not 1 <= len(sources) <= 5 or not all(single(s, 256) for s in sources):
+    if (not isinstance(sources, list) or not 1 <= len(sources) <= MAX_SOURCES
+            or not all(single(s, 256) for s in sources)):
         raise MemoryError("条目来源无效")
     try:
         for value in (fields["confirmed"], fields["expires"]):
@@ -144,7 +147,7 @@ def archive(files, name, batch):
 
 
 def apply_operations(files, operations, evidence, tombstones, aliases, today, batch, *,
-                     note_operations=None, accepted=None):
+                     note_operations=None, accepted=None, times=None):
     directions = json.loads(files.get(".state/directions.json", "{}"))
     counts = {name: 0 for name in ("add", "update", "supersede", "archive", "skip", "conflict", "to-retro")}
     details, history = [], []
@@ -189,7 +192,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
         allowed = evidence | {key for key, target in acknowledged.items() if target == index}
         try:
             apply_operation(trial, trial_directions, operation, allowed, blocked, today, batch,
-                            delta, new_details, new_history)
+                            delta, new_details, new_history, times or {})
             if trial != files or trial_directions != directions:
                 rebuild_indexes(trial, trial_directions)
                 validate_index_limits(trial)
@@ -215,7 +218,8 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
     return counts, details, history
 
 
-def apply_operation(files, directions, operation, evidence, blocked, today, batch, counts, details, history):
+def apply_operation(files, directions, operation, evidence, blocked, today, batch, counts, details, history,
+                    times=None):
     # A slug is restricted to short kebab-case below, and English filenames such as
     # "delegate-reply-sends-confirmed-text" trip the long-token entropy check, so it is checked separately.
     unchecked = {key: value for key, value in operation.items() if key != "slug"} if isinstance(operation, dict) else None
@@ -284,12 +288,15 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
     proposed = operation.get("slug")
     stem = proposed if isinstance(proposed, str) and len(proposed) <= 50 and SLUG.fullmatch(proposed) else slug(name)
     target = old if kind == "update" else f"{directory}/{stem}.md"
+    # The date the user last said it, not the publish date, so replays and backfills order correctly.
+    said = [times[s][:10] for s in sources if (times or {}).get(s)]
     fields = dict(name=name, description=trigger, type=category, scope=scope, sources=sources,
-                  confirmed=today, expires=operation.get("expires"),
+                  confirmed=max(said) if said else today, expires=operation.get("expires"),
                   supersedes=old if kind == "supersede" else None, native=operation.get("native"))
     prior = parse_entry(files[old])[0] if kind == "update" else None
     if prior:
-        fields["sources"] = list(dict.fromkeys(sources + prior["sources"]))[:5]
+        fields["sources"] = list(dict.fromkeys(sources + prior["sources"]))[:MAX_SOURCES]
+        fields["confirmed"] = max(fields["confirmed"], prior["confirmed"])
         fields["supersedes"] = prior["supersedes"]
     body = claim.strip() + "\n\n**Why:** " + why.strip()
     validate_entry(target, fields, body)
@@ -432,7 +439,7 @@ class Store:
                         if not candidate.is_symlink():
                             candidate.unlink(missing_ok=True)
 
-    def git(self, *args, data=None, index=None, optional=False, repository=None):
+    def git(self, *args, data=None, index=None, optional=False, repository=None, environment=None):
         repository = self.root if repository is None else repository
         if repository == self.root:
             self.safe(".git")
@@ -441,6 +448,7 @@ class Store:
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         if index is not None:
             env["GIT_INDEX_FILE"] = str(index)
+        env.update(environment or {})
         result = subprocess.run(
             ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.fsync=committed",
              "-c", "user.name=rstack-memory", "-c", "user.email=memory@example.com",
@@ -570,7 +578,7 @@ class Store:
         self.git("read-tree", head)
         atomic_write(applied_file, head + "\n")
 
-    def commit(self, files, batch, expected):
+    def commit(self, files, batch, expected, authored=None):
         validate_files(files)
         for name in files:
             self.safe(name)
@@ -604,7 +612,8 @@ class Store:
             self.checkpoint("before-commit")
             commit = self.git("commit-tree", tree, *parents,
                               data=f"Publish memory batch\n\nMemory-Batch: {batch}\n",
-                              repository=repository).strip()
+                              repository=repository,
+                              environment={"GIT_AUTHOR_DATE": f"@{int(authored)}"} if authored else None).strip()
             self.git("update-ref", "HEAD", commit, expected or "0" * len(commit), repository=repository)
             if first:
                 try:
