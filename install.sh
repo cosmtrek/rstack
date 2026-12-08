@@ -8,7 +8,7 @@
 #
 # 目录：claude-lead 依赖 Claude Code 主会话，只装到 Claude（$CLAUDE_SKILL_DIR，默认 ${CLAUDE_CONFIG_DIR:-~/.claude}/skills）；
 # 其余技能同时装到 Codex（$CODEX_SKILL_DIR，默认 ${CODEX_HOME:-~/.codex}/skills）；
-# agy 只装 AGY_SKILLS 里列的（目前是 agent-retro，$AGY_SKILL_DIR，默认 ${GEMINI_HOME:-~/.gemini}/config/skills）。
+# agy 只装 AGY_SKILLS 里列的（目前是 agent-retro 和 agent-memory，$AGY_SKILL_DIR，默认 ${GEMINI_HOME:-~/.gemini}/config/skills）。
 # 把某个变量设为空字符串就跳过那一边。
 # 私有目录：$RSTACK_HOME（默认 ~/.rstack）下的 config/、agent-retro/、bot-retro/、state/delegate/、state/hooks/、memory/inbox/，权限 700。
 # 记忆：rstack-memory 链到 ~/.local/bin；Codex 的 config.toml 会加上 [sandbox_workspace_write] writable_roots = [inbox]（先备份，CODEX_SKILL_DIR="" 时跳过）；
@@ -46,7 +46,7 @@ CLAUDE_DIR=${CLAUDE_SKILL_DIR-"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"}
 CODEX_DIR=${CODEX_SKILL_DIR-"${CODEX_HOME:-$HOME/.codex}/skills"}
 AGY_DIR=${AGY_SKILL_DIR-"${GEMINI_HOME:-$HOME/.gemini}/config/skills"}
 CLAUDE_ONLY=" claude-lead "
-AGY_SKILLS=" agent-retro "   # agy 支持矩阵见 README「支持的 harness」；新技能验证过再加进来
+AGY_SKILLS=" agent-retro agent-memory "   # agy 支持矩阵见 README「支持的 harness」；新技能验证过再加进来
 
 link() {  # link <目标目录> <技能源目录>
   local d=$1 s=${2%/} dst

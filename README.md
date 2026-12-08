@@ -66,6 +66,9 @@
 |---|---|---|---|
 | `claude-lead` | ✅ 主会话（派发给 codex） | ➖ 不安装：它本身就是执行者 | ➖ 不安装 |
 | `agent-retro` 技能 | ✅ | ✅ | ✅ 安装到 `~/.gemini/config/skills` |
+| `agent-memory` 技能与 `rstack-memory` | ✅ | ✅ 便条目录加入 `writable_roots` | ✅ 安装到 `~/.gemini/config/skills`，`settings.json` 放行 `note`/`find` 和记忆目录读权限 |
+| 全局约定（含记忆用法，手动链到同一份源文件） | ✅ `~/.claude/CLAUDE.md` | ✅ `~/.codex/AGENTS.md` | ✅ `~/.gemini/GEMINI.md` |
+| 记忆夜间扫描 | ✅ | ✅ | ✅ 排除子代理、深度未知的会话暂缓 |
 | `bot-retro` 技能 | ✅ | ✅ | ➖ 不安装（bot 本体不复盘自己） |
 | `scan.py` / `turn.py` 读会话 | ✅ `cl:` | ✅ `cx:` | ✅ `ag:`，排除子代理会话（`nesting_depth > 0`） |
 | `replay.py` 回放 | ✅ 回放执行者是 Codex，与发起方无关 | ✅ | ✅ |
@@ -91,7 +94,7 @@ bash install.sh --hooks    # 可选：把 hook 合并进 Claude Code 设置，�
   只装到 `~/.claude/skills`（旧版装到 Codex 的那条软链会被清掉）。遵循 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`GEMINI_HOME`；
   `CLAUDE_SKILL_DIR` / `CODEX_SKILL_DIR` / `AGY_SKILL_DIR` 可指定其他目录，设为空字符串就跳过那一边。
 - 自动初始化私有目录 `$RSTACK_HOME`（默认 `~/.rstack`，权限 700），并给本仓库装提交前脱敏检查（git pre-commit hook，已有别的 pre-commit 时只提示不覆盖）。
-- 把 [`global/AGENTS.example.md`](global/AGENTS.example.md) 里需要的规则合并进你的全局约定（Claude Code 读 `CLAUDE.md`，Codex 读 `AGENTS.md`），然后新开会话。
+- 把 [`global/AGENTS.example.md`](global/AGENTS.example.md) 里需要的规则合并进你的全局约定（Claude Code 读 `CLAUDE.md`，Codex 读 `AGENTS.md`，agy 读 `~/.gemini/GEMINI.md`），然后新开会话。
 - 扫描和 hook 开箱可用。要定制，把示例复制进 `$RSTACK_HOME/config/` 再改（见下文「公开与私有」）。
 
 常用环境变量：

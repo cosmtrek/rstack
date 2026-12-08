@@ -1,6 +1,6 @@
 # 全局约定示例（节选）
 
-把这份内容合并进你所有 agent 共用的全局约定（例如 `~/.claude/CLAUDE.md` 和 `~/.codex/AGENTS.md` 链接到同一份源文件）。
+把这份内容合并进你所有 agent 共用的全局约定（例如 `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md` 和 `~/.gemini/GEMINI.md` 链接到同一份源文件）。
 这里只放和 claude-lead / agent-retro 配合的几条，其余按你的习惯写。
 
 - **读得多、改得多的活派出去（Claude 主会话）**：用户没提委派也要自己判断。要翻很多文件才能弄清现状的排查和盘点，
