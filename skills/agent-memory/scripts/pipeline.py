@@ -1,5 +1,5 @@
 """Run the daily memory pipeline and its model budget."""
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 from datetime import datetime
 import difflib
@@ -285,6 +285,35 @@ def inferred_candidates(answer, turns, context):
             raise MemoryError("distill 的确认命题无法定位")
         row["said_at"] = said_at(turn.get("time"))
     return values
+
+
+def distill_results(response, sessions, topic, known_topics, skips):
+    """Validate the entire response before any session can advance."""
+    grouped = len(sessions) > 1
+    if grouped:
+        results = response.get("candidates")
+        if not isinstance(results, list) or len(results) != len(sessions):
+            raise MemoryError("distill 分组候选列表无效")
+    else:
+        results = [response.get("candidates")]
+    validated = []
+    for values, session in zip(results, sessions):
+        items = inferred_candidates({"candidates": values}, session["turns"], session["context"])
+        valid_items, referenced_projects = [], set()
+        for item in items:
+            try:
+                project = scope_project(item["scope"], known_topics if topic else ())
+            except MemoryError:
+                if grouped:
+                    raise
+                skips["invalid-candidate"] += 1
+                continue
+            if project:
+                referenced_projects.add(project)
+            item["topic"] = topic
+            valid_items.append(item)
+        validated.append((valid_items, referenced_projects))
+    return validated
 
 
 def said_at(timestamp):
@@ -637,27 +666,34 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
 
     distilled, succeeded, contributing, partial = [], set(), set(), {}
     consolidation_reserve = config.get("consolidation_reserve", 32000)
+    group_sessions = config.get("distill_group_sessions", 8)
+    group_bytes = config.get("distill_group_bytes", 40000)
+    pick_counts = Counter(candidate["key"] for candidate in picks)
+    inputs = deque()
     for candidate in picks:
-        key = candidate["key"]
         turns = [turn for turn in candidate["turns"] if turn["key"] not in blocked]
         skips["withdrawn-turn"] += len(candidate["turns"]) - len(turns)
-        if not turns:
+        context = candidate["context"]
+        context = evidence_turn(context, 8000) if context and context["key"] not in blocked else None
+        inputs.append((candidate, {"context": context, "turns": [turn for turn in turns if ready(turn)]}, len(turns)))
+
+    while inputs:
+        candidate, session, full_count = inputs.popleft()
+        key = candidate["key"]
+        if not full_count:
             succeeded.add(key)
             continue
-        full_count = len(turns)
-        turns = [turn for turn in turns if ready(turn)]
+        turns = session["turns"]
         if not turns:
             reasons[key] = "until"
             continue
         topic = candidate["topic"]
-        context = candidate["context"]
-        context = evidence_turn(context, 8000) if context and context["key"] not in blocked else None
         plan = consolidation(files, rules, tombstones, distilled, contexts, notes, known_topics)
         current_size = model.input_size(model.prepare("consolidate", plan)) or 0
         retain = max(consolidation_reserve, current_size + budget.minimum)
+        shared = {"topic": topic, "known_topics": sorted(known_topics) if topic else []}
         while True:
-            payload = {"topic": topic, "known_topics": sorted(known_topics) if topic else [],
-                       "context": context, "turns": turns}
+            payload = {**shared, "context": session["context"], "turns": turns}
             size = model.input_size(model.prepare("distill", payload))
             if len(turns) == 1 or (size is not None and budget.fits(size, retain)):
                 break
@@ -677,48 +713,61 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         if size is None or not budget.fits(size, retain):
             reasons[key] = "oversize" if size is None else "budget"
             continue
+
+        sessions = [{"context": session["context"], "turns": turns}]
+        group = [(candidate, full_count)]
+        # Sliced or excerpted turns stay on the single-session path. Duplicate
+        # transcripts of one session share a progress key and stay separate too.
+        if turns is session["turns"] and len(turns) == full_count and pick_counts[key] == 1:
+            while inputs and len(group) < group_sessions:
+                following, next_session, next_count = inputs[0]
+                if (following["topic"] != topic or pick_counts[following["key"]] != 1
+                        or not next_count or len(next_session["turns"]) != next_count):
+                    break
+                proposed = {**shared, "sessions": sessions + [next_session]}
+                prompt = model.prepare("distill", proposed)
+                size = model.input_size(prompt)
+                if len(prompt.encode()) > group_bytes or size is None or not budget.fits(size, retain):
+                    break
+                inputs.popleft()
+                group.append((following, next_count))
+                sessions = proposed["sessions"]
+                payload = proposed
+
         try:
             response = model.ask("distill", payload, retain)
             if response is None:
-                reasons[key] = "budget"
+                reasons.update((member["key"], "budget") for member, _ in group)
                 continue
-            new_items = inferred_candidates(response, turns, context)
+            results = distill_results(response, sessions, topic, known_topics, skips)
         except MemoryError as error:
             failures.append(error)
-            reasons[key] = "model-failure"
+            reasons.update((member["key"], "model-failure") for member, _ in group)
             continue
-        valid_items, referenced_projects = [], set()
-        for item in new_items:
-            try:
-                project = scope_project(item["scope"], known_topics if topic else ())
-            except MemoryError:
-                skips["invalid-candidate"] += 1
-                continue
-            if project:
-                referenced_projects.add(project)
-            item["topic"] = topic
-            valid_items.append(item)
-        new_items = valid_items
-        summary["candidates"] += len(new_items)
-        new_contexts = dict(contexts)
-        if candidate["repo"] and topic and topic not in contexts and new_items:
-            new_contexts[topic] = repo_context(candidate["repo"], config)
-        # Cross-repository decisions need the target repository's context as well.
-        for item_topic in sorted(referenced_projects - new_contexts.keys()):
-            new_contexts[item_topic] = repo_context(known_topics[item_topic], config)
-        if new_items:
-            proposed = consolidation(files, rules, tombstones, distilled + new_items, new_contexts, notes, known_topics)
-            size = model.input_size(model.prepare("consolidate", proposed))
-            if size is None or not budget.fits(size):
-                reasons[key] = "oversize" if size is None else "budget"
-                continue
-            distilled.extend(new_items)
-            contexts = new_contexts
-            contributing.add(key)
-        succeeded.add(key)
-        if len(turns) < full_count:
-            partial[key] = partial_checkpoint(candidate, {turn["key"] for turn in turns}, blocked)
-            reasons[key] = "until" if not all(map(ready, candidate["turns"])) else "budget"
+
+        for (member, full_count), session, (new_items, referenced_projects) in zip(group, sessions, results):
+            key = member["key"]
+            summary["candidates"] += len(new_items)
+            if new_items:
+                new_contexts = dict(contexts)
+                if member["repo"] and topic and topic not in contexts:
+                    new_contexts[topic] = repo_context(member["repo"], config)
+                # Cross-repository decisions need the target repository's context as well.
+                for item_topic in sorted(referenced_projects - new_contexts.keys()):
+                    new_contexts[item_topic] = repo_context(known_topics[item_topic], config)
+                proposed = consolidation(files, rules, tombstones, distilled + new_items, new_contexts, notes, known_topics)
+                size = model.input_size(model.prepare("consolidate", proposed))
+                if size is None or not budget.fits(size):
+                    reasons[key] = "oversize" if size is None else "budget"
+                    continue
+                distilled.extend(new_items)
+                contexts = new_contexts
+                contributing.add(key)
+            succeeded.add(key)
+            turns = session["turns"]
+            if len(turns) < full_count:
+                partial[key] = partial_checkpoint(member, {turn["key"] for turn in turns}, blocked)
+                reasons[key] = "until" if not all(map(ready, member["turns"])) else "budget"
 
     acknowledgements, operations = {}, []
     if distilled or notes:

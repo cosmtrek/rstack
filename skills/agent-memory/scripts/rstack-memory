@@ -27,7 +27,8 @@ def options(home):
     if not isinstance(data, dict):
         raise MemoryError("私有配置必须为 JSON 对象")
     for key in ("daily_tokens", "output_token_reserve", "max_sessions", "max_notes",
-                "model_timeout", "consolidation_reserve", "rules_bytes"):
+                "model_timeout", "consolidation_reserve", "rules_bytes",
+                "distill_group_sessions", "distill_group_bytes"):
         if key in data and (type(data[key]) is not int or data[key] <= 0):
             raise MemoryError("私有配置的预算和上限必须为正整数")
     for key in ("quiet_seconds", "model_retries"):

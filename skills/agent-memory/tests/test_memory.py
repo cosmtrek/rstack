@@ -36,12 +36,18 @@ assert sys.argv[1:4] == ["-a", "never", "exec"]
 for flag in ("--ephemeral", "read-only", "mcp_servers={}", 'web_search="disabled"'):
     assert flag in sys.argv
 data = json.loads(prompt.splitlines()[-1])
-if "turns" in data:
+
+def distill(session):
     candidates = [
         {"type":"user", "scope":"global", "claim":"The user prefers a short review.",
          "why":"Use a short review during implementation.", "evidence":{"key":t["key"],"quote":"Prefer"}}
-        for t in data["turns"] if t["user"].startswith("Prefer")]
-    print(json.dumps({"candidates":candidates}))
+        for t in session["turns"] if t["user"].startswith("Prefer")]
+    return candidates
+
+if "sessions" in data:
+    print(json.dumps({"candidates":[distill(session) for session in data["sessions"]]}))
+elif "turns" in data:
+    print(json.dumps({"candidates":distill(data)}))
 else:
     sources = [c["evidence"]["key"] for c in data["candidates"]] + list(data["notes"])
     operations = [] if not sources else [{
