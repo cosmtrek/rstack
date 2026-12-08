@@ -168,7 +168,7 @@ def scope_project(scope, known_topics):
 
 
 def apply_operations(files, operations, evidence, tombstones, aliases, today, batch, *,
-                     known_topics=(), global_only=(), note_operations=None, accepted=None, times=None):
+                     known_topics=(), note_operations=None, accepted=None, times=None):
     if aliases:
         migrate_aliases(files, aliases)
     directions = json.loads(files.get(".state/directions.json", "{}"))
@@ -185,7 +185,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
         allowed = evidence | {key for key, target in acknowledged.items() if target == index}
         try:
             apply_operation(trial, trial_directions, operation, allowed, blocked, today, batch,
-                            delta, new_details, new_history, times or {}, known_topics, global_only)
+                            delta, new_details, new_history, times or {}, known_topics)
             if trial != files or trial_directions != directions:
                 rebuild_indexes(trial, trial_directions)
                 validate_index_limits(trial)
@@ -212,7 +212,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
 
 
 def apply_operation(files, directions, operation, evidence, blocked, today, batch, counts, details, history,
-                    times, known_topics, global_only):
+                    times, known_topics):
     # A slug is restricted to short kebab-case below, and English filenames such as
     # "delegate-reply-sends-confirmed-text" trip the long-token entropy check, so it is checked separately.
     unchecked = {key: value for key, value in operation.items() if key != "slug"} if isinstance(operation, dict) else None
@@ -253,8 +253,6 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
     project = old_project
     if kind != "archive" or "scope" in operation:
         project = scope_project(operation.get("scope"), known_topics)
-    if (old_project or project) and any(key in global_only for key in sources):
-        raise MemoryError("无仓库会话的来源只允许 global scope")
     if kind in ("update", "archive") and project != old_project:
         raise MemoryError("操作目标路径与 scope 不一致")
     if kind != "add":

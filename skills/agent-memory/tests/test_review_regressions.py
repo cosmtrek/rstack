@@ -423,7 +423,7 @@ with store.locked():
         self.assertEqual(self.summary(outcome)["skips"]["invalid-operation"], 1)
         self.assertTrue(any("scope" in value for name,value in files.items() if name.startswith("log/")))
 
-    def test_non_repository_session_cannot_publish_to_known_project(self):
+    def test_non_repository_session_can_publish_to_known_project_only(self):
         repo = self.root / "known-project"
         repo.mkdir()
         subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
@@ -437,17 +437,20 @@ if "turns" in data:
     assert data["topic"] == ""
     candidate = {"type": "feedback", "scope": "global", "claim": "Use brief reviews.",
                  "why": "They are easy to read.", "evidence": {"key": data["turns"][0]["key"], "quote": "Prefer"}}
-    invalid = dict(candidate, scope="topic:known-project")
-    print(json.dumps({"candidates": [invalid, candidate]}))
+    known = dict(candidate, scope="topic:known-project")
+    invented = dict(candidate, scope="topic:invented")
+    print(json.dumps({"candidates": [known, invented, candidate]}))
 else:
     assert data["known_topics"] == ["known-project"]
-    candidate, = data["candidates"]
+    candidate = data["candidates"][0]
     operation = {"op": "add", "type": "feedback", "scope": "topic:known-project", "name": "Brief review",
                  "description": "When reviewing", "claim": candidate["claim"], "why": candidate["why"],
                  "sources": [candidate["evidence"]["key"]]}
-    print(json.dumps({"operations": [operation, dict(operation, scope="global")]}))
+    print(json.dumps({"operations": [operation, dict(operation, scope="topic:invented", name="Other"),
+                                     dict(operation, scope="global")]}))
 """)
         outcome = self.summary(self.cli("run"))
         self.assertEqual(outcome["skips"], {"invalid-candidate": 1, "invalid-operation": 1})
         self.assertTrue((self.store.root / "global/brief-review.md").exists())
-        self.assertFalse((self.store.root / "projects").exists())
+        self.assertTrue((self.store.root / "projects/known-project/brief-review.md").exists())
+        self.assertFalse((self.store.root / "projects/invented").exists())

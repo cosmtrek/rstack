@@ -302,7 +302,7 @@ def distill_results(response, sessions, topic, known_topics, skips):
         valid_items, referenced_projects = [], set()
         for item in items:
             try:
-                project = scope_project(item["scope"], known_topics if topic else ())
+                project = scope_project(item["scope"], known_topics)
             except MemoryError:
                 if grouped:
                     raise
@@ -810,10 +810,9 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             pending.pop(key, None)
     accepted = set()
     evidence = {row["evidence"]["key"] for row in distilled}
-    global_only = {row["evidence"]["key"] for row in distilled if not row["topic"]}
     times = {row["evidence"]["key"]: row["said_at"] for row in distilled if row.get("said_at")}
     counts, details, history = apply_operations(files, operations, evidence, tombstones, {}, today, batch,
-                                                 known_topics=known_topics, global_only=global_only,
+                                                 known_topics=known_topics,
                                                  note_operations=acknowledgements, accepted=accepted, times=times)
     consumed = sorted(key[5:] for key, index in acknowledgements.items() if index in accepted)
     if notes:
