@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成 README 里的两张设计框架图（SVG）。改文字或布局后重跑：python3 docs/gen_diagrams.py [输出目录，默认 docs/]"""
+"""生成 README 里的设计框架图（SVG）。改文字或布局后重跑：python3 docs/gen_diagrams.py [输出目录，默认 docs/]"""
 import sys
 from html import escape
 from pathlib import Path
@@ -254,8 +254,70 @@ def agent_retro():
     return s.render()
 
 
+def agent_memory():
+    s = SVG(1000, 748, "agent-memory：每晚从三家 agent 的会话里提炼已确认的事实和决定，供所有 agent 查")
+    # 输入
+    s.group(38, 45, 180, 270, "输入 · 会话与便条", GRAY)
+    for i, (t, a) in enumerate([("Claude 会话", "含 worktree，不含子代理"), ("Codex 会话", "排除派发和无头调用"),
+                                ("agy 会话", "含 T3 Code 里的 agy"), ("便条 inbox", "rstack-memory note")]):
+        s.box(52, 64 + i * 61, 152, 54, t, [a], style="input", tsize=14)
+    # 流水线
+    s.group(232, 45, 530, 270, "每晚 03:30 · 四步流水线")
+    X, W, H = [246, 374, 502, 630], 118, 90
+    steps = [("01", "收集", ["按水位增量读", "排除 bot、/tmp", "凭证过滤"], "程序"),
+             ("02", "提炼", ["小会话合并调用", "先过代码测试", "候选带原话引文"], "codex"),
+             ("03", "整理", ["一个主题一条", "晚说的为准", "冲突只报不写"], "codex"),
+             ("04", "发布", ["逐条校验", "一批一个提交", "可按批撤回"], "程序")]
+    for x, (n, t, l, b) in zip(X, steps):
+        s.box(x, 72, W, H, t, l, num=n, badge=b, tsize=14)
+    s.arrow([(218, 117), (244, 117)], GRAY)
+    for a, b in zip(X, X[1:]):
+        s.arrow([(a + W, 117), (b - 2, 117)])
+    s.box(246, 200, 118, 70, "触发", ["每晚 systemd", "--until 按天回放"], style="input", tsize=14)
+    s.box(374, 200, 246, 70, "整理时参照", ["全局约定 · 仓库文档与近期提交", "Claude 原生记忆 · 已撤回的内容"],
+          style="input", tsize=14)
+    s.box(630, 200, 118, 70, "运行记录", ["log/ 每批统计", "反复失误交复盘"], style="record", tsize=14)
+    s.arrow([(305, 198), (305, 164)], GRAY, dashed=True)
+    s.arrow([(560, 198), (560, 164)], GRAY)
+    s.arrow([(689, 162), (689, 198)], GRAY)
+    # 记忆库
+    s.group(786, 45, 176, 270, "记忆库 · 私有 git", GRAY)
+    for i, (t, a) in enumerate([("MEMORY.md", "全局条目 + 项目入口"), ("global/", "跨项目的条目"),
+                                ("projects/<仓库>/", "项目索引与条目"), (".state/", "水位、批次、撤回")]):
+        s.box(798, 64 + i * 61, 152, 54, t, [a], style="record", tsize=14)
+    s.arrow([(748, 117), (796, 117)])
+
+    # 使用
+    s.group(38, 350, 924, 114, "使用 · 三家共用一份全局约定")
+    for i, (t, a, b) in enumerate([("Claude Code", "CLAUDE.md 全局约定", "agent-memory 技能"),
+                                   ("Codex", "AGENTS.md 全局约定", "便条目录可写"),
+                                   ("agy", "GEMINI.md 全局约定", "settings 放行命令")]):
+        s.box(52 + i * 162, 374, 150, 70, t, [a, b], style="dyn", tsize=14)
+    s.box(538, 374, 200, 70, "find · note", ["find 查标题、触发条件、路径", "note 记便条，次夜归并"], tsize=14)
+    s.box(750, 374, 198, 70, "优先级最低", ["全局约定 > 仓库现状 >", "agent 原生记忆 > 全局记忆"], style="plain", tsize=14)
+    s.arrow([(874, 315), (874, 372)], label="按需读条目", lpos=(874, 333))
+    s.arrow([(128, 372), (128, 317)], GRAY, dashed=True, label="会话 · note", lpos=(128, 336))
+
+    # 条目
+    s.group(38, 496, 924, 232, "条目 · 四类各有口径，正文格式统一")
+    kinds = [("user · 用户是谁", ["角色、专长、背景", "跨项目的个人偏好", "项目内偏好归 project", "Why、How 可省"]),
+             ("feedback · 怎么干活", ["说成一般要求的纠正", "长期授权、指定的默认做法", "不收单次纠正和拍板", "必须有 Why 和 How"]),
+             ("project · 看不出的决定", ["选择理由、否决与重开条件", "跨仓约定、发布边界、归属", "不收进展和一次性安排",
+                                       "必须有 Why"]),
+             ("reference · 东西在哪", ["主机、看板、频道、入口命令", "≤15 行列表，不记凭证", "多步流程写进仓库文档",
+                                     "Why、How 可省"])]
+    for i, (t, l) in enumerate(kinds):
+        s.box(52 + i * 228, 522, 216, 110, t, l, style="step" if i in (1, 2) else "plain", tsize=14)
+    s.text(52, 660, "正文：结论 → Why: 理由 → How to apply: 何时、怎么用；frontmatter 五个字段 "
+                    "name · description · type · sources · confirmed", 11.5, MUTED)
+    s.text(52, 682, "范围看目录：默认记到会话所在仓库，用户明确泛化或与仓库无关才进 global/；不新建项目", 11.5, MUTED)
+    s.text(52, 704, "不记：读代码能知道的、进展和一次性安排、助手的推测、凭证和第三方隐私、原始对话", 11.5, MUTED)
+    return s.render()
+
+
 if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent
     out.mkdir(parents=True, exist_ok=True)
     (out / "claude-lead.svg").write_text(claude_lead(), encoding="utf-8")
     (out / "agent-retro.svg").write_text(agent_retro(), encoding="utf-8")
+    (out / "agent-memory.svg").write_text(agent_memory(), encoding="utf-8")

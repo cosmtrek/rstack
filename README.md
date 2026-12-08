@@ -52,6 +52,8 @@
 
 ## agent-memory · 跨 agent 全局记忆
 
+<p align="center"><img src="docs/agent-memory.svg" alt="agent-memory 设计框架：每晚收集 Claude、Codex、agy 会话和便条，经收集、提炼、整理、发布四步写入私有 git 记忆库，三家 agent 通过同一份全局约定按需读取；条目分 user、feedback、project、reference 四类" width="100%"></p>
+
 每日增量扫描 Claude Code、Codex 和 agy 会话，经凭证过滤后提炼已确认的事实、偏好和决定。私有记忆库在 `$RSTACK_HOME/memory`，优先级低于全局约定、仓库现状和 agent 自身记忆。
 
 - 浏览时读顶层 `MEMORY.md` 和 `projects/<当前仓库名>/MEMORY.md`，再按需打开条目。顶层列出 `global/` 条目和项目入口，项目索引列出方向及同目录条目。
