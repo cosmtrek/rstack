@@ -691,7 +691,7 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         plan = consolidation(files, rules, tombstones, distilled, contexts, notes, known_topics)
         current_size = model.input_size(model.prepare("consolidate", plan)) or 0
         retain = max(consolidation_reserve, current_size + budget.minimum)
-        shared = {"topic": topic, "known_topics": sorted(known_topics) if topic else []}
+        shared = {"topic": topic, "known_topics": sorted(known_topics)}
         while True:
             payload = {**shared, "context": session["context"], "turns": turns}
             size = model.input_size(model.prepare("distill", payload))

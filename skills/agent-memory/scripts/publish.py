@@ -234,6 +234,11 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
         history.append({"op": kind, "reason": reason})
         return
     sources = operation.get("sources")
+    target = operation.get("target")
+    if isinstance(sources, list) and kind != "add" and isinstance(target, str) and target in files:
+        # Models often repeat the target's existing sources on an update; keep only this batch's.
+        known = set(parse_entry(files[target])[0]["sources"])
+        sources = [s for s in sources if s not in known] or sources
     if (not isinstance(sources, list) or not 1 <= len(sources) <= 5
             or not all(isinstance(s, str) and s in evidence for s in sources)):
         raise MemoryError("模型引用了本批以外的来源")

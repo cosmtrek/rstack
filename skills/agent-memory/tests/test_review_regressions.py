@@ -445,7 +445,7 @@ with store.locked():
         self.stub("""import json, sys
 data = json.loads(sys.argv[-1].splitlines()[-1])
 if "turns" in data:
-    assert data["topic"] == ""
+    assert data["topic"] == "" and data["known_topics"] == ["known-project"], data
     candidate = {"type": "feedback", "scope": "global", "claim": "Use brief reviews.",
                  "why": "They are easy to read.", "evidence": {"key": data["turns"][0]["key"], "quote": "Prefer"}}
     known = dict(candidate, scope="topic:known-project")

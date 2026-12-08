@@ -84,3 +84,23 @@ class ThirdReview(Fixture):
         second = self.summary(self.cli("run", "--since", "2026-11-01"))
         self.assertEqual((second["candidates"], second["deferred"]), (1, {}))
         self.assertEqual(read_rows(self.store.snapshot(), ".state/pending.jsonl"), [])
+
+    def test_messages_from_other_agents_are_not_user_turns(self):
+        rows = claude_rows('[T3 Code: the agent in T3 thread "abc" sent this message, not the user.]\n\nPrefer my plan.')
+        write_rows(self.claude, rows)
+        summary = self.summary(self.cli("run"))
+        self.assertEqual(summary["distill_calls"], 0)
+        self.assertEqual(summary["collect"].get("eligible", 0), 0)
+
+    def test_update_that_repeats_the_targets_sources_is_applied(self):
+        from publish import apply_operations
+        from test_memory import model_op
+        files = {}
+        apply_operations(files, [model_op("claude:s:1")], {"claude:s:1"}, [], {}, "2026-12-01", "b1")
+        target = next(name for name in files if name.startswith("global/") and name.endswith(".md"))
+        update = dict(model_op("claude:s:2", claim="Use very short reviews."), op="update", target=target,
+                      sources=["claude:s:2", "claude:s:1"])
+        counts, _, _ = apply_operations(files, [update], {"claude:s:2"}, [], {}, "2026-12-02", "b2")
+        self.assertEqual(counts["update"], 1)
+        self.assertIn("very short", files[target])
+        self.assertIn('"claude:s:1"', files[target])
