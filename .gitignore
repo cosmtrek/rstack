@@ -3,7 +3,6 @@ __pycache__/
 
 # 私有配置和本地覆盖层：真正的配置在 $RSTACK_HOME/config/（默认 ~/.rstack），仓库里只放 *.example.*
 skills/agent-retro/config.json
-skills/bot-retro/config.json
 *.local.*
 
 # 复盘产物和运行日志：只该出现在 $RSTACK_HOME/agent-retro、$RSTACK_HOME/state，误写进仓库也不要提交
