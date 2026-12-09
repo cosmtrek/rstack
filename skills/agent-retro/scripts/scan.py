@@ -16,9 +16,9 @@ import argparse, collections, datetime as dt, glob, importlib.util, json, os, re
 def _load(name):
     spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.realpath(__file__)), name + '.py'))
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
-paths = _load('rstack_paths'); agy = _load('agy_log')
+paths = _load('rstack_paths'); agy = _load('agy_log'); sk = _load('skill_stats')
 
-METRICS_VERSION = 7
+METRICS_VERSION = 8
 # v2: 按记录时间戳筛选、覆盖统计；v3: 用户消息分推进/介入，读 hook 命中日志
 # v4: 默认排除复盘会话；介入正则只做预标注，另出 turns.tsv 供人工判读；新增空确认、技能使用、
 #     help 会话是否加载过速查技能、报错细分、每千次工具调用比率；Codex 拦截只认明确的拒绝文本；样本按会话轮流取
@@ -28,6 +28,8 @@ METRICS_VERSION = 7
 # v6: 兼容自定义会话目录和新版 Hook 日志，补计委派提醒，移除环境专用的流程排除项
 # v7: 新增 Antigravity（agy）会话（ag: 前缀，排除 nesting_depth > 0 的子代理会话）；sessions 多一项 agy，
 #     user_turns / tool_calls 等计数含 agy，跨期比较时看 rates，或减去 agy 部分再和 v6 比
+# v8: 新增 skills（技能盘点）：对照本机技能清单按会话计数，分手动 / 自动、宿主、周，附共现、描述相似度和清除 / 合并候选；
+#     skill_usage 口径不变（事件次数），Codex 的 apply_patch 不再算作用了技能
 AGENT_RETRO_DIR = paths.AGENT_RETRO_DIR
 
 def load_config():
@@ -75,7 +77,7 @@ HELP_CLIS = CFG.get('help_clis') or ['gh', 'kubectl', 'docker', 'aws', 'gcloud']
 HELP = re.compile(r'((?:' + '|'.join(map(re.escape, HELP_CLIS)) + r')\s+[\w+.-]+(?:\s+[\w+.-]+)?)\s+(?:--help|-h\b)')
 RETRO_RUN = re.compile(r"""(?:agent|weekly)-retro/scripts/(?:scan|replay)\.py(?:\\?['"])?\s+--""")
 RETRO_CMD = re.compile(r'<command-name>/?(?:agent|weekly)-retro</command-name>')
-SKILL_PATH = re.compile(r'skills/([\w-]+)/(?:SKILL\.md|scripts/[\w.-]+)')
+SKILL_PATH = re.compile(r'skills/([\w-]+)/(SKILL\.md|scripts/[\w.-]+)')
 CHEATSHEET = CFG.get('cheatsheet_skill')  # CLI 速查技能名；help 会话里加载过它的比例说明速查有没有被用上
 SKIP_USER = ('<', '[Request', 'Base directory for this skill', 'This session is being continued', 'Delegated task', '# AGENTS.md', '# 方案评审任务', 'Context handoff', '[Historical')
 
@@ -208,32 +210,35 @@ class Acc:
         self.M = collections.Counter(); self.C = collections.defaultdict(lambda: {'sessions': set(), 'branches': set()})
         self.turns = []; self.skills = collections.Counter(); self.errk = collections.Counter()
         self.help_cmd = collections.Counter(); self.help_sess = set(); self.sheet_sess = set(); self.excluded = []; self.F = Flows()
+        self.S = sk.SkillStats(CFG); self.roots = set()
     def add(self, key, sample, src):
         self.B[key]['count'] += 1
         s = self.B[key]['samples'][src]
         if len(s) < 6: s.append(sample[:220].replace('\n', ' '))
     def cover(self, cwd, branch, sid):
         if not cwd: return
-        k = repo_root(cwd); self.C[k]['sessions'].add(sid)
+        k = repo_root(cwd); self.C[k]['sessions'].add(sid); self.roots.add(os.path.expanduser(k))
         if branch: self.C[k]['branches'].add(branch)
     def user(self, ts, kind, src, text):
         # 介入 = 纠正 agent 或追问进度 / 卡顿；拍板、补需求、改范围算推进。正则只是预标注，判读看 turns.tsv
         # 长消息多是 agent 写给子线程的任务说明（在子会话里以 user 身份出现），不算人的输入
         self.M['user_turns'] += 1
         t = text.strip()
-        if len(t) > 300: return
+        if len(t) > 300: self.S.user(src, t, ''); return
         tag = ''
         if EMPTY_OK.match(t): tag = '空确认'; self.add('empty_confirm', t, src)
         elif USER_CORR.search(t): tag = '纠正?'; self.add('intervention_correction', t, src)
         elif USER_OBS.search(t): tag = '追问?'; self.add('intervention_observability', t, src)
         self.turns.append((ts, kind, src, tag, t.replace('\t', ' ').replace('\n', ' ⏎ ')))
-    def skill(self, name, src):
-        self.skills[name] += 1
+        self.S.user(src, t, tag)
+    def skill(self, name, src, ts=None, how='load'):
+        self.skills[name] += 1; self.S.use(name, src, ts, how)
         if CHEATSHEET and name == CHEATSHEET: self.sheet_sess.add(src)
-    def helps(self, cmd, src):
+    def helps(self, cmd, src, ts=None, skills=True):
         for h in HELP.findall(cmd):
             self.add('help_lookup', h, src); self.help_cmd[h] += 1; self.help_sess.add(src)
-        for m in SKILL_PATH.finditer(cmd): self.skill(m.group(1), src)
+        if skills:
+            for m in SKILL_PATH.finditer(cmd): self.skill(m.group(1), src, ts, 'load' if m.group(2) == 'SKILL.md' else 'script')
 
 def retro_start(path):
     """复盘会话 = 用户用 /agent-retro（改名前叫 /weekly-retro）发起，或会话里真的执行过扫描 / 回放脚本。返回第一次发起的时间戳，
@@ -281,11 +286,11 @@ def scan_claude(files, A, W0):
                 t = b.get('type')
                 if t == 'tool_use':
                     names[b.get('id')] = b.get('name'); A.M['tool_calls'] += 1; i = b.get('input') or {}
-                    if b.get('name') == 'Skill' and i.get('skill'): A.skill(i['skill'], src)
+                    if b.get('name') == 'Skill' and i.get('skill'): A.skill(i['skill'], src, x)
                     elif b.get('name') == 'Read':
                         m = SKILL_PATH.search(str(i.get('file_path')))
-                        if m: A.skill(m.group(1), src)
-                    elif b.get('name') == 'Bash': A.helps(i.get('command', ''), src); A.F.call(x, i.get('command', ''))
+                        if m: A.skill(m.group(1), src, x)
+                    elif b.get('name') == 'Bash': A.helps(i.get('command', ''), src, x); A.F.call(x, i.get('command', ''))
                 elif t == 'tool_result' and b.get('is_error'):
                     txt = text_of(b.get('content')).replace('\n', ' '); n = names.get(b.get('tool_use_id'), '?')
                     k = err_kind(n, txt); A.errk[k] += 1
@@ -316,7 +321,8 @@ def scan_codex(files, A, W0):
                 elif p.get('role') == 'assistant':
                     for m in SELF_CORR.finditer(txt): A.add('self_correction', m.group(0), src)
             elif pt in ('function_call', 'custom_tool_call', 'local_shell_call'):
-                A.M['tool_calls'] += 1; A.helps(json.dumps(p, ensure_ascii=False), src)
+                # apply_patch 是在改技能文件，不算用了技能
+                A.M['tool_calls'] += 1; A.helps(json.dumps(p, ensure_ascii=False), src, x, skills=p.get('name') != 'apply_patch')
                 for cm in codex_cmds(p): A.F.call(x, cm)
             elif pt in ('function_call_output', 'custom_tool_call_output'):
                 out = json.dumps(p.get('output', ''), ensure_ascii=False)
@@ -339,9 +345,9 @@ def scan_agy(convs, A, W0):
             elif kind == 'call':
                 A.M['tool_calls'] += 1
                 cmd = agy.command(a, b)
-                if cmd is not None: A.helps(cmd, src); A.F.call(x, cmd)
+                if cmd is not None: A.helps(cmd, src, x); A.F.call(x, cmd)
                 m = SKILL_PATH.search(agy.file_path(b) or '')
-                if m: A.skill(m.group(1), src)
+                if m: A.skill(m.group(1), src, x)
             elif kind == 'result':
                 txt = agy.result_error(a, b)
                 if txt is None: continue
@@ -436,7 +442,10 @@ def main():
             **{k + '_per_100_turns': round(counts[k] * 100 / ut, 1) for k in ('intervention_correction', 'intervention_observability', 'empty_confirm')}},
         'help': {'sessions': len(A.help_sess), 'sessions_loaded_cheatsheet': len(A.help_sess & A.sheet_sess), 'top': A.help_cmd.most_common(15)},
         'skill_usage': dict(A.skills.most_common()), 'error_kinds': dict(A.errk.most_common()),
-        'hook_hits': hook_hits(W), 'flows': A.F.report(), 'coverage': cov,
+        'hook_hits': hook_hits(W), 'flows': A.F.report(),
+        'skills': A.S.report(CFG, sorted(r for r in A.roots if os.path.isdir(r)), since, until,
+                             sk.history(os.path.join(AGENT_RETRO_DIR, 'metrics.jsonl'), since)),
+        'coverage': cov,
     }
     os.umask(0o077)
     os.makedirs(a.out, exist_ok=True)
@@ -454,9 +463,20 @@ def main():
         w.write('\n最费步的一次（看完整轨迹用 turn.py）：\n\n' + '\n'.join(f"- {r['domain']}〔{r['example']['src']}〕{r['example']['user']} → {' / '.join(r['example']['seq'])}" for r in metrics['flows']['top'][:6]) + '\n')
         w.write('\n跨 ≥3 个会话反复出现的 ID / 坐标（每次都要重新查或手写）：\n\n' + '\n'.join(f'- {k}：{n} 个会话 {c} 次，{t}' for k, n, c, t in metrics['flows']['repeated_entities']) + '\n')
         w.write(f"\n临时手写的带鉴权请求包装脚本：{metrics['flows']['adhoc_wrappers']}\n")
-    brief = {k: v for k, v in metrics.items() if k not in ('coverage', 'flows')}
+        S = metrics['skills']
+        w.write(f"\n## 技能盘点（清单 {S['installed']} 个，本期用过 {S['used']} 个，历史 {S['history_days']} 天）\n\n"
+                '| 技能 | 范围 | 会话 | 宿主 | 点名 / 自动 | 自动后被纠正 | 描述字数 | 每周会话 |\n|---|---|---|---|---|---|---|---|\n')
+        for n, r in S['by_skill'].items():
+            if r['sessions']:
+                w.write(f"| {n} | {r['scope']} | {r['sessions']} | {' '.join(f'{k}{v}' for k, v in r['by_host'].items())} | {r['explicit']} / {r['auto']} "
+                        f"| {r['corrected_after_auto']} | {r['desc_chars']} | {' '.join(f'{k[-3:]}:{v}' for k, v in r['weekly'].items())} |\n")
+        w.write('\n候选（提示，进确认表前看描述、正文和会话原文）：\n\n' + '\n'.join(f"- {c['action']}：{c['skill']}，{c['why']}" for c in S['candidates']) + '\n')
+        w.write(f"\n清单外出现的名字（内置、已删除、非标准目录或路径误匹配）：{S['unlisted']}\n")
+    brief = {k: v for k, v in metrics.items() if k not in ('coverage', 'flows', 'skills')}
     brief['flows_top'] = [(r['domain'], r['instances'], r['mean_steps'], r['tool_share']) for r in metrics['flows']['top'][:8]]
     brief['covered_projects'] = len(cov)
+    brief['skills'] = {k: metrics['skills'][k] for k in ('installed', 'used')}
+    brief['skills']['candidates'] = len(metrics['skills']['candidates'])
     print(json.dumps(brief, ensure_ascii=False))
 
 if __name__ == '__main__':
