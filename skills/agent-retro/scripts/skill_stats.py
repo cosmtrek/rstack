@@ -12,7 +12,7 @@ scan.py 按文件路径加载本模块（`python3 -I` 下同目录模块不在 s
 """
 import collections, datetime as dt, glob, itertools, json, os, re
 
-ALIASES = {'weekly-retro': 'agent-retro'}  # 改名前后合并；环境里的其它改名写配置 skill_aliases
+ALIASES = {'weekly-retro': 'agent-retro', 'claude-lead': 'agent-lead'}  # 改名前后合并；环境里的其它改名写配置 skill_aliases
 IDLE_DAYS = 28        # 连续这么久没人用、且装了这么久的，列为清除候选
 EXPLICIT_SHARE = 0.8  # 手动占比高：描述没让模型认出来
 MISFIRE_SHARE = 0.3   # 自动加载后马上被纠正的比例高：描述太宽

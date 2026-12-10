@@ -34,7 +34,8 @@ def is_rstack_repo(root):
     if here and os.path.realpath(root) == here:
         return True
     if os.path.isfile(os.path.join(root, 'skills', 'agent-retro', 'scripts', 'scan.py')) \
-            and os.path.isdir(os.path.join(root, 'skills', 'claude-lead')):
+            and (os.path.isdir(os.path.join(root, 'skills', 'agent-lead'))
+                 or os.path.isdir(os.path.join(root, 'skills', 'claude-lead'))):
         return True
     try:
         out = subprocess.run(['git', '-C', root, 'config', '--get-regexp', r'^remote\..*\.url$'],

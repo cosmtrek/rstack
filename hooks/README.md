@@ -7,7 +7,7 @@
 
 目录约定：`$RSTACK_HOME` 默认 `~/.rstack`。规则、日志都在这里，不进仓库。
 
-只有 Claude Code 执行 hook；Codex 等其他 agent 靠全局约定和前置检查脚本。能做成脚本的优先做脚本。
+只有 Claude Code 实时执行 hook；Codex、agy 等其他宿主靠全局约定、前置检查脚本，以及事后由 `timing.py` 和 `agent-retro` 复算漏派。能做成脚本的优先做脚本。
 
 ## 守卫规则怎么写
 
@@ -40,6 +40,7 @@
 
 - 为什么需要它：委派判断写在技能里，但模型经常只加载了某个专项技能（比如排查类），委派判断根本没被读到；用 hook 在「已经读了很多」
   的那一刻兜底。
-- 阈值怎么调：`skills/claude-lead/scripts/timing.py` 用历史会话复算提醒点，看不同阈值能覆盖多少「读了很多却没派」的会话、
+- 阈值怎么调：`posttool_delegate_nudge.py` 同时维护了 Claude / Codex / agy 三端工具的只读与派发清零判定（`kind()`），
+  `skills/agent-lead/scripts/timing.py` 和 `agent-retro` 的 `scan.py` 直接复用它对三端历史主会话复算提醒点，看不同阈值能覆盖多少「读了很多却没派」的会话、
   提醒后有没有派、派出去的结果如何。
 - 计数存 `$RSTACK_HOME/state/hooks/nudge/<session>`（`NUDGE_STATE` 可改）。自测：`--selftest` 加 `NUDGE_STATE=<临时目录>`，喂 N 次 Read 期望第 N 次输出提醒。

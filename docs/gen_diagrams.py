@@ -7,10 +7,13 @@ from pathlib import Path
 BG = "#FAF9F5"
 INK = "#141413"
 MUTED = "#6F6B62"
-CLAY = "#C9603F"       # Claude terracotta（线条、标题）
+CLAY = "#C9603F"       # Terracotta（主强调：agent-lead、关键步骤）
 CLAY_SOFT = "#FBEAE3"  # 编号底色
 GRAY = "#8A867C"
-SAGE = "#6E8A55"
+SAGE = "#6E8A55"       # Sage（动态资产、agent-retro）
+SAGE_SOFT = "#EAF0E4"
+BLUE = "#4D7AA6"       # Slate blue（记录、agent-memory）
+BLUE_SOFT = "#EAF1F8"
 FONT = ("-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', "
         "'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Zen Hei', 'Segoe UI', sans-serif")
 
@@ -19,6 +22,7 @@ STYLES = {
     "plain":  dict(fill="#FFFFFF", stroke="#E4DFD4", sw=1.2, dash=None),
     "input":  dict(fill="#F0EDE5", stroke="#E4DFD4", sw=1.2, dash=None),
     "dyn":    dict(fill="#FFFFFF", stroke=SAGE, sw=1.6, dash=None),
+    "blue":   dict(fill="#FFFFFF", stroke=BLUE, sw=1.6, dash=None),
     "static": dict(fill="#F0EDE5", stroke="#CBC5B8", sw=1.2, dash="4 3"),
     "record": dict(fill="#EEF3F8", stroke="#BACBDD", sw=1.2, dash=None),
 }
@@ -71,49 +75,52 @@ class SVG:
 
     def arrow(self, pts, color=CLAY, dashed=False, label=None, lpos=None, head=True):
         d = "M" + " L".join(f"{a},{b}" for a, b in pts)
-        mk = f' marker-end="url(#ah-{"c" if color == CLAY else "g"})"' if head else ""
+        ak = {CLAY: "c", SAGE: "s", BLUE: "b"}.get(color, "g")
+        mk = f' marker-end="url(#ah-{ak})"' if head else ""
         da = ' stroke-dasharray="4 4"' if dashed else ""
         self.add(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="1.5"{da}{mk}/>')
         if label:
             lx, ly = lpos
-            wl = tw(label, 11) + 10
-            self.add(f'<rect x="{lx - wl / 2}" y="{ly - 10}" width="{wl}" height="16" fill="{BG}"/>')
-            self.text(lx, ly + 2, label, 11, GRAY if color != CLAY else MUTED, 400, "middle")
+            wl = tw(label, 11) + 12
+            self.add(f'<rect x="{lx - wl / 2}" y="{ly - 10}" width="{wl}" height="16" rx="4" fill="{BG}"/>')
+            tc = color if color in (SAGE, BLUE, CLAY) else GRAY
+            self.text(lx, ly + 2, label, 11, tc if color != CLAY else MUTED, 500, "middle")
 
-    def render(self):
+    def render(self, border=False):
         defs = "".join(
             f'<marker id="ah-{k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
             f'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{c}"/></marker>'
-            for k, c in (("c", CLAY), ("g", GRAY)))
+            for k, c in (("c", CLAY), ("g", GRAY), ("s", SAGE), ("b", BLUE)))
+        bd = ' stroke="#E4DFD4" stroke-width="1.5"' if border else ""
         return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.w} {self.h}" width="{self.w}" '
                 f'height="{self.h}" font-family="{escape(FONT)}" role="img">'
                 f'<title>{escape(self.title)}</title><defs>{defs}</defs>'
-                f'<rect width="{self.w}" height="{self.h}" rx="16" fill="{BG}"/>'
+                f'<rect width="{self.w}" height="{self.h}" rx="16" fill="{BG}"{bd}/>'
                 + "".join(self.out) + "</svg>\n")
 
 
-def claude_lead():
-    s = SVG(1000, 650, "claude-lead：Claude 当主管，codex 当执行者，agy 做方案评审")
+def agent_lead():
+    s = SVG(1000, 650, "agent-lead：主会话当 Lead，契约派发与异构评审")
     # 左侧入口
     s.box(40, 78, 140, 42, "新任务", style="plain")
-    s.box(40, 196, 140, 72, "读多了提醒", ["hook：连续 25 次只读", "只指向全局约定"], style="plain")
-    # Claude 主会话
-    s.group(200, 44, 760, 112, "Claude 主会话 · 想清楚")
+    s.box(40, 196, 140, 72, "读多了提醒", ["连续 25 次只读", "hook 或自检兜底"], style="plain")
+    # 主会话 Lead
+    s.group(200, 44, 760, 112, "主会话（Lead：Claude / agy / Codex）· 想清楚")
     W, H, Y = 166, 66, 68
     xs = [216, 404, 600, 780]
     s.box(xs[0], Y, W, H, "判断", ["派不派、派哪一步"], num="01")
     s.box(xs[1], Y, W, H, "写契约", ["几行到十几行，只写任务本身"], num="02")
     s.box(xs[2], Y, W, H, "复核", ["先读契约缺口，抽查证据"], num="04")
     s.box(xs[3], Y, W, H, "拍板 · 交付", ["取舍和用户定，对外写我做"], num="05")
-    # 执行者：codex 侦察施工审查，agy 方案评审
-    s.group(200, 188, 760, 104, "执行者 · 看清楚", GRAY)
-    s.box(404, 212, 322, 62, "侦察 · 施工 · 审查", ["codex：dispatch.sh 后台派发；审查另一模型只读"], num="03")
-    s.box(764, 212, 182, 62, "方案评审", ["agy · Gemini，另一模型族"])
+    # 执行者：默认 codex 侦察施工审查，异构模型族做方案评审
+    s.group(200, 188, 760, 104, "执行与独立视角 · 看清楚", GRAY)
+    s.box(404, 212, 322, 62, "侦察 · 施工 · 审查", ["dispatch.sh 后台派发（默认 codex）；审查只读"], num="03")
+    s.box(764, 212, 182, 62, "方案评审", ["自动选与 Lead 异构的模型族"])
     # 自迭代
     s.group(200, 324, 760, 112, "自迭代 · 越用越准", GRAY)
-    s.box(216, 350, 216, 66, "调整", ["契约模板 · 技能规则 · 提醒阈值"], style="plain")
-    s.box(468, 350, 216, 66, "复盘", ["stats · efficiency · timing.py"], style="plain")
-    s.box(720, 350, 216, 66, "记账", ["ledger.py note 记结论和返工原因"], style="plain")
+    s.box(216, 350, 216, 66, "调整", ["契约模板 · 模型路由 · 阈值"], style="plain")
+    s.box(468, 350, 216, 66, "复盘", ["stats --by-lead · agent-retro"], style="plain")
+    s.box(720, 350, 216, 66, "记账", ["自动记 Lead，note 记结论归因"], style="plain")
 
     s.arrow([(180, 99), (214, 99)])
     s.arrow([(382, 101), (402, 101)])
@@ -150,8 +157,8 @@ def agent_retro():
     s = SVG(1000, 962, "agent-retro：每周复盘，把 agent 的错误变成环境资产")
     # 输入
     s.group(38, 45, 180, 270, "输入 · 本机会话记录", GRAY)
-    for i, (t, a) in enumerate([("Claude 会话", "所有仓库与 worktree"), ("Codex 会话", "含派出去的子任务"),
-                                ("其他 agent", "无本地记录的按需补"), ("上期记录", "retro.md · 待验证改动")]):
+    for i, (t, a) in enumerate([("Claude / Codex", "所有仓库与 worktree"), ("agy 会话", "排除子代理会话"),
+                                ("委派台账", "台账与每次派发产物"), ("上期记录", "retro.md · 待验证改动")]):
         s.box(52, 64 + i * 61, 152, 54, t, [a], style="input", tsize=14)
     # 循环
     s.group(244, 45, 506, 270, "每周复盘循环")
@@ -242,7 +249,7 @@ def agent_retro():
                ("被拦 / 千次", ["权限拒绝、安全检查", "沙箱与 hook 拦截"], 1),
                ("高频流程 flows", ["实例数、平均步数", "专用工具采用率"], 0),
                ("hook 命中", ["命中与豁免，先自测", "3 期零命中提议删"], 0),
-               ("技能使用", ["skill_usage", "该走的技能走没走"], 0),
+               ("委派与技能", ["一次通过、外移与漏派", "各技能按会话触发盘点"], 0),
                ("回放通过率", ["无提示新会话做对没", "模型裁判 + 人工复核"], 0),
                ("记忆体检", ["超长、过期、矛盾", "索引大小前后对比"], 0)]
     for i, (t, l, rate) in enumerate(metrics):
@@ -315,9 +322,114 @@ def agent_memory():
     return s.render()
 
 
+def rstack_overview():
+    s = SVG(1200, 804, "rstack：让 Agent 越用越准的三件套（agent-lead · agent-memory · agent-retro）")
+
+    # 1. 顶部标题栏（适合独立发社交媒体的自解释抬头）
+    s.add(f'<rect x="44" y="28" width="68" height="24" rx="12" fill="{CLAY_SOFT}"/>')
+    s.text(78, 44, "rstack", 12.5, CLAY, 700, "middle")
+    s.text(124, 46, "让 Agent 越用越准的三件套", 21, INK, 700)
+    s.text(44, 73, "每次任务契约派发省上下文  ·  每晚定时提炼跨端共识  ·  每周复盘把失误沉淀成环境资产", 13, MUTED)
+
+    s.add('<rect x="856" y="24" width="300" height="54" rx="10" fill="#FFFFFF" stroke="#E4DFD4" stroke-width="1.2"/>')
+    s.text(1006, 44, "底层三端互通 · 任意主线程可当 Lead", 11, GRAY, 600, "middle")
+    s.text(1006, 65, "Claude Code  ·  Codex  ·  Antigravity", 13, INK, 700, "middle")
+
+    # 2. 顶部共享环境资产层（左右内边距严格对称 16px）
+    s.group(44, 102, 1112, 92, "共享环境资产层 · 三端实时读取，记忆与复盘持续写回", SAGE)
+    assets = [
+        ("全局约定 AGENTS.md", ["统一委派判断与红线（三端软链同源）"], "plain"),
+        ("三套技能与封装脚本", ["dispatch.sh · scan.py · rstack-memory"], "plain"),
+        ("守卫与提醒 Hooks", ["高危命令拦截 · 连读 25 次委派提醒"], "plain"),
+        ("私有目录 $RSTACK_HOME", ["模型路由配置 · 派发台账 · 私有记忆库"], "record"),
+    ]
+    for i, (t, lines, st) in enumerate(assets):
+        s.box(60 + i * 274, 122, 258, 56, t, lines, style=st, tsize=13.5)
+
+    # 顶部闭环连接箭头（54px 走廊，留足箭头与标签呼吸间距）
+    s.arrow([(218, 194), (218, 246)], GRAY, dashed=True, label="读取路由与红线", lpos=(218, 220))
+    s.arrow([(600, 248), (600, 196)], BLUE, label="发布跨端记忆", lpos=(600, 220))
+    s.arrow([(982, 248), (982, 196)], SAGE, label="沉淀动态补丁", lpos=(982, 220))
+
+    # 3. 中部三件套主卡片（三列网格：x = 44, 426, 808；w = 348）
+    pillars = [
+        dict(
+            x=44, num="01", name="agent-lead", badge="每次任务 · 实时",
+            color=CLAY, soft=CLAY_SOFT,
+            slogan="主会话想清楚，执行者看清楚",
+            cards=[
+                ("七栏契约 · 后台派发", ["主会话定硬不变量与取舍；dispatch.sh", "采快照、拼信封红线，后台派独立会话执行"]),
+                ("异构评审 · 独立审查", ["拍板前自动切异构模型族评方案，交付前", "只读独立审查；主管逐条裁决并亮出驳回"]),
+                ("默认记账 · 按 Lead 归因", ["自动记当前 Lead 与执行模型，复核记一次", "通过、手修与契约缺口（scope / fact…）"]),
+            ],
+            foot="目标：外移约 80% 取证与执行验证的缓存读开销",
+        ),
+        dict(
+            x=426, num="02", name="agent-memory", badge="每晚 03:30 · 定时",
+            color=BLUE, soft=BLUE_SOFT,
+            slogan="把确认过的决定变成三端共同记忆",
+            cards=[
+                ("三端增量收集 · 严控边界", ["按水位扫三端主会话与 note 便条；排除", "子代理、无头派发与 Bot，先过凭证脱敏"]),
+                ("原话引文提炼 · 时间线归并", ["候选必带用户原话证据；同主题以晚说为准，", "分入 user / feedback / project / reference"]),
+                ("私有 Git 发布 · 最低优先级", ["全局约定 > 仓库现状 > 原生记忆 > 全局记忆；", "三端按需 find 检索，支持按批 revert 撤回"]),
+            ],
+            foot="目标：换 Agent 或新开会话不再丢历史拍板与坐标",
+        ),
+        dict(
+            x=808, num="03", name="agent-retro", badge="每周一次 · 进化",
+            color=SAGE, soft=SAGE_SOFT,
+            slogan="怪环境不怪模型，把失误变成资产",
+            cards=[
+                ("全量扫描 · 委派与技能盘点", ["扫介入率、高成本流程、技能触发候选，", "汇总委派一次通过率、外移占比与长读漏派"]),
+                ("拐点四问卡 · 动态补丁优先", ["回看偏离那一刻窗口（缺/脏信息、假信号），", "分诊感知 / 动作 / 反馈层，优先落脚本与 Hook"]),
+                ("只读回放验收 · 自评估闭环", ["每条补丁配无提示回放题验证，下期回填；", "每两期评估复盘本身，零命中规则自动淘汰"]),
+            ],
+            foot="目标：同样的错不靠人提醒第二次，环境每周自愈",
+        ),
+    ]
+
+    for p in pillars:
+        px, col, soft = p["x"], p["color"], p["soft"]
+        s.add(f'<rect x="{px}" y="248" width="348" height="354" rx="12" fill="#FFFFFF" stroke="{col}" stroke-width="1.8"/>')
+        s.add(f'<rect x="{px + 16}" y="264" width="28" height="22" rx="11" fill="{soft}"/>')
+        s.text(px + 30, 279, p["num"], 11.5, col, 700, "middle")
+        s.text(px + 52, 281, p["name"], 18, INK, 700)
+        bw = tw(p["badge"], 10.5) + 18
+        bx = px + 348 - bw - 16
+        s.add(f'<rect x="{bx}" y="264" width="{bw}" height="22" rx="11" fill="{soft}"/>')
+        s.text(bx + bw / 2, 279, p["badge"], 10.5, col, 600, "middle")
+        s.text(px + 16, 306, p["slogan"], 13, col, 700)
+
+        for idx, (ct, clines) in enumerate(p["cards"]):
+            cy = 322 + idx * 80
+            s.box(px + 16, cy, 316, 70, ct, clines, style="plain", tsize=14)
+        s.text(px + 16, 584, p["foot"], 11.5, MUTED, 500)
+
+    # 4. 底部运行期原始事实流（54px 走廊）
+    s.arrow([(218, 602), (218, 654)], CLAY, label="落盘台账与产物", lpos=(218, 628))
+    s.arrow([(600, 656), (600, 604)], BLUE, label="按水位增量读", lpos=(600, 628))
+    s.arrow([(982, 656), (982, 604)], SAGE, label="按周窗口扫描", lpos=(982, 628))
+
+    s.add('<rect x="44" y="656" width="1112" height="44" rx="10" fill="#F0EDE5" stroke="#E4DFD4" stroke-width="1.2"/>')
+    s.text(600, 683, "运行期事实底座：三端主会话记录  ·  派发台账 records.jsonl & 产物事件  ·  rstack-memory note 便条  ·  Hook 命中日志",
+           12.5, INK, 600, "middle")
+
+    # 5. 底部三条核心原则（与上方三列主卡片严格对齐：x = 44, 426, 808；w = 348）
+    principles = [
+        ("分工 · 省在缓存读", ["取证与执行验证外移，主会话只留给思考与裁决"]),
+        ("落地 · 动态补丁优先", ["能用 Hook 拦截或脚本自动采集，不赌静态文档"]),
+        ("边界 · 公开机制与私有数据分离", ["仓库只放通用框架并脱敏检查，数据只留本机"]),
+    ]
+    for i, (pt, plines) in enumerate(principles):
+        s.box(44 + i * 382, 718, 348, 60, pt, plines, style="plain", tsize=13.5)
+
+    return s.render(border=True)
+
+
 if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent
     out.mkdir(parents=True, exist_ok=True)
-    (out / "claude-lead.svg").write_text(claude_lead(), encoding="utf-8")
+    (out / "overview.svg").write_text(rstack_overview(), encoding="utf-8")
+    (out / "agent-lead.svg").write_text(agent_lead(), encoding="utf-8")
     (out / "agent-retro.svg").write_text(agent_retro(), encoding="utf-8")
     (out / "agent-memory.svg").write_text(agent_memory(), encoding="utf-8")

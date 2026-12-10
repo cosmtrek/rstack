@@ -86,7 +86,7 @@ def dispatch_ids(roots):
             except OSError:
                 meta = {}
             backend = meta.get("backend")
-            if backend in ("codex", "agy") and meta.get("thread"):
+            if backend in ("codex", "agy", "claude") and meta.get("thread"):
                 found.add((backend, meta["thread"]))
             try:
                 with (run / "events.jsonl").open() as events:
@@ -94,7 +94,7 @@ def dispatch_ids(roots):
                     try:
                         event = json.loads(first)
                     except ValueError:
-                        if backend == "agy" or "-agy-" in run.name:
+                        if backend in ("agy", "claude") or "-agy-" in run.name or "-claude-" in run.name:
                             event = json.loads(first + events.read())
                         else:
                             continue
@@ -103,6 +103,8 @@ def dispatch_ids(roots):
                         found.add(("codex", event["thread_id"]))
                     if event.get("conversation_id"):
                         found.add(("agy", event["conversation_id"]))
+                    if event.get("session_id") and (backend == "claude" or "-claude-" in run.name):
+                        found.add(("claude", event["session_id"]))
             except (OSError, UnicodeError, ValueError):
                 continue
     return found

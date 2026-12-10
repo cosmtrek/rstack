@@ -1,6 +1,6 @@
 # 委派复盘记录
 
-按时间追加，每节写：日期、样本（多少会话 / 派发）、关键数据（`ledger.py stats`、`efficiency`、`timing.py` 的输出）、
+按时间追加，每节写：日期、样本（多少会话 / 派发）、关键数据（`ledger.py stats [--by-lead]`、`efficiency`、`timing.py` 的输出，或每周 `agent-retro` 的 `lead` 节）、
 发现、策略调整、下次怎么判断这次调整有没有用。当前生效的策略以 `../SKILL.md` 为准，具体事例只留在这里。
 
 <!-- 示例：

@@ -6,9 +6,8 @@
 #   bash install.sh --hooks        # 同时把 Claude Code hook 合并进 ~/.claude/settings.json（会先备份）
 #   bash install.sh --hooks --memory-timer  # 同时安装记忆定时单元文件
 #
-# 目录：claude-lead 依赖 Claude Code 主会话，只装到 Claude（$CLAUDE_SKILL_DIR，默认 ${CLAUDE_CONFIG_DIR:-~/.claude}/skills）；
-# 其余技能同时装到 Codex（$CODEX_SKILL_DIR，默认 ${CODEX_HOME:-~/.codex}/skills）；
-# agy 只装 AGY_SKILLS 里列的（目前是 agent-retro 和 agent-memory，$AGY_SKILL_DIR，默认 ${GEMINI_HOME:-~/.gemini}/config/skills）。
+# 目录：三个技能（agent-lead、agent-retro、agent-memory）同时装到 Claude（$CLAUDE_SKILL_DIR，默认 ${CLAUDE_CONFIG_DIR:-~/.claude}/skills）、
+# Codex（$CODEX_SKILL_DIR，默认 ${CODEX_HOME:-~/.codex}/skills）和 agy（$AGY_SKILL_DIR，默认 ${GEMINI_HOME:-~/.gemini}/config/skills）。
 # 把某个变量设为空字符串就跳过那一边。
 # 私有目录：$RSTACK_HOME（默认 ~/.rstack）下的 config/、agent-retro/、state/delegate/、state/hooks/、memory/inbox/，权限 700。
 # 记忆：rstack-memory 链到 ~/.local/bin；Codex 的 config.toml 会加上 [sandbox_workspace_write] writable_roots = [inbox]（先备份，CODEX_SKILL_DIR="" 时跳过）；
@@ -45,9 +44,8 @@ PY
 CLAUDE_DIR=${CLAUDE_SKILL_DIR-"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"}
 CODEX_DIR=${CODEX_SKILL_DIR-"${CODEX_HOME:-$HOME/.codex}/skills"}
 AGY_DIR=${AGY_SKILL_DIR-"${GEMINI_HOME:-$HOME/.gemini}/config/skills"}
-CLAUDE_ONLY=" claude-lead "
-AGY_SKILLS=" agent-retro agent-memory "   # agy 支持矩阵见 README「支持的 harness」；新技能验证过再加进来
-RETIRED=" bot-retro "   # 已从仓库移除的技能：清掉指向本仓库的旧软链
+AGY_SKILLS=" agent-lead agent-retro agent-memory "   # agy 支持矩阵见 README「支持的 harness」；新技能验证过再加进来
+RETIRED=" bot-retro claude-lead "   # 已移除或改名的技能：清掉指向本仓库的旧软链
 
 link() {  # link <目标目录> <技能源目录>
   local d=$1 s=${2%/} dst
@@ -65,14 +63,7 @@ for s in "$ROOT"/skills/*/; do
   name=$(basename "$s")
   if [[ -n $AGY_DIR && $AGY_SKILLS == *" $name "* ]]; then mkdir -p "$AGY_DIR"; link "$AGY_DIR" "$s"; fi
   if [[ -n $CLAUDE_DIR ]]; then mkdir -p "$CLAUDE_DIR"; link "$CLAUDE_DIR" "$s"; fi
-  [[ -n $CODEX_DIR ]] || continue
-  if [[ $CLAUDE_ONLY == *" $name "* ]]; then
-    # 旧版 install.sh 也链到了 Codex；只清理指向本仓库的那条软链，别的不动
-    old="$CODEX_DIR/$name"
-    if [[ -L $old && $old -ef ${s%/} ]]; then rm "$old"; echo "移除：$old（$name 只装到 Claude）"; fi
-    continue
-  fi
-  mkdir -p "$CODEX_DIR"; link "$CODEX_DIR" "$s"
+  if [[ -n $CODEX_DIR ]]; then mkdir -p "$CODEX_DIR"; link "$CODEX_DIR" "$s"; fi
 done
 
 for name in $RETIRED; do
@@ -141,6 +132,7 @@ fi
 if $INSTALL_HOOKS; then
   python3 "$ROOT/hooks/install_hooks.py"
 fi
-echo "完成。私有配置示例：skills/agent-retro/config.example.json → $RH/config/agent-retro.json，"
+echo "完成。私有配置示例：skills/agent-lead/config.example.json → $RH/config/agent-lead.json，"
+echo "  skills/agent-retro/config.example.json → $RH/config/agent-retro.json，"
 echo "  skills/agent-memory/config.example.json → $RH/config/agent-memory.json，"
 echo "  hooks/guard_rules.example.json → $RH/config/guard_rules.json；详见 docs/setup.md「公开与私有」。"

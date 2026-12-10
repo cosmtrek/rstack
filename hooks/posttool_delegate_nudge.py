@@ -1,12 +1,28 @@
 #!/usr/bin/env python3
 """PostToolUse：主会话连续只读调用达到阈值时注入一次「委派提醒」，不拦截。
-只指向全局委派约定，不点名执行方。派发（Bash 真正执行 dispatch.sh，cat / 读它不算）或写操作（改文件、git commit/push）清零。
+只指向全局委派约定，不点名执行方。派发（真正执行 dispatch.sh，cat / 读它不算）或写操作（改文件、git commit/push）清零。
+同时供 agent-lead/scripts/timing.py 与 agent-retro/scripts/scan.py 复用，统一 Claude Code / Codex / Antigravity（agy）三端的只读计数口径。
 出错一律静默放行。--selftest 用临时状态目录跑一遍，期望在第 N 次输出提醒。"""
 import json, os, re, sys, time
 
 THRESHOLD = int(os.environ.get("NUDGE_THRESHOLD", "25"))
-WRITE = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
-SKIP = {"Skill", "ToolSearch", "AskUserQuestion", "TodoWrite"}  # 不算读也不清零的元操作，按你的工具集补
+WRITE = {
+    # Claude Code
+    "Edit", "Write", "NotebookEdit", "MultiEdit",
+    # Antigravity (agy)
+    "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "write_to_file",
+    # Codex
+    "apply_patch",
+}
+SKIP = {
+    # Claude Code
+    "Skill", "ToolSearch", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate",
+    # Antigravity (agy)
+    "update_steps", "ask_question", "manage_task", "tool_search", "schedule", "send_message",
+    # Codex
+    "update_plan", "request_user_input",
+}
+SHELL_TOOLS = {"Bash", "run_command", "exec", "exec_command", "shell", "shell_command", "bash", "local_shell_call"}
 RSTACK_HOME = os.path.expanduser(os.environ.get("RSTACK_HOME") or "~/.rstack")
 STATE = os.path.expanduser(os.environ.get("NUDGE_STATE") or os.path.join(RSTACK_HOME, "state", "hooks", "nudge"))
 LOG = os.path.join(RSTACK_HOME, "state", "hooks", "hits.jsonl")
@@ -16,11 +32,36 @@ DISPATCH = re.compile(
     r"""(?:^|[;&|(])\s*(?:(?:env\s+)?(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+)*)"""
     r"""(?:(?:timeout\s+\S+|bash|sh|exec|nohup|time)\s+)*["']?[^\s;&|"'<>]*dispatch\.sh["']?(?=$|[\s;&|)])""", re.M)
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?\n.*?^\s*\2\s*$", re.S | re.M)
+CODEX_CMD = re.compile(r'\b(?:cmd|command)"?\s*:\s*("(?:[^"\\]|\\.)*")')
 
 
 def is_dispatch(cmd):
-    """命令里是否真的执行了 dispatch.sh（heredoc 正文不算）。timing.py 复用它。"""
+    """命令里是否真的执行了 dispatch.sh（heredoc 正文不算）。timing.py / scan.py 复用它。"""
     return isinstance(cmd, str) and bool(DISPATCH.search(HEREDOC.sub("<<HEREDOC", cmd)))
+
+
+def extract_commands(name, inp):
+    """提取三家宿主工具调用里的 shell 命令字符串列表。"""
+    if name not in SHELL_TOOLS:
+        return []
+    if isinstance(inp, dict):
+        for k in ("command", "CommandLine", "cmd"):
+            if isinstance(inp.get(k), str):
+                return [inp[k]]
+        raw = inp.get("input") or inp.get("arguments") or ""
+    elif isinstance(inp, str):
+        raw = inp
+    else:
+        return []
+    if not isinstance(raw, str) or not raw:
+        return []
+    out = []
+    for m in CODEX_CMD.finditer(raw):
+        try:
+            out.append(json.loads(m.group(1)))
+        except ValueError:
+            pass
+    return out or [raw]
 
 
 MSG = ("[委派提醒] 本会话从上次派发或写操作以来已连续 {n} 次只读调用。"
@@ -29,10 +70,11 @@ MSG = ("[委派提醒] 本会话从上次派发或写操作以来已连续 {n} �
 
 
 def kind(name, inp):
-    s = json.dumps(inp, ensure_ascii=False)
-    if name == "Bash" and is_dispatch(inp.get("command")):  # 派发了（claude-lead 的 dispatch 脚本），清零
+    cmds = extract_commands(name, inp)
+    if any(is_dispatch(c) for c in cmds):  # 派发了（agent-lead 的 dispatch 脚本），清零
         return "reset"
-    if name in WRITE or re.search(r"\bgit\s+(commit|push)\b", s):
+    s = json.dumps(inp, ensure_ascii=False) if not isinstance(inp, str) else inp
+    if name in WRITE or any(re.search(r"\bgit\s+(commit|push)\b", c) for c in cmds) or (not cmds and re.search(r"\bgit\s+(commit|push)\b", s)):
         return "reset"
     if name in SKIP:
         return "skip"

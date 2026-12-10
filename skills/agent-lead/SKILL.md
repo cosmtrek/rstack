@@ -1,25 +1,29 @@
 ---
-name: claude-lead
-description: 主会话（Claude）只做规划、拍板和复核，把读得多、改得多的活通过本技能的 dispatch 脚本派给 codex 执行。用户没提委派时也要自己判断并加载，三个时机：（1）接到任务时，估计要翻很多文件才能弄清现状，如排查、盘点、读长方案、摸代码结构、对比分支、跨模块或跨仓找定义和调用方，派 codex 侦察；（2）做到一半时，方案或修法已经定了、验收清楚，接下来是改代码加跑测试，派 codex 施工；或者发现自己已经连着读了几十次还没读完，把剩下的取证派出去；（3）和用户讨论方案时，按整个方案要摸的现状判断，不按单个问题判断：方案涉及的模块还没摸清，开头就派侦察，等结果时继续和用户谈取舍。小修小查、几步能确认的自己做；对齐需求、拍板取舍、对外写操作自己做。复杂方案（难回退的设计、跨模块架构、PRD）拍板前派另一个模型族做方案评审；施工交回后按改动风险决定是否派独立审查。用户说 /claude-lead（可带 recon= exec= review= design= 指定各环节模型）、「交给 codex」「派出去」「审查一下」「评审下方案」「找第二视角」「复盘下派发情况」时也用。
+name: agent-lead
+description: 主会话（Lead）只做规划、拍板、裁决和复核，把读得多、改得多的活通过 dispatch 脚本派给独立会话执行并默认记账。用户没提委派也要按三个时机主动加载：（1）接到任务估计要翻很多文件才能摸清现状（排查、盘点、读长方案、对比分支、跨模块找调用方），派侦察；（2）方案或修法已定、验收清楚要改代码跑测试，派施工；或发现自己已连读几十次还没读完，把剩余取证派出去；（3）讨论方案涉及未摸清的模块，开头先派侦察，边等边谈取舍。小修小查、对齐拍板、对外写操作自己做。复杂方案拍板前派异构模型族评审；施工交回按改动风险派独立只读审查。用户说 /agent-lead（原 /claude-lead，可带 recon= exec= review= design=）、「派出去」「交给 codex」「审查一下」「评审下方案」「找第二视角」「复盘下派发情况」时也用。
 ---
 
-# claude-lead：Claude 当主管，codex 当执行者
+# agent-lead：主会话当 Lead，契约派发与多模型制衡
 
 **原则：让模型发挥自己的智能，人只定约束。** 这里写的是判断依据和边界，不是操作步骤。
 
-**分工：codex 负责「看清楚」，我负责「想清楚」；实现只在想清楚之后才派。** 主会话的上下文最贵，只用来思考和决策；
-执行者的上下文随便用，交回来的是精简结论。
+**分工：执行者负责「看清楚」，我（当前主会话 Lead）负责「想清楚」；实现只在想清楚之后才派。** 主会话的上下文最贵，只用来思考和决策；
+执行者的上下文随便用，交回来的是精简结论。不论当前主线程跑在 Claude Code、Antigravity（agy）还是 Codex 里，也不绑定特定默认 Lead 模型——
+谁在当前线程与用户对话，谁就作为 Lead 模仿这套流程执行，且记账默认照常运行。
 
-`$DG` = 本技能的 `scripts/` 目录（安装后一般是 `~/.claude/skills/claude-lead/scripts/`）；`$RSTACK_HOME` = 私有根目录（默认 `~/.rstack`）。
+`$DG` = 本技能的 `scripts/` 目录（安装后一般是 `~/.claude/skills/agent-lead/scripts/`、`~/.codex/skills/agent-lead/scripts/` 或 agy 的 `~/.gemini/config/skills/agent-lead/scripts/`，按实际加载路径取值）；`$RSTACK_HOME` = 私有根目录（默认 `~/.rstack`）。
+私有配置在 `$RSTACK_HOME/config/agent-lead.json`（模板 `config.example.json`，配 `lead` 参考项和各环节模型路由）；
 产物在 `$RSTACK_HOME/state/delegate/runs/`，台账在 `$RSTACK_HOME/state/delegate/records.jsonl`（运行状态，不进 git）；契约模板 `references/brief-template.md`；
 设计取舍和来由见 `DESIGN.md`；个人调整记录写 `$RSTACK_HOME/state/delegate/retro.md`（仓库的 `ledger/retro.md` 为模板）。
 固定约束是 `references/envelope.md`（通用）加上 `$RSTACK_HOME/config/envelope.local.md`（本机红线，存在就自动接在后面）。
 
+- **与宿主原生委派的边界**：加载本技能时统一经 `$DG/dispatch.sh` 派发并由 `$DG/ledger.py` 记账，不混用宿主原生 subagent 或 T3 `delegate_task`（否则会丢掉工作区基线快照、契约信封拼接、越界改动告警与台账统计）。
+
 ## 流水线：侦察 → 拍板（复杂方案先评审）→ 施工 → 审查 → 复核
 
-1. **侦察**：要读很多才能弄清现状的，派 codex 取证。报告带事实（附证据）、发现的取舍点、没验证的假设。
+1. **侦察**：要读很多才能弄清现状的，派出去取证（默认 codex，也可配 agy / claude 单轮只读）。报告带事实（附证据）、发现的取舍点、没验证的假设。
 2. **拍板**：我读报告；还有疑问就续派同一个 codex 会话追问，不自己下场翻。取舍和用户定，结论写成硬不变量。
-   复杂或难回退的方案，定稿前派另一个模型族（默认 agy 的 Gemini）独立评审，补我自己的盲区。见「方案评审」。
+   复杂或难回退的方案，定稿前派异构模型族独立评审，补我自己的盲区。见「方案评审」。
 3. **施工**：方案定了、验收清楚的实现派 codex，改、测、修一起包给它，单测通过才交差。
 4. **审查**：改动有风险时，另开一个只读会话（默认 astra）对照契约审 diff；我逐条裁决，采纳的交回原施工会话修。见「审查」。
 
@@ -35,9 +39,9 @@ description: 主会话（Claude）只做规划、拍板和复核，把读得多�
 - 事实简单的中小任务跳过侦察：契约只写意图，现场细节让它第一步自己核。
 - **我做**：和用户讨论取舍、几步就能确认的轻操作、对外写操作（推送、发版、部署、改线上配置、写库、发消息）、终审。
 - **不能派**：状态正在变（用户正在授权、改配置）；决定性验证是一次只有我能做的写操作。用户点名派这类任务时，先一句话提议拆分或我自己做。
-- 派发时一行告知用户派了什么（侦察 / 施工）、预计多久。
+- 派发时一行告知用户派了什么（侦察 / 评审 / 施工 / 审查）、用的后端模型、预计多久。
 - 用户不会每次点名。除了接到任务时判断一次，中途有两个时机要再判断：讨论完、用户说「修吧」「开干」「继续」的那一刻
-  （方案已定，接下来是施工）；以及发现自己为了同一个问题已经连着读了几十次（`hooks/posttool_delegate_nudge.py` 会在这时注入提醒）。
+  （方案已定，接下来是施工）；以及发现自己为了同一个问题已经连着读了几十次（Claude Code 下 `hooks/posttool_delegate_nudge.py` 会注入提醒，其他宿主靠自己计数自检）。
   那一刻该派就派，不要因为已经读了一半、顺手就自己做完。
 
 ## 契约
@@ -60,22 +64,29 @@ description: 主会话（Claude）只做规划、拍板和复核，把读得多�
 
 ```bash
 "$DG/dispatch.sh" <workdir> <brief.md> <结论|代码> <标签>          # 新派
-RESUME=<task_id|run目录> "$DG/dispatch.sh" - <brief.md>              # 续派同一会话，brief 只写增量
+RESUME=<task_id|run目录> "$DG/dispatch.sh" - <brief.md>              # 续派同一 codex 会话，brief 只写增量
 TASK=<原task_id> "$DG/dispatch.sh" <workdir> <brief.md> 代码 <标签>  # 返工要开新会话（换 worktree / 会话）
 ```
 
-- 每个环节有默认模型：侦察、施工用最新的 sol，审查用最新的 astra，推理强度都是 medium；方案评审用 agy 的 gemini-4-carbon-medium。`MODEL=` 可写完整名或系列名
-  （`MODEL=terra` 取该系列最新版），`MODEL=default` 回到 codex 自己的配置，`EFFORT` 调推理强度。续派和审查后的修复沿用首派的模型。
-- 用户触发时指定了某个环节的模型（如 `/claude-lead review=terra`、「施工用 gpt-6.1-sol 试试」），这个任务里该环节派发都带上
-  对应的 `MODEL`，脚本记为 `model_src=override`，台账据此和默认分开统计。一次只换一个环节，同时换了几个就提醒一句、照做。
+- **配置与模型路由**：从 `$RSTACK_HOME/config/agent-lead.json` 读取各环节配置，缺省回退内置默认：
+  - 侦察（`recon`）、施工（`exec`）：默认 `codex` 最新的 `sol`，`effort=medium`（施工有状态写代码与 `RESUME` 现阶段仅支持 `codex`）。
+  - 审查（`review`）：默认 `codex` 最新的 `astra`，`effort=medium`（也支持 `CLI=agy` / `CLI=claude` 无状态只读审查）。
+  - 方案评审（`design`）：默认选**与当前 Lead 异构的模型族**——Lead 不是 `agy` 时用 `agy` 的 `gemini-4-carbon-medium`；Lead 本身是 `agy`（如 `gemini-4-neon-high` 或 `gemini-4-carbon-medium`）时自动切到 `codex` 的 `astra`（`effort=medium`，可在配置 `alt_when_same_cli_as_lead` 调整）。
+  - **Lead 身份记录**：`dispatch.sh` 会优先从当前会话环境自动识别 `lead_cli` 和 `lead_model`（识别不到时回退 `agent-lead.json` 的 `lead`）；若你在运行时知道当前线程模型与自动识别不同，可传 `LEAD_CLI=<claude|codex|agy> LEAD_MODEL=<模型名>` 覆盖。
+  - `CLI=` 指定后端（`codex` / `agy` / `claude`），`MODEL=` 写完整名或 codex 系列名（`MODEL=terra` 取该系列最新版，`MODEL=default` 用后端自身默认），`EFFORT=` 调推理强度。续派和审查后的修复沿用首派的模型。
+- 用户触发时指定了某个环节的模型（如 `/agent-lead review=terra`、「施工用 gpt-6.1-sol 试试」），这个任务里该环节派发都带上
+  对应的 `MODEL`（必要时带 `CLI`），脚本记为 `model_src=override`，台账据此和默认分开统计。一次只换一个环节，同时换了几个就提醒一句、照做。
 - 复核、验证或端到端时发现没做对或契约漏了，都算原任务返工，用 `RESUME` 或 `TASK`，不另起任务。
-- 一律放后台调用（Claude Code 用 Bash `run_in_background`），跑完会通知；不轮询，不自己写等待循环。
+- **一律放后台异步调用，跑完等系统通知，不轮询、不手写 sleep 等待循环**：
+  - Claude Code：Bash 工具设 `run_in_background: true`；
+  - Antigravity（agy）：`run_command` 设短 `WaitMsBeforeAsync`（如 `1000`~`5000`）并设 `NotificationTimeoutSeconds`（如 `1800`），转后台后结束当前回合或做不重叠的事，完成后系统自动唤醒；
+  - Codex：用后台命令会话启动并等待完成通知。
 - 用户点名派发时加 `ORIGIN=user`。默认在当前需求 worktree 做；并行且文件重叠时用 `git worktree add --detach` 隔离。
 - 派出去后我做不重叠的事；发现必须我自己查，就停掉那次派发，不两边都做。
 
 ## 方案评审
 
-方案初稿成形、和用户拍板之前，派另一个模型族独立评审。我写方案、我拍板、我复核，没有外部视角时盲区最大：
+方案初稿成形、和用户拍板之前，派异构模型族独立评审。我写方案、我拍板、我复核，没有外部视角时盲区最大：
 
 ```bash
 STAGE=评审 "$DG/dispatch.sh" <workdir> <评审材料.md> 结论 <标签>
@@ -83,9 +94,7 @@ STAGE=评审 "$DG/dispatch.sh" <workdir> <评审材料.md> 结论 <标签>
 
 - **什么时候派**：难回退的设计（数据结构、协议、对外接口、迁移）、跨模块或跨端的架构、正式 PRD、用户点名要第二视角的。
   小方案、只有一种合理做法的不派。派出去后边等边和用户谈不依赖结果的部分。
-- **模型**：默认 agy 的 `gemini-4-carbon-medium`（`DESIGN_REVIEW_MODEL` 改默认，`MODEL=` 临时换，如 `gemini-4-carbon-high`）；
-  `MODEL` 写 codex 模型（`astra`、`gpt-…`）就走 codex 只读会话，用来配对比较。agy 用它默认的自动审核权限，
-  只读靠评审约束，派发后脚本比对工作区，有改动会告警。
+- **模型**：按当前 Lead 自动选异构后端——Lead 为 Claude / Codex 时默认走 `agy` 的 `gemini-4-carbon-medium`；Lead 为 `agy`（如 `neon-high` / `carbon-medium`）时默认自动切到 `codex` 的 `astra`（`medium`），避免 Gemini 自评。也可在 `agent-lead.json` 的 `stages.design` 或临时用 `CLI=` / `MODEL=` 指定。`codex` 走只读沙箱；`agy` 用默认自动审核、靠评审约束与事后工作区比对告警保只读；`claude` 禁用写文件工具并拒批权限弹窗。
 - **评审材料**只写四样：目标和背景；方案本身；已拍板的约束和取舍（标明不评）；已核实的事实和待核假设（分开写）。
   不写我为什么选 A 不选 B 的推导，免得把它带偏。工作区外的东西（侦察报告、计划文件、需求笔记）把要点内联进材料，
   或用 `ADD_DIRS` 放行目录；只写路径它可能读不到。
@@ -128,14 +137,15 @@ REVIEW=<task_id> "$DG/dispatch.sh" - [补充.md]
 
 ## 记账
 
-- 每轮复核完：`$DG/ledger.py note <run目录> --verdict <pass|partial|fail|stop> [--cause …] [--gap …] [--hand-fixed] --level <低|中|高> --task "…" --comment "…"`。
+- `dispatch.sh` 结束时默认自动执行 `ledger.py auto`（记录 `lead_cli`、`lead_model`、执行侧 `cli`、`model`、耗时、diffstat 等客观字段）。
+- 每轮复核完必须补主观评定：`$DG/ledger.py note <run目录> --verdict <pass|partial|fail|stop> [--cause …] [--gap …] [--hand-fixed] --level <低|中|高> --task "…" --comment "…"`。
   中途停下记 `stop` 并填原因；复核后我做了实质性补改（逻辑、漏端、补测试、回退误改）才加 `--hand-fixed`，1~3 行收尾不算。
 - 审查轮在终审后记、评审轮在拍板后记：`--accepted N --rejected N --missed N`（漏报 = 之后才发现、它本该抓到的问题）；verdict 评报告本身
   （pass 可用，partial 有用但漏审或误报多，fail 没用），不用填 cause。
-- 复盘（用户要求或换模型时）：`$DG/ledger.py stats --since <日期> [--by-model]` 出固定口径（施工按审查过 / 未审查分行，审查单列采纳和漏报；试模型时加 `--by-model`），`$DG/ledger.py efficiency --since <日期>`
-  看执行效率和 token 比例，`$DG/timing.py --since <日期>` 看派发时机和结果的关系、委派提醒后有没有派（调 hook 阈值以它为准），再扫主会话找漏派；
-  慢的轮次逐个归因：环境类失败多（沙箱、凭证、网络）是脚本 / 权限问题，改 dispatch.sh；命令多却没环境失败、或复核原因是 brief，
-  是契约问题（范围写宽、停止条件不清、事实没核）；主会话与派发的 token 比例看工作量有没有真的移出去，比例长期很低就回到「漏派」找原因；
-  结论写进个人复盘记录，学到的东西提炼成原则改进本技能，具体事例只留在 retro。
-- 改进落在哪：只对你的环境成立的红线写 `envelope.local.md`，事例和数据留在 `$RSTACK_HOME`；换个环境也成立的原则和脚本修复才改本仓库，
-  提交前跑 `bash scripts/check_public.sh`（仓库根目录）。
+- 复盘（专项复盘、换 Lead / 执行模型，或每周由 `agent-retro` 自动汇总）：
+  - `$DG/ledger.py stats --since <日期> [--by-model] [--by-lead]` 出固定口径（施工按审查过 / 未审查分行，审查单列采纳和漏报；试执行模型加 `--by-model`，对比不同 Lead 模型如 `neon-high` vs `carbon-medium` 加 `--by-lead`）；
+  - `$DG/ledger.py efficiency --since <日期>` 看执行效率以及三家宿主主会话与派发的 token 比例；
+  - `$DG/timing.py --since <日期>` 看三家主会话派发时机和结果的关系、提醒点后有没有派；
+  - 慢的轮次逐个归因：环境类失败多（沙箱、凭证、网络）是脚本 / 权限问题，改 `dispatch.sh`；命令多却没环境失败、或复核原因是 `brief`，是契约问题（范围写宽、停止条件不清、事实没核）；主会话与派发 token 比例长期很低就回到「漏派」找原因；
+  - 结论写进个人复盘记录，通用原则沉淀回本技能，具体事例留在 `$RSTACK_HOME`。
+- 改进落在哪：只对你的环境成立的红线和默认模型组合写 `envelope.local.md` 与 `agent-lead.json`，事例和数据留在 `$RSTACK_HOME`；换个环境也成立的原则和脚本修复才改本仓库，提交前跑 `bash scripts/check_public.sh`（仓库根目录）。

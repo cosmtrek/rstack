@@ -1,0 +1,22 @@
+{
+  "_comment": "复制到 $RSTACK_HOME/config/agent-lead.json（默认 ~/.rstack，私有不进仓库），或用 AGENT_LEAD_CONFIG 指定副本。lead 是主线程参考配置（cli 填 claude / codex / agy，model 可留空或填常用参考模型，candidates 列备选 lead 模型）；dispatch.sh 能从当前会话环境识别真实宿主和模型时优先按真实值记账并做异构路由，识别不到时回退到 lead。stages 配各环节默认 cli（codex / agy / claude；施工 exec 现阶段仅支持 codex）、model（codex 可写系列名如 sol / astra 自动取缓存最新版）和 effort；alt_when_same_cli_as_lead 在当前 lead 与该环节默认 cli 相同时自动切换，避免同模型族自评（如 agy 当 lead 时方案评审自动切到 codex 的 astra-medium）。单次调用传 CLI= / MODEL= / EFFORT= / LEAD_CLI= / LEAD_MODEL= 优先级最高。",
+  "lead": {
+    "cli": "",
+    "model": "",
+    "candidates": []
+  },
+  "stages": {
+    "recon": { "cli": "codex", "model": "sol", "effort": "medium" },
+    "exec": { "cli": "codex", "model": "sol", "effort": "medium" },
+    "review": { "cli": "codex", "model": "astra", "effort": "medium" },
+    "design": {
+      "cli": "agy",
+      "model": "gemini-4-carbon-medium",
+      "effort": "",
+      "alt_when_same_cli_as_lead": { "cli": "codex", "model": "astra", "effort": "medium" }
+    }
+  },
+  "timeout": 1800,
+  "writable_dirs": [],
+  "agy_brain_dirs": ["~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain"]
+}

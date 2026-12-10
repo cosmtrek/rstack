@@ -27,8 +27,9 @@ DISPATCH = re.compile(
     r"\n\n" + re.escape(SNAPSHOT_HEADING)
 )
 AGY_DISPATCH = re.compile(
-    r"^# 方案评审任务 [^\n]+\n\n本次评审的完整材料和要求在 [^\n]+/prompt\.md，文件较长："
-    r"先分段读到末尾，再按其中的要求评审。你的最后一条回复就是评审报告。"
+    r"^# (?:方案评审任务 [^\n]+|审查任务 [^\n]+|任务 [^\n]+（交付物：[^\n]+ · 阶段：[^\n]+）)\n\n"
+    r"本次(?:评审|审查|任务)的完整材料和要求在 [^\n]+/prompt\.md，文件较长："
+    r"先分段读到末尾，再按其中的要求(?:评审|审查|执行)。你的最后一条回复就是(?:评审|完整)?报告。"
 )
 BOT_PREFIX = '<bot_context readonly="true">'
 SKIP_USER = ("<environment_context>", "<turn_aborted>", "<local-command-", "# AGENTS.md instructions",

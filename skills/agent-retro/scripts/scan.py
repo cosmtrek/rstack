@@ -13,12 +13,16 @@
 """
 import argparse, collections, datetime as dt, glob, importlib.util, json, os, re, sys
 
-def _load(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.realpath(__file__)), name + '.py'))
+def _load(name, rel=None):
+    base = os.path.dirname(os.path.realpath(__file__))
+    p = os.path.join(base, *(rel or (name + '.py',)))
+    spec = importlib.util.spec_from_file_location(name, p)
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
 paths = _load('rstack_paths'); agy = _load('agy_log'); sk = _load('skill_stats')
+lead_ledger = _load('lead_ledger', ('..', '..', 'agent-lead', 'scripts', 'ledger.py'))
+lead_timing = _load('lead_timing', ('..', '..', 'agent-lead', 'scripts', 'timing.py'))
 
-METRICS_VERSION = 8
+METRICS_VERSION = 9
 # v2: 按记录时间戳筛选、覆盖统计；v3: 用户消息分推进/介入，读 hook 命中日志
 # v4: 默认排除复盘会话；介入正则只做预标注，另出 turns.tsv 供人工判读；新增空确认、技能使用、
 #     help 会话是否加载过速查技能、报错细分、每千次工具调用比率；Codex 拦截只认明确的拒绝文本；样本按会话轮流取
@@ -30,6 +34,8 @@ METRICS_VERSION = 8
 #     user_turns / tool_calls 等计数含 agy，跨期比较时看 rates，或减去 agy 部分再和 v6 比
 # v8: 新增 skills（技能盘点）：对照本机技能清单按会话计数，分手动 / 自动、宿主、周，附共现、描述相似度和清除 / 合并候选；
 #     skill_usage 口径不变（事件次数），Codex 的 apply_patch 不再算作用了技能
+# v9: 新增 lead（agent-lead 委派效果与效率）：按任务聚合一次通过 / 手修 / 返工归因与契约缺口、按 Lead 模型对比、审查与方案评审采纳率、
+#     执行摩擦与环境失败、三端主会话与派发 token 外移比例，以及累计只读 ≥60 且未派发的疑似漏派主会话
 AGENT_RETRO_DIR = paths.AGENT_RETRO_DIR
 
 def load_config():
@@ -79,7 +85,7 @@ RETRO_RUN = re.compile(r"""(?:agent|weekly)-retro/scripts/(?:scan|replay)\.py(?:
 RETRO_CMD = re.compile(r'<command-name>/?(?:agent|weekly)-retro</command-name>')
 SKILL_PATH = re.compile(r'skills/([\w-]+)/(SKILL\.md|scripts/[\w.-]+)')
 CHEATSHEET = CFG.get('cheatsheet_skill')  # CLI 速查技能名；help 会话里加载过它的比例说明速查有没有被用上
-SKIP_USER = ('<', '[Request', 'Base directory for this skill', 'This session is being continued', 'Delegated task', '# AGENTS.md', '# 方案评审任务', 'Context handoff', '[Historical')
+SKIP_USER = ('<', '[Request', 'Base directory for this skill', 'This session is being continued', 'Delegated task', '# AGENTS.md', '# 方案评审任务', '# 审查任务', '# 任务 ', 'Context handoff', '[Historical')
 
 def parse_ts(d):
     t = d.get('timestamp')
@@ -428,6 +434,19 @@ def main():
                 if cut <= since: continue
             convs.append((f, cid, m, cut if cut is not None else float('inf')))
     scan_claude(files['claude'], A, W); scan_codex(files['codex'], A, W); scan_agy(convs, A, W)
+    retro_cuts = {f: cut for k in ('claude', 'codex') for f, cut in files[k] if cut < float('inf')}
+    retro_cuts.update({f: cut for f, _, _, cut in convs if cut < float('inf')})
+    lead_eff = lead_ledger.retro_report(since, until, agy_extra=AGY_EXTRA)
+    lead_tim = lead_timing.analyze(since, until, agy_extra=AGY_EXTRA, retro_cuts=retro_cuts)
+    lead_metrics = {
+        **lead_eff,
+        'timing': {
+            'dispatched_sessions': lead_tim['dispatched_sessions'],
+            'nudges': {k: v for k, v in lead_tim['nudges'].items() if k != 'dispatched_outcomes'},
+            'missed_heavy_count': lead_tim['missed_heavy_count'],
+            'missed_heavy': lead_tim['missed_heavy'],
+        },
+    }
     cov = {k: {'sessions': len(v['sessions']), 'branches': sorted(v['branches'])} for k, v in sorted(A.C.items(), key=lambda kv: -len(kv[1]['sessions']))}
     sess = {s for v in A.C.values() for s in v['sessions']}
     counts = {k: A.B[k]['count'] for k in KEYS}; tc = max(A.M['tool_calls'], 1); ut = max(A.M['user_turns'], 1)
@@ -442,7 +461,7 @@ def main():
             **{k + '_per_100_turns': round(counts[k] * 100 / ut, 1) for k in ('intervention_correction', 'intervention_observability', 'empty_confirm')}},
         'help': {'sessions': len(A.help_sess), 'sessions_loaded_cheatsheet': len(A.help_sess & A.sheet_sess), 'top': A.help_cmd.most_common(15)},
         'skill_usage': dict(A.skills.most_common()), 'error_kinds': dict(A.errk.most_common()),
-        'hook_hits': hook_hits(W), 'flows': A.F.report(),
+        'hook_hits': hook_hits(W), 'flows': A.F.report(), 'lead': lead_metrics,
         'skills': A.S.report(CFG, sorted(r for r in A.roots if os.path.isdir(r)), since, until,
                              sk.history(os.path.join(AGENT_RETRO_DIR, 'metrics.jsonl'), since)),
         'coverage': cov,
@@ -463,6 +482,35 @@ def main():
         w.write('\n最费步的一次（看完整轨迹用 turn.py）：\n\n' + '\n'.join(f"- {r['domain']}〔{r['example']['src']}〕{r['example']['user']} → {' / '.join(r['example']['seq'])}" for r in metrics['flows']['top'][:6]) + '\n')
         w.write('\n跨 ≥3 个会话反复出现的 ID / 坐标（每次都要重新查或手写）：\n\n' + '\n'.join(f'- {k}：{n} 个会话 {c} 次，{t}' for k, n, c, t in metrics['flows']['repeated_entities']) + '\n')
         w.write(f"\n临时手写的带鉴权请求包装脚本：{metrics['flows']['adhoc_wrappers']}\n")
+        L = metrics['lead']; LT = L['efficiency']['tokens']; LTM = L['timing']
+        share = '-' if LT['dispatch_input_share'] is None else f"{LT['dispatch_input_share']:.0%}"
+        w.write(f"\n## 委派效果与效率（agent-lead：已评任务 {L['scored_tasks']}/{L['tasks_total']}，派发占总输入 {share}）\n\n"
+                f"- 总览：一次通过 {L['one_pass']}/{L['scored_tasks']}，最终通过 {L['final_pass']}/{L['scored_tasks']}，"
+                f"手修 {L['hand_fixed']}，非通过原因 {L['causes'] or '无'}，契约缺口 {L['gaps'] or '无'}\n"
+                f"- token：主会话（{LT['main_sessions']} 会话）输入 {LT['main_in'] / 1e6:.1f}M（缓存 {LT['main_cached'] / 1e6:.1f}M）输出 {LT['main_out'] / 1e6:.2f}M；"
+                f"派发输入 {LT['dispatch_in'] / 1e6:.1f}M（缓存 {LT['dispatch_cached'] / 1e6:.1f}M）输出 {LT['dispatch_out'] / 1e6:.2f}M（外移占比 {share}）\n"
+                f"- 执行摩擦：{L['efficiency']['runs']} 轮，总命令 {L['efficiency']['cmds']}，失败命令 {L['efficiency']['failed_cmds']}（环境类 {L['efficiency']['env_failures']}）；"
+                f"用过派发的主会话 {LTM['dispatched_sessions']} 个，疑似漏派（只读 ≥60 且 0 派发）{LTM['missed_heavy_count']} 个\n")
+        if L['by_stage'] or L['by_lead']:
+            w.write('\n| 维度 | 任务 | 一次通过 | 最终通过 | 均轮 | 手修 | 均秒 | 非通过原因 |\n|---|---|---|---|---|---|---|---|\n')
+            for tag, d in [('阶段·' + k, v) for k, v in L['by_stage'].items()] + [('Lead·' + k, v) for k, v in L['by_lead'].items()]:
+                w.write(f"| {tag} | {d['tasks']} | {d['one_pass']}/{d['tasks']} | {d['final_pass']}/{d['tasks']} "
+                        f"| {d['mean_rounds']} | {d['hand_fixed']} | {d['mean_secs']}s | {d['causes'] or '无'} |\n")
+        if L['reviews']:
+            w.write('\n独立评审与代码审查：\n\n| 阶段·模型 | 轮 | 有采纳轮 | 采纳 / 驳回（采纳率） | 漏报 | 均秒 |\n|---|---|---|---|---|---|\n')
+            for k, d in L['reviews'].items():
+                rt = '-' if d['accept_rate'] is None else f"{d['accept_rate']:.0%}"
+                w.write(f"| {k} | {d['rounds']} | {d['with_accepted']} | {d['accepted']} / {d['rejected']}（{rt}） | {d['missed']} | {d['mean_secs']}s |\n")
+        if L['efficiency']['slowest']:
+            w.write('\n最慢派发轮次：\n\n' + '\n'.join(
+                f"- {r['secs']}s `{r['run']}`（{r['stage']} / Lead={r['lead']} / {r['model']}）：命令 {r['cmds']}，失败 {r['fail']}，环境类 {r['env']}，原因 {r['cause'] or '-'} {r['env_samples']}"
+                for r in L['efficiency']['slowest']) + '\n')
+        if LTM['missed_heavy']:
+            w.write('\n疑似漏派主会话（累计只读 ≥60 且 0 次派发，用 turn.py 看开头为何未委派）：\n\n' + '\n'.join(
+                f"- 〔{r['src']}〕{r['host']}/{r['lead_model']}：累计只读 {r['reads']}、最长连读 {r['max_streak']} → {r['user']}"
+                for r in LTM['missed_heavy']) + '\n')
+        if L['unscored']:
+            w.write(f"\n未复核记账（缺 ledger.py note）：{', '.join(L['unscored'])}\n")
         S = metrics['skills']
         w.write(f"\n## 技能盘点（清单 {S['installed']} 个，本期用过 {S['used']} 个，历史 {S['history_days']} 天）\n\n"
                 '| 技能 | 范围 | 会话 | 宿主 | 点名 / 自动 | 自动后被纠正 | 描述字数 | 每周会话 |\n|---|---|---|---|---|---|---|---|\n')
@@ -472,8 +520,19 @@ def main():
                         f"| {r['corrected_after_auto']} | {r['desc_chars']} | {' '.join(f'{k[-3:]}:{v}' for k, v in r['weekly'].items())} |\n")
         w.write('\n候选（提示，进确认表前看描述、正文和会话原文）：\n\n' + '\n'.join(f"- {c['action']}：{c['skill']}，{c['why']}" for c in S['candidates']) + '\n')
         w.write(f"\n清单外出现的名字（内置、已删除、非标准目录或路径误匹配）：{S['unlisted']}\n")
-    brief = {k: v for k, v in metrics.items() if k not in ('coverage', 'flows', 'skills')}
+    brief = {k: v for k, v in metrics.items() if k not in ('coverage', 'flows', 'skills', 'lead')}
     brief['flows_top'] = [(r['domain'], r['instances'], r['mean_steps'], r['tool_share']) for r in metrics['flows']['top'][:8]]
+    brief['lead'] = {
+        'tasks': f"{lead_metrics['scored_tasks']}/{lead_metrics['tasks_total']}",
+        'unscored': len(lead_metrics['unscored']),
+        'one_pass': lead_metrics['one_pass'],
+        'hand_fixed': lead_metrics['hand_fixed'],
+        'causes': lead_metrics['causes'],
+        'by_lead': {k: f"{v['one_pass']}/{v['tasks']}" for k, v in lead_metrics['by_lead'].items()},
+        'dispatch_input_share': lead_metrics['efficiency']['tokens']['dispatch_input_share'],
+        'env_failures': lead_metrics['efficiency']['env_failures'],
+        'missed_heavy_count': lead_metrics['timing']['missed_heavy_count'],
+    }
     brief['covered_projects'] = len(cov)
     brief['skills'] = {k: metrics['skills'][k] for k in ('installed', 'used')}
     brief['skills']['candidates'] = len(metrics['skills']['candidates'])

@@ -51,7 +51,7 @@ ALLOW_UUID='^0{8}-0{4}-0{4}-0{4}-0{12}$'
 RE_HEX64='[0-9a-fA-F]{64,}'
 ALLOW_HEX64='^0+$'
 RE_SECRET="${B}(sk-(ant-|proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|(AKIA|ASIA)[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-PRIVATE_NAME='(^|/)(memory|\.state|\.memory-(stage|model)-[^/]+)/|(^|/)((agent-)?retro\.json|bot-retro\.json|agent-memory\.json|memory-budget\.json|\.memory(-budget)?\.lock|\.budget-write-[^/]+|sources\.jsonl|pending\.jsonl|tombstones\.jsonl|runs\.jsonl|aliases\.json|directions\.json|guard_rules\.json|denylist\.txt|config\.json|metrics\.jsonl?|turns\.tsv|chains\.tsv|samples\.md|summary\.json|hits\.jsonl|records\.jsonl|patches\.json|applied\.jsonl)$|\.local\.[^/]*$'
+PRIVATE_NAME='(^|/)(memory|\.state|\.memory-(stage|model)-[^/]+)/|(^|/)(agent-lead\.json|(agent-)?retro\.json|bot-retro\.json|agent-memory\.json|memory-budget\.json|\.memory(-budget)?\.lock|\.budget-write-[^/]+|sources\.jsonl|pending\.jsonl|tombstones\.jsonl|runs\.jsonl|aliases\.json|directions\.json|guard_rules\.json|denylist\.txt|config\.json|metrics\.jsonl?|turns\.tsv|chains\.tsv|samples\.md|summary\.json|hits\.jsonl|records\.jsonl|patches\.json|applied\.jsonl)$|\.local\.[^/]*$'
 
 # 用户名和主机名：常见词（root、admin、ubuntu……）只在「用户@主机」里算，避免把普通英文词当成泄露；其他按独立边界、不分大小写匹配。
 COMMON='^(root|admin|administrator|user|ubuntu|debian|centos|fedora|ec2-user|runner|vagrant|pi|git|test|guest|dev|developer|docker|node|nobody|www-data|localhost|server|host|vps|box|devbox|default|container|macbook|macbook-pro|mac)$'
