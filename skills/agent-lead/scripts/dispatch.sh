@@ -363,6 +363,15 @@ main() {
     if [[ -n ${TASK:-} ]] && ! grep -Fqx -- "task=$TASK" "$RUNS"/*/meta 2>/dev/null; then
       echo "TASK=$TASK 没有派发记录，返工要沿用已有任务的 task_id" >&2; exit 2
     fi
+    # 新派撞上已有 task_id（同一天同标签）会把两个任务并成一个：台账混在一起，RESUME / REVIEW 也可能接到另一个任务的会话。
+    if [[ -z ${TASK:-} ]]; then
+      local dup; dup=$(grep -Flx -- "task=$task" "$RUNS"/*/meta 2>/dev/null | sed 's#/meta$##' | sort)
+      if [[ -n $dup ]]; then
+        printf '派发拒绝：task_id「%s」已存在：\n%s\n返工或同一任务的后续轮次用 TASK=%s（新会话）或 RESUME=%s（续派）；不相干的新任务换个标签。\n' \
+          "$task" "$(sed 's/^/  - /' <<<"$dup")" "$task" "$task" >&2
+        exit 2
+      fi
+    fi
   fi
   [[ -f $brief || $brief == /dev/null ]] || { echo "brief 不存在: $brief" >&2; exit 2; }
   # worktree 的 git 元数据在主仓 .git/worktrees/<名> 下、不在工作区里：git add / status 写 index.lock 会报只读（实测）。

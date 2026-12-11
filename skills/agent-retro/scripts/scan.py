@@ -496,6 +496,12 @@ def main():
             for tag, d in [('阶段·' + k, v) for k, v in L['by_stage'].items()] + [('Lead·' + k, v) for k, v in L['by_lead'].items()]:
                 w.write(f"| {tag} | {d['tasks']} | {d['one_pass']}/{d['tasks']} | {d['final_pass']}/{d['tasks']} "
                         f"| {d['mean_rounds']} | {d['hand_fixed']} | {d['mean_secs']}s | {d['causes'] or '无'} |\n")
+        RO = L['reopened']
+        if RO['tasks']:
+            w.write(f"\n跨期返工（往期首派、本期又有轮次；往期的一次通过可能需要重新看待）：{RO['tasks']} 个任务 {RO['rounds']} 轮，"
+                    f"非通过原因 {RO['causes'] or '无'}，契约缺口 {RO['gaps'] or '无'}\n\n" + '\n'.join(
+                        f"- {x['task']}：往期 {x['rounds_before']} 轮 → 本期 {x['rounds_in_window']} 轮，当前结论 {x['verdict'] or '未记'}"
+                        f"{'，手修' if x['hand_fixed'] else ''}" for x in RO['items']) + '\n')
         if L['reviews']:
             w.write('\n独立评审与代码审查：\n\n| 阶段·模型 | 轮 | 有采纳轮 | 采纳 / 驳回（采纳率） | 漏报 | 均秒 |\n|---|---|---|---|---|---|\n')
             for k, d in L['reviews'].items():
@@ -529,6 +535,7 @@ def main():
         'hand_fixed': lead_metrics['hand_fixed'],
         'causes': lead_metrics['causes'],
         'by_lead': {k: f"{v['one_pass']}/{v['tasks']}" for k, v in lead_metrics['by_lead'].items()},
+        'reopened': lead_metrics['reopened']['tasks'],
         'dispatch_input_share': lead_metrics['efficiency']['tokens']['dispatch_input_share'],
         'env_failures': lead_metrics['efficiency']['env_failures'],
         'missed_heavy_count': lead_metrics['timing']['missed_heavy_count'],

@@ -20,13 +20,16 @@ model_src：override = 用的模型和该环节默认不同（在试模型），
 """
 import argparse
 import collections
+import contextlib
 import datetime
+import fcntl
 import glob
 import importlib.util
 import json
 import os
 import re
 import subprocess
+import tempfile
 
 DEFAULT_SINCE = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
 
@@ -74,10 +77,32 @@ def load():
         return [json.loads(l) for l in f if l.strip()]
 
 
+@contextlib.contextmanager
+def locked():
+    """台账写操作的互斥锁：并行派发结束时的 auto 追加和 note 的整表改写不能交错，否则后写的会覆盖先写的。"""
+    os.makedirs(STATE, exist_ok=True)
+    with open(LEDGER + ".lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def save(recs):
-    with open(LEDGER, "w", encoding="utf-8") as f:
-        for r in recs:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    """整表改写：写临时文件再原子替换，读者只会看到旧表或新表，看不到写了一半的表。调用方须持有 locked()。"""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(LEDGER), prefix=".records.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for r in recs:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, LEDGER)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
 
 
 def branch_of(workdir):
@@ -151,12 +176,16 @@ def cmd_auto(a):
         "resume_of": m.get("resume_of") or None,
         "diffstat": m.get("diffstat") or None, "warn": m.get("warn") or None,
     }
-    os.makedirs(STATE, exist_ok=True)
-    with open(LEDGER, "a", encoding="utf-8") as f:
+    with locked(), open(LEDGER, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 def cmd_note(a):
+    with locked():
+        _note(a)
+
+
+def _note(a):
     name = os.path.basename(a.run.rstrip("/"))
     recs = load()
     for r in reversed(recs):
@@ -612,28 +641,38 @@ def cmd_efficiency(a):
 
 
 def retro_report(since_ts, until_ts, agy_extra=None):
-    """供 agent-retro/scripts/scan.py 调用：汇总 [since_ts, until_ts) 内的委派效果、按 Lead 模型对比与执行效率。"""
+    """供 agent-retro/scripts/scan.py 调用：汇总 [since_ts, until_ts) 内的委派效果、按 Lead 模型对比与执行效率。
+
+    任务按首轮落在本期归入本期，只看期末之前的轮次：下期的返工不回写本期，同一窗口重算结果不变。
+    往期首派、本期又有轮次的任务单列为 reopened，否则跨期返工哪一期都不计，一次通过率会偏高。
+    """
     recs = [r for r in load() if r.get("run") and "decision" not in r
-            and not (r.get("label") or "").startswith("smoke")]
+            and not (r.get("label") or "").startswith("smoke") and rec_ts(r) < until_ts]
     tasks_all = collections.OrderedDict()
     reviews = []
     window_runs = []
     for r in recs:
         x = rec_ts(r)
-        if since_ts <= x < until_ts:
+        if since_ts <= x:
             window_runs.append(r)
         if r.get("stage") in REVIEW_STAGES:
-            if since_ts <= x < until_ts:
+            if since_ts <= x:
                 reviews.append(r)
         else:
             tasks_all.setdefault(task_of(r), []).append(r)
-    tasks = {t: rs for t, rs in tasks_all.items() if since_ts <= rec_ts(rs[0]) < until_ts}
+    for rs in tasks_all.values():
+        rs.sort(key=rec_ts)  # 台账按结束顺序追加；按开始时间排，首轮和末轮才稳定
+    tasks = {t: rs for t, rs in tasks_all.items() if since_ts <= rec_ts(rs[0])}
+    reopened = {t: rs for t, rs in tasks_all.items()
+                if rec_ts(rs[0]) < since_ts and any(since_ts <= rec_ts(r) for r in rs)}
     reviewed = {task_of(r) for r in recs if r.get("stage") == "审查"}
 
     def _agg(bucket_map):
         out = {}
         for k, items in sorted(bucket_map.items()):
             n = len(items)
+            if not n:  # 本期没有已评任务时走调用方的默认值，不除零
+                continue
             causes = collections.Counter(r["cause"] for _, rs in items for r in rs if r.get("cause"))
             out[k] = {
                 "tasks": n,
@@ -665,6 +704,24 @@ def retro_report(since_ts, until_ts, agy_extra=None):
         for r in rs:
             if r.get("gap"):
                 gaps[r["gap"]] += 1
+
+    reopened_items = []
+    reopened_causes = collections.Counter()
+    reopened_gaps = collections.Counter()
+    for tid, rs in reopened.items():
+        cur = [r for r in rs if since_ts <= rec_ts(r)]
+        if not rs[-1].get("verdict"):
+            unscored.append(tid)
+        for r in cur:
+            if r.get("cause"):
+                reopened_causes[r["cause"]] += 1
+            if r.get("gap"):
+                reopened_gaps[r["gap"]] += 1
+        reopened_items.append({
+            "task": tid, "first_run": rs[0]["run"], "rounds_before": len(rs) - len(cur),
+            "rounds_in_window": len(cur), "verdict": rs[-1].get("verdict"),
+            "hand_fixed": any(r.get("hand_fixed") for r in cur),
+        })
 
     rev_buckets = collections.defaultdict(list)
     for r in reviews:
@@ -719,6 +776,13 @@ def retro_report(since_ts, until_ts, agy_extra=None):
         "gaps": dict(gaps.most_common()),
         "by_stage": _agg(by_stage_items),
         "by_lead": _agg(by_lead_items),
+        "reopened": {
+            "tasks": len(reopened_items),
+            "rounds": sum(x["rounds_in_window"] for x in reopened_items),
+            "causes": dict(reopened_causes.most_common()),
+            "gaps": dict(reopened_gaps.most_common()),
+            "items": reopened_items,
+        },
         "reviews": rev_out,
         "efficiency": {
             "runs": sum(c["runs"] for c in eff_stage.values()),

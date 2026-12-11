@@ -45,7 +45,7 @@ argument-hint: "[起始时间，默认接上期的 until]"
   - `flows`：高频高成本流程，不看成败。`top` 按领域给出流程实例数、会话数、平均 / 最大步数、耗时、`--help` 次数和专用工具采用率
     `tool_share`；`repeated_entities` 是跨 3 个以上会话反复手写的 ID / 坐标；`adhoc_wrappers` 是临时手写的接口包装脚本。
     领域表在 `config.json` 的 `domains`，表外的命令按「程序 子命令」自动成族；表外的族连续两期排进前列，就补进 `domains`（有专用工具的写上工具正则）；
-  - `lead`：`agent-lead` 委派效果与效率。含按任务聚合的一次通过率、最终通过率、手修数、返工原因 `causes`（`brief` / `env` / `capability` / `right_stop`）与契约缺口 `gaps`，按阶段（`by_stage`）和按 Lead 模型（`by_lead`，便于对比不同主力模型做 Lead 的契约质量）拆分；独立评审与代码审查的采纳率和漏报（`reviews`）；执行摩擦（环境类失败 `env_failures` 与最慢轮次）；三端主会话与派发的 token 外移占比 `dispatch_input_share`；未调 `ledger.py note` 记结论的 `unscored`，以及累计只读 ≥60 次却全程 0 次派发的疑似漏派主会话 `timing.missed_heavy`；
+  - `lead`：`agent-lead` 委派效果与效率。含按任务聚合的一次通过率、最终通过率、手修数、返工原因 `causes`（`brief` / `env` / `capability` / `right_stop`）与契约缺口 `gaps`，按阶段（`by_stage`）和按 Lead 模型（`by_lead`，便于对比不同主力模型做 Lead 的契约质量）拆分；往期首派、本期又返工的任务 `reopened`（任务按首轮归期，跨期返工只在这里出现，说明往期记的一次通过不可靠）；独立评审与代码审查的采纳率和漏报（`reviews`）；执行摩擦（环境类失败 `env_failures` 与最慢轮次）；三端主会话与派发的 token 外移占比 `dispatch_input_share`；未调 `ledger.py note` 记结论的 `unscored`，以及累计只读 ≥60 次却全程 0 次派发的疑似漏派主会话 `timing.missed_heavy`；
   - `skills`：技能盘点。对照本机技能清单（各宿主的个人技能、插件、同步技能、本期覆盖仓库里的 `.claude/skills` / `.agents/skills`）
     按会话计数，分宿主、点名 / 自动、每周；`corrected_after_auto` 是自动加载后下一条用户消息就是纠正的次数；附 `co_used`（同会话共现）、
     `similar_descriptions` 和 `candidates`（停用插件、清除、改描述、收窄描述、缩短描述、合并?）。候选只是提示：逐条看描述、正文和相关会话
