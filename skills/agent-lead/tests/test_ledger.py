@@ -14,8 +14,13 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+# ledger 在导入时就算好台账路径：先把 RSTACK_HOME 指到临时目录，任何漏掉的 patch 都写不到真实台账。
+_SANDBOX = tempfile.TemporaryDirectory(prefix="agent-lead-test-")
+os.environ["RSTACK_HOME"] = _SANDBOX.name
 
 import ledger  # noqa: E402
+
+assert ledger.LEDGER.startswith(_SANDBOX.name), ledger.LEDGER
 
 ZERO_TOKENS = {"sessions": 0, "in": 0, "cached": 0, "out": 0, "by_host": {}}
 ZERO_EVENTS = {"cmds": 0, "fail": 0, "env": 0, "env_samples": [], "in": 0, "cached": 0, "out": 0}
@@ -66,6 +71,7 @@ class LedgerWrites(Home):
         with patch.object(ledger, "load", slow_load):
             t = threading.Thread(target=ledger.cmd_note, args=(note_args(a),))
             t.start()
+            self.addCleanup(t.join, 10)  # 断言失败时也先等线程写完，再撤 patch
             self.assertTrue(loaded.wait(5))
             env = dict(os.environ, RSTACK_HOME=str(self.home))
             p = subprocess.Popen([sys.executable, "-I", str(SCRIPTS / "ledger.py"), "auto", str(b)], env=env)
