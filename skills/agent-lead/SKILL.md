@@ -138,8 +138,12 @@ REVIEW=<task_id> "$DG/dispatch.sh" - [补充.md]
 ## 记账
 
 - `dispatch.sh` 结束时默认自动执行 `ledger.py auto`（记录 `lead_cli`、`lead_model`、执行侧 `cli`、`model`、耗时、diffstat 等客观字段）。
-- 每轮复核完必须补主观评定：`$DG/ledger.py note <run目录> --verdict <pass|partial|fail|stop> [--cause …] [--gap …] [--hand-fixed] --level <低|中|高> --task "…" --comment "…"`。
-  中途停下记 `stop` 并填原因；复核后我做了实质性补改（逻辑、漏端、补测试、回退误改）才加 `--hand-fixed`，1~3 行收尾不算。
+- 每轮复核完必须补主观评定：`$DG/ledger.py note <run目录> --verdict <pass|partial|fail|stop> [--cause …] [--gap … --gap-detail "…"] [--hand-fixed] --level <低|中|高> --task "…" --comment "…"`。
+  `dispatch.sh` 结束时会打印填好 run 路径的模板。中途停下、超时的轮次也要记（`stop` 加原因）：上一轮没记评定时，`RESUME` / `TASK=` 会拒绝并给出补记命令
+  （确实要先派加 `ALLOW_UNSCORED=1`）。审查采纳后续派修复前，先给施工轮记评定。
+  `--cause` / `--gap` 只收枚举词供统计；契约具体缺了哪条规则写 `--gap-detail`，其余写 `--comment`。
+  `note` 单独跑：不重定向输出、不用 `;` 和提交等命令串在一起，否则参数报错会被吞掉、台账静默缺这条。
+  复核后我做了实质性补改（逻辑、漏端、补测试、回退误改）才加 `--hand-fixed`，1~3 行收尾不算。
 - 审查轮在终审后记、评审轮在拍板后记：`--accepted N --rejected N --missed N`（漏报 = 之后才发现、它本该抓到的问题）；verdict 评报告本身
   （pass 可用，partial 有用但漏审或误报多，fail 没用），不用填 cause。
 - 复盘（专项复盘、换 Lead / 执行模型，或每周由 `agent-retro` 自动汇总）：

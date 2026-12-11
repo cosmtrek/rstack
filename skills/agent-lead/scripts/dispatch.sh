@@ -336,6 +336,8 @@ main() {
     [[ $(meta_get "$prev" stage) == 评审 ]] && { echo "评审会话不续派：拿不准的意见自己核实，方案改了要再评就重新派 STAGE=评审" >&2; exit 2; }
     prev_backend=$(meta_get "$prev" backend); prev_backend=${prev_backend:-codex}
     [[ $prev_backend == codex ]] || { echo "续派失败：$prev 的后端是 ${prev_backend}（无状态），仅 codex 会话支持 RESUME，请用 TASK=$(meta_get "$prev" task) 新派" >&2; exit 2; }
+    # 上一轮没记评定就不续派：首轮停下的轮次最容易漏记，而它们正是契约缺口的主要样本。
+    [[ -n ${ALLOW_UNSCORED:-} ]] || python3 -I "$DG/ledger.py" scored "$prev" || exit 2
     thread=$(sed -n 's/^thread=//p' "$prev/meta")
     [[ $thread =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
       || { echo "续派失败：$prev 里没有合法的 codex 会话 id（thread=${thread}），不能续派，请新派" >&2; exit 2; }
@@ -362,6 +364,10 @@ main() {
     task=${TASK:-"$(date +%Y%m%d)-$label"}  # 带年份：跨年同一天同标签不撞名
     if [[ -n ${TASK:-} ]] && ! grep -Fqx -- "task=$TASK" "$RUNS"/*/meta 2>/dev/null; then
       echo "TASK=$TASK 没有派发记录，返工要沿用已有任务的 task_id" >&2; exit 2
+    fi
+    if [[ -n ${TASK:-} && -z ${ALLOW_UNSCORED:-} ]]; then
+      local last; last=$(task_runs "$TASK" skip-review | tail -1)
+      [[ -z $last ]] || python3 -I "$DG/ledger.py" scored "$last" || exit 2
     fi
     # 新派撞上已有 task_id（同一天同标签）会把两个任务并成一个：台账混在一起，RESUME / REVIEW 也可能接到另一个任务的会话。
     if [[ -z ${TASK:-} ]]; then
@@ -613,6 +619,7 @@ warn=$warn
 EOF
   python3 -I "$DG/ledger.py" auto "$run" || echo "台账自动记录失败（不影响产物）" >&2
   echo "task=$task exit=$rc secs=$secs run=$run"
+  echo "复核后记评定（输出不要重定向，失败会报错）：$(python3 -I "$DG/ledger.py" note-cmd "$run" 2>/dev/null)"
   if (( rc != 0 )); then
     echo "派发失败（退出码 ${rc}），详见 $run/stderr.log" >&2
   fi

@@ -3,8 +3,10 @@
 
   ledger.py auto <run目录>      # dispatch.sh 结束时自动调用：按 meta 追加一行客观字段（含 lead_cli / lead_model）
   ledger.py note <run目录> --verdict pass|partial|fail|stop [--cause brief|env|capability|right_stop]
-                 [--gap scope|undecided|fact|external|conflict] [--hand-fixed] --level 低|中|高 --task "一句话任务" --comment "一句话评价"
+                 [--gap scope|undecided|fact|external|conflict --gap-detail "具体缺在哪"] [--hand-fixed] --level 低|中|高 --task "一句话任务" --comment "一句话评价"
                  [--accepted N --rejected N --missed N]   # 审查 / 评审轮：采纳 / 驳回的意见条数，事后才发现它漏报的条数
+  ledger.py scored <run目录>    # dispatch.sh 续派 / 返工前调用：上一轮没记评定就拒绝并给出补记命令
+  ledger.py note-cmd <run目录>  # 打印填好 run 路径的 note 命令模板
   ledger.py stats [--since YYYY-MM-DD] [--by-model] [--by-lead]   # 按任务聚合的固定口径；可按执行模型或 Lead 模型拆开
   ledger.py list [--last N]
   ledger.py efficiency [--since YYYY-MM-DD]  # 执行效率、摩擦归因、三端主会话与派发 token 比例
@@ -13,6 +15,7 @@ verdict：stop = 中途停下待续派（要填 cause）；pass / partial / fail
 cause：brief = 我的契约写错或缺；env = 环境 / 凭证 / 基础设施；capability = 执行者能力；right_stop = 本该停下的取舍。
 gap：cause=brief / right_stop 时契约缺在哪——scope 范围画窄漏了同一行为的其他入口；undecided 口径未定；
      fact 仓库事实写错或过期；external 外部系统真实行为不清、只做了离线验收；conflict 约束互相冲突。
+     具体缺了哪条规则写 --gap-detail（自由文本），复盘按它找「契约总在哪类地方缺」。
 hand_fixed：复核后我对它的产出做了实质性补改（逻辑、漏端、补测试、回退误改）；1~3 行的文案 / 注释 / lint 收尾不算。
 审查轮（stage=审查）和评审轮（stage=评审，施工前评方案）的 verdict 评报告本身，可不填 cause；不计入施工任务的轮次和通过率，stats 单列。
 施工任务按有没有审查过分两行，直接对比两边的一次通过和手修。
@@ -29,6 +32,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 
 DEFAULT_SINCE = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
@@ -185,23 +189,73 @@ def cmd_note(a):
         _note(a)
 
 
+VERDICTS = ("pass", "partial", "fail", "stop")
+CAUSES = ("brief", "env", "capability", "right_stop")
+GAPS = ("scope", "undecided", "fact", "external", "conflict")
+LEVELS = ("低", "中", "高")
+NOTE_HINT = ("--cause / --gap 只收枚举词，用于统计：--cause " + " | ".join(CAUSES) + "；--gap " + " | ".join(GAPS)
+             + "。契约具体缺在哪写 --gap-detail \"…\"，其余情况写 --comment。")
+
+
 def _note(a):
     name = os.path.basename(a.run.rstrip("/"))
     recs = load()
     for r in reversed(recs):
         if r.get("run") == name:
             if a.verdict != "pass" and not a.cause and r.get("stage") not in REVIEW_STAGES:
-                raise SystemExit("verdict 不是 pass 时要填 --cause")
+                raise SystemExit(f"verdict={a.verdict} 时要填 --cause。" + NOTE_HINT)
             if a.cause in ("brief", "right_stop") and not a.gap:
-                raise SystemExit("cause=brief / right_stop 时要填 --gap")
-            r.update(verdict=a.verdict, cause=a.cause, gap=a.gap, hand_fixed=a.hand_fixed,
-                     level=a.level, task=a.task, comment=a.comment)
+                raise SystemExit(f"cause={a.cause} 时要填 --gap。" + NOTE_HINT)
+            r.update(verdict=a.verdict, cause=a.cause, gap=a.gap, gap_detail=a.gap_detail or None,
+                     hand_fixed=a.hand_fixed, level=a.level, task=a.task, comment=a.comment)
             for k in ("accepted", "rejected", "missed"):
                 if getattr(a, k) is not None:
                     r[k] = getattr(a, k)
             save(recs)
             return
     raise SystemExit(f"台账里没有 run={name}（dispatch 未自动记录？）")
+
+
+def note_template(run, stage):
+    """填好 run 路径的 note 命令模板，尖括号处由 Lead 替换。"""
+    head = f'"{os.path.realpath(__file__)}" note {run}'
+    if stage in REVIEW_STAGES:
+        return (head + " --verdict <pass|partial|fail> --accepted <N> --rejected <N> --level <低|中|高>"
+                ' --task "…" --comment "…"')
+    return (head + " --verdict <pass|partial|fail|stop> [--cause <" + "|".join(CAUSES) + ">]"
+            " [--gap <" + "|".join(GAPS) + '> --gap-detail "…"] [--hand-fixed] --level <低|中|高>'
+            ' --task "…" --comment "…"')
+
+
+def find(run):
+    name = os.path.basename(run.rstrip("/"))
+    return next((r for r in reversed(load()) if r.get("run") == name), None)
+
+
+def cmd_scored(a):
+    """dispatch.sh 续派 / 返工前调用：上一轮没记评定就拒绝（退出码 3），并给出补记命令。"""
+    r = find(a.run)
+    if r is None:
+        print(f"提示：台账里没有 {os.path.basename(a.run.rstrip('/'))}（自动记录失败？），不拦截", file=sys.stderr)
+        return
+    if r.get("verdict"):
+        return
+    print(f"上一轮 {r['run']} 还没记评定。停下、超时的轮次也要记（通常是 --verdict stop 加原因），"
+          "否则复盘看不到它为什么停。先补记再续派：\n  " + note_template(os.path.join(RUNS, r["run"]), r.get("stage"))
+          + "\n确实要先派、稍后补记，加 ALLOW_UNSCORED=1。", file=sys.stderr)
+    raise SystemExit(3)
+
+
+def cmd_note_cmd(a):
+    r = find(a.run)
+    print(note_template(a.run, (r or {}).get("stage")))
+
+
+class LedgerParser(argparse.ArgumentParser):
+    def error(self, message):
+        if any(k in message for k in ("--cause", "--gap", "--verdict", "--level")):
+            message += "\n" + NOTE_HINT
+        super().error(message)
 
 
 def cmd_stats(a):
@@ -722,6 +776,10 @@ def retro_report(since_ts, until_ts, agy_extra=None):
             "rounds_in_window": len(cur), "verdict": rs[-1].get("verdict"),
             "hand_fixed": any(r.get("hand_fixed") for r in cur),
         })
+    # 契约缺口明细：本期内各轮的 --gap-detail，复盘按它归纳「契约总在哪类地方缺」。
+    gap_details = [{"task": tid, "run": r["run"], "gap": r.get("gap"), "detail": r["gap_detail"]}
+                   for tid, rs in list(tasks.items()) + list(reopened.items())
+                   for r in rs if since_ts <= rec_ts(r) and r.get("gap_detail")]
 
     rev_buckets = collections.defaultdict(list)
     for r in reviews:
@@ -774,6 +832,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
         "unscored": unscored,
         **overall,
         "gaps": dict(gaps.most_common()),
+        "gap_details": gap_details,
         "by_stage": _agg(by_stage_items),
         "by_lead": _agg(by_lead_items),
         "reopened": {
@@ -815,15 +874,16 @@ def cmd_list(a):
 
 
 def main():
-    p = argparse.ArgumentParser()
+    p = LedgerParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("auto"); s.add_argument("run"); s.set_defaults(fn=cmd_auto)
     s = sub.add_parser("note"); s.add_argument("run")
-    s.add_argument("--verdict", required=True, choices=["pass", "partial", "fail", "stop"])
-    s.add_argument("--cause", choices=["brief", "env", "capability", "right_stop"])
-    s.add_argument("--gap", choices=["scope", "undecided", "fact", "external", "conflict"])
+    s.add_argument("--verdict", required=True, choices=VERDICTS)
+    s.add_argument("--cause", choices=CAUSES)
+    s.add_argument("--gap", choices=GAPS)
+    s.add_argument("--gap-detail", default="", help="契约具体缺在哪（自由文本，配合 --gap 的分类）")
     s.add_argument("--hand-fixed", action="store_true")
-    s.add_argument("--level", required=True, choices=["低", "中", "高"])
+    s.add_argument("--level", required=True, choices=LEVELS)
     s.add_argument("--task", required=True); s.add_argument("--comment", required=True)
     for k in ("accepted", "rejected", "missed"):
         s.add_argument(f"--{k}", type=int)
@@ -833,6 +893,8 @@ def main():
     s.set_defaults(fn=cmd_stats)
     s = sub.add_parser("efficiency"); s.add_argument("--since", default=DEFAULT_SINCE); s.set_defaults(fn=cmd_efficiency)
     s = sub.add_parser("list"); s.add_argument("--last", type=int, default=50); s.set_defaults(fn=cmd_list)
+    s = sub.add_parser("scored"); s.add_argument("run"); s.set_defaults(fn=cmd_scored)
+    s = sub.add_parser("note-cmd"); s.add_argument("run"); s.set_defaults(fn=cmd_note_cmd)
     a = p.parse_args()
     os.umask(0o077)
     a.fn(a)

@@ -50,7 +50,7 @@ class Home(unittest.TestCase):
 
 def note_args(run, verdict="pass", cause=None, gap=None):
     return SimpleNamespace(run=str(run), verdict=verdict, cause=cause, gap=gap, level="中", hand_fixed=False,
-                           comment="c", task="t", accepted=None, rejected=None, missed=None)
+                           comment="c", task="t", accepted=None, rejected=None, missed=None, gap_detail="")
 
 
 class LedgerWrites(Home):
@@ -171,6 +171,67 @@ class DispatchTaskId(Home):
         for p in (self.dispatch("fix-logout"), self.dispatch("fix-login", task=f"{self.today}-fix-login")):
             self.assertNotIn("已存在", p.stderr)
             self.assertIn("brief 不存在", p.stderr)
+
+
+THREAD = "01234567-89ab-cdef-0123-456789abcdef"  # check-public:ignore 合成会话 id
+
+
+class NoteScoring(Home):
+    def cli(self, *args):
+        env = dict(os.environ, RSTACK_HOME=str(self.home))
+        return subprocess.run([sys.executable, "-I", str(SCRIPTS / "ledger.py"), *args], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def dispatch(self, **extra):
+        env = {k: v for k, v in os.environ.items() if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "STAGE")}
+        env.update(RSTACK_HOME=str(self.home), **extra)
+        missing = str(self.home / "no-such-brief.md")
+        args = ["-", missing] if "RESUME" in extra else [str(self.home), missing, "代码", "login"]
+        return subprocess.run(["bash", str(SCRIPTS / "dispatch.sh"), *args], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def setUp(self):
+        super().setUp()
+        self.run = self.run_dir("20261201-100000-codex-login", task="20261201-login", stage="施工", deliver="代码",
+                                backend="codex", thread=THREAD, label="login")
+        ledger.cmd_auto(SimpleNamespace(run=str(self.run)))
+
+    def test_gap_detail_is_stored_and_cleared_on_renote(self):
+        p = self.cli("note", str(self.run), "--verdict", "stop", "--cause", "brief", "--gap", "fact",
+                     "--gap-detail", "接口前缀写成 /v1", "--level", "中", "--task", "t", "--comment", "c")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(ledger.find(str(self.run))["gap_detail"], "接口前缀写成 /v1")
+        ledger.cmd_note(note_args(self.run))
+        self.assertIsNone(ledger.find(str(self.run))["gap_detail"])
+
+    def test_free_text_cause_points_to_gap_detail(self):
+        p = self.cli("note", str(self.run), "--verdict", "stop", "--cause", "用户中途改规则",
+                     "--level", "中", "--task", "t", "--comment", "c")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("--gap-detail", p.stderr)
+        p = self.cli("note", str(self.run), "--verdict", "partial", "--level", "中", "--task", "t", "--comment", "c")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("right_stop", p.stderr)
+
+    def test_scored_and_note_cmd(self):
+        p = self.cli("scored", str(self.run))
+        self.assertEqual(p.returncode, 3)
+        self.assertIn(str(self.run), p.stderr)
+        self.assertIn("--gap-detail", self.cli("note-cmd", str(self.run)).stdout)
+        self.assertEqual(self.cli("scored", str(self.runs / "no-such-run")).returncode, 0)
+        ledger.cmd_note(note_args(self.run))
+        self.assertEqual(self.cli("scored", str(self.run)).returncode, 0)
+
+    def test_resume_and_task_refuse_unscored_previous_round(self):
+        for extra in ({"RESUME": "20261201-login"}, {"TASK": "20261201-login"}):
+            p = self.dispatch(**extra)
+            self.assertEqual(p.returncode, 2, extra)
+            self.assertIn("还没记评定", p.stderr)
+            p = self.dispatch(**extra, ALLOW_UNSCORED="1")
+            self.assertIn("brief 不存在", p.stderr, extra)
+        ledger.cmd_note(note_args(self.run, "stop", cause="env"))
+        for extra in ({"RESUME": "20261201-login"}, {"TASK": "20261201-login"}):
+            self.assertIn("brief 不存在", self.dispatch(**extra).stderr, extra)
 
 
 if __name__ == "__main__":

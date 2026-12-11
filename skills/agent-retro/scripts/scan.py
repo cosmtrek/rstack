@@ -497,6 +497,9 @@ def main():
                 w.write(f"| {tag} | {d['tasks']} | {d['one_pass']}/{d['tasks']} | {d['final_pass']}/{d['tasks']} "
                         f"| {d['mean_rounds']} | {d['hand_fixed']} | {d['mean_secs']}s | {d['causes'] or '无'} |\n")
         RO = L['reopened']
+        if L['gap_details']:
+            w.write('\n契约缺口明细（--gap-detail，归纳契约总在哪类地方缺）：\n\n' + '\n'.join(
+                f"- {x['task']}〔{x['gap'] or '-'}〕{x['detail']}" for x in L['gap_details']) + '\n')
         if RO['tasks']:
             w.write(f"\n跨期返工（往期首派、本期又有轮次；往期的一次通过可能需要重新看待）：{RO['tasks']} 个任务 {RO['rounds']} 轮，"
                     f"非通过原因 {RO['causes'] or '无'}，契约缺口 {RO['gaps'] or '无'}\n\n" + '\n'.join(
