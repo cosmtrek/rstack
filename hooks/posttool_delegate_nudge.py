@@ -81,8 +81,75 @@ def kind(name, inp):
     return "read"
 
 
+def _read_state(path):
+    """返回 (count, nudged_bucket)。兼容旧的单整数格式。"""
+    try:
+        raw = open(path, encoding="utf-8").read().strip()
+        if "," in raw:
+            a, b = raw.split(",", 1)
+            return int(a), int(b)
+        n = int(raw or 0)
+        return n, n // THRESHOLD
+    except (OSError, ValueError):
+        return 0, 0
+
+
+def _write_state(path, count, bucket):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"{count},{bucket}")
+
+
+def _log_hit(sid, n, host=None):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "rule": "delegate-nudge",
+             "decision": "context", "session": sid, "count": n}
+    if host:
+        entry["host"] = host
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _main_agy(d, selftest=False):
+    sid = re.sub(r"[^\w-]", "", d.get("conversationId") or "")
+    if not sid:
+        print("{}")
+        return
+    os.umask(0o077)
+    os.makedirs(STATE, exist_ok=True)
+    path = os.path.join(STATE, f"agy-{sid}")
+    event = d.get("hookEventName") or ""
+    if event == "PreInvocation":
+        n, bucket = _read_state(path)
+        cur_bucket = n // THRESHOLD
+        if n >= THRESHOLD and cur_bucket > bucket:
+            _write_state(path, n, cur_bucket)
+            if not selftest:
+                _log_hit(sid, n, host="agy")
+            print(json.dumps({
+                "injectSteps": [{"systemMessage": {"systemMessage": MSG.format(n=n)}}]
+            }, ensure_ascii=False))
+            return
+        print("{}")
+        return
+    if event == "PostToolUse" or isinstance(d.get("toolCall"), dict):
+        tc = d.get("toolCall") or {}
+        k = kind(tc.get("name", ""), tc.get("args") or {})
+        if k != "skip":
+            n, bucket = _read_state(path)
+            if k == "reset":
+                _write_state(path, 0, 0)
+            else:
+                _write_state(path, n + 1, bucket)
+        print("{}")
+        return
+    print("{}")
+
+
 def main(selftest=False):
     d = json.load(sys.stdin)
+    if "conversationId" in d or isinstance(d.get("toolCall"), dict):
+        _main_agy(d, selftest=selftest)
+        return
     if d.get("agent_id"):  # 子代理不提醒
         return
     sid = re.sub(r"[^\w-]", "", d.get("session_id") or "")
@@ -94,21 +161,14 @@ def main(selftest=False):
     os.umask(0o077)
     os.makedirs(STATE, exist_ok=True)
     path = os.path.join(STATE, sid)
-    try:
-        n = int(open(path).read() or 0)
-    except (OSError, ValueError):
-        n = 0
+    n, _ = _read_state(path)
     n = 0 if k == "reset" else n + 1
-    with open(path, "w") as f:
-        f.write(str(n))
+    _write_state(path, n, n // THRESHOLD)
     if n and n % THRESHOLD == 0:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                                  "additionalContext": MSG.format(n=n)}}, ensure_ascii=False))
         if not selftest:
-            os.makedirs(os.path.dirname(LOG), exist_ok=True)
-            with open(LOG, "a") as f:
-                f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "rule": "delegate-nudge",
-                                    "decision": "context", "session": sid, "count": n}, ensure_ascii=False) + "\n")
+            _log_hit(sid, n)
 
 
 if __name__ == "__main__":

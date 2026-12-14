@@ -1,13 +1,13 @@
-# Claude Code hook
+# Claude Code / Antigravity hook
 
-- `pretool_guard.py`：PreToolUse(Bash) 守卫，命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
-- `posttool_delegate_nudge.py`：PostToolUse 委派提醒，只注入提示、不拦截。
-- `install_hooks.py`：幂等地把两者合并进 `~/.claude/settings.json`，不动已有的其他 hook，改之前自动备份。
+- `pretool_guard.py`：PreToolUse 命令守卫（Claude Code `Bash` / Antigravity `run_command`），命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
+- `posttool_delegate_nudge.py`：委派提醒，只注入提示、不拦截（Claude Code 用 `PostToolUse` 注入；Antigravity 用 `PostToolUse` 计数 + `PreInvocation` 注入 `systemMessage`）。
+- `install_hooks.py`：幂等地把两者合并进 `~/.claude/settings.json` 与 Antigravity 的 `hooks.json`（支持 `--claude` / `--agy`），不动已有的其他 hook，改之前自动备份。
 - `guard_rules.example.json`：守卫规则格式示例。
 
 目录约定：`$RSTACK_HOME` 默认 `~/.rstack`。规则、日志都在这里，不进仓库。
 
-只有 Claude Code 实时执行 hook；Codex、agy 等其他宿主靠全局约定、前置检查脚本，以及事后由 `timing.py` 和 `agent-retro` 复算漏派。能做成脚本的优先做脚本。
+Claude Code 与 Antigravity（agy）实时执行 hook；Codex 等其他宿主靠全局约定、前置检查脚本，以及事后由 `timing.py` 和 `agent-retro` 复算漏派。能做成脚本的优先做脚本。
 
 ## 守卫规则怎么写
 

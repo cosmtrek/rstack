@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse(Bash) 守卫：命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
+"""Claude Code / Antigravity PreToolUse 命令守卫：命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
 
 规则（见同目录 README.md）：
 - 默认 decision=ask；只有「一定会失败」的操作才 deny。
@@ -85,24 +85,46 @@ def main():
                 print(r["selftest"])
         return
     data = json.load(sys.stdin)
-    if data.get("tool_name") != "Bash":
-        return
-    cmd = (data.get("tool_input") or {}).get("command", "")
+    is_agy = isinstance(data.get("toolCall"), dict) or "conversationId" in data
+    if is_agy:
+        tc = data.get("toolCall") or {}
+        if tc.get("name") != "run_command":
+            print("{}")
+            return
+        args = tc.get("args") or {}
+        cmd = args.get("CommandLine") or args.get("command") or ""
+        sid = data.get("conversationId")
+    else:
+        if data.get("tool_name") != "Bash":
+            return
+        cmd = (data.get("tool_input") or {}).get("command", "")
+        sid = data.get("session_id")
     text = executable_text(cmd)
     for r in load_rules():
         if not re.search(CMD_POS + r["pattern"], text, re.M):
             continue
         overridden = OVERRIDE in cmd
-        log({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "rule": r["id"],
-             "decision": "allow-override" if overridden else r["decision"],
-             "session": data.get("session_id"), "selftest": "# retro-selftest" in cmd})
+        entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "rule": r["id"],
+                 "decision": "allow-override" if overridden else r["decision"],
+                 "session": sid, "selftest": "# retro-selftest" in cmd}
+        if is_agy:
+            entry["host"] = "agy"
+        log(entry)
         if overridden:
+            if is_agy:
+                print("{}")
             return
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": r["decision"],
-            "permissionDecisionReason": f"[{r['id']}] {r['reason']}"}}, ensure_ascii=False))
+        reason = f"[{r['id']}] {r['reason']}"
+        if is_agy:
+            print(json.dumps({"decision": r["decision"], "reason": reason}, ensure_ascii=False))
+        else:
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": r["decision"],
+                "permissionDecisionReason": reason}}, ensure_ascii=False))
         return
+    if is_agy:
+        print("{}")
 
 if __name__ == "__main__":
     try:
