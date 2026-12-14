@@ -22,7 +22,7 @@ paths = _load('rstack_paths'); agy = _load('agy_log'); sk = _load('skill_stats')
 lead_ledger = _load('lead_ledger', ('..', '..', 'agent-lead', 'scripts', 'ledger.py'))
 lead_timing = _load('lead_timing', ('..', '..', 'agent-lead', 'scripts', 'timing.py'))
 
-METRICS_VERSION = 9
+METRICS_VERSION = 10
 # v2: 按记录时间戳筛选、覆盖统计；v3: 用户消息分推进/介入，读 hook 命中日志
 # v4: 默认排除复盘会话；介入正则只做预标注，另出 turns.tsv 供人工判读；新增空确认、技能使用、
 #     help 会话是否加载过速查技能、报错细分、每千次工具调用比率；Codex 拦截只认明确的拒绝文本；样本按会话轮流取
@@ -36,6 +36,7 @@ METRICS_VERSION = 9
 #     skill_usage 口径不变（事件次数），Codex 的 apply_patch 不再算作用了技能
 # v9: 新增 lead（agent-lead 委派效果与效率）：按任务聚合一次通过 / 手修 / 返工归因与契约缺口、按 Lead 模型对比、审查与方案评审采纳率、
 #     执行摩擦与环境失败、三端主会话与派发 token 外移比例，以及累计只读 ≥60 且未派发的疑似漏派主会话
+# v10: 修正 flows.help 误把 df/free/ls -h 计为 --help 的口径；排除跨线程转发前缀的介入误报；过滤 Codex 未启用远程插件缓存候选
 AGENT_RETRO_DIR = paths.AGENT_RETRO_DIR
 
 def load_config():
@@ -85,7 +86,25 @@ RETRO_RUN = re.compile(r"""(?:agent|weekly)-retro/scripts/(?:scan|replay)\.py(?:
 RETRO_CMD = re.compile(r'<command-name>/?(?:agent|weekly)-retro</command-name>')
 SKILL_PATH = re.compile(r'skills/([\w-]+)/(SKILL\.md|scripts/[\w.-]+)')
 CHEATSHEET = CFG.get('cheatsheet_skill')  # CLI 速查技能名；help 会话里加载过它的比例说明速查有没有被用上
-SKIP_USER = ('<', '[Request', 'Base directory for this skill', 'This session is being continued', 'Delegated task', '# AGENTS.md', '# 方案评审任务', '# 审查任务', '# 任务 ', 'Context handoff', '[Historical')
+SKIP_USER = ('<', '[Request', '[T3 Code: the agent in T3 thread', 'Base directory for this skill', 'This session is being continued', 'Delegated task', '# AGENTS.md', '# 方案评审任务', '# 审查任务', '# 任务 ', 'Context handoff', '[Historical')
+# 跨线程/Bot 转述工单前缀：保留在 turns.tsv 供人工查阅，但跳过正则介入预标注，避免误报
+RELAY_USER = re.compile(r'^(?:用户确认[：:]|用户想看|用户反馈|用户问[：:]|##\s*用户原话)')
+# 命令里只有 --help，或非 human-readable 类命令后的独立 -h 才算查帮助（排除 df -h / free -h / ls -h 等）
+NON_HELP_DASH_H = frozenset({'df', 'du', 'free', 'ls', 'sort', 'grep', 'rg', 'ps', 'head', 'tail', 'ss', 'netstat', 'curl'})
+
+def _is_help_cmd(cmd):
+    if '--help' in cmd:
+        return True
+    for seg in re.split(r'\|\||&&|;|\||\n', cmd):
+        toks = seg.strip().split()
+        while toks and (re.match(r'^\w+=', toks[0]) or toks[0] in ('sudo', 'exec', 'env', 'timeout')):
+            toks.pop(0)
+        if not toks:
+            continue
+        prog = os.path.basename(toks[0].strip('"\''))
+        if prog not in NON_HELP_DASH_H and '-h' in toks[1:4]:
+            return True
+    return False
 
 def parse_ts(d):
     t = d.get('timestamp')
@@ -195,7 +214,7 @@ class Flows:
             rows.append({'domain': d, 'instances': len(fl), 'sessions': len({self.eps[i]['src'] for i in idx}), 'steps': sum(steps),
                          'mean_steps': round(sum(steps) / len(fl), 1), 'max_steps': max(steps), 'score': sum(steps), 'minutes': round(mins[d]),
                          'tool_share': (round(sum(any(re.search(tools[d], c[2]) for i, _ in f for c in self.eps[i]['calls']) for f in fl) / len(fl), 2) if d in tools else None),
-                         'help': sum(bool(re.search(r'--help|\s-h(?:\s|$)', c[2])) for c in calls),
+                         'help': sum(_is_help_cmd(c[2]) for c in calls),
                          'top_sigs': collections.Counter(c[1] for c in calls).most_common(4),
                          'example': {'src': self.eps[worst[0][0]]['src'], 'user': self.eps[worst[0][0]]['user'],
                                      'seq': [c[1][:50] for i, _ in worst for c in self.eps[i]['calls'] if c[0]][:15]}})
@@ -232,9 +251,10 @@ class Acc:
         t = text.strip()
         if len(t) > 300: self.S.user(src, t, ''); return
         tag = ''
-        if EMPTY_OK.match(t): tag = '空确认'; self.add('empty_confirm', t, src)
-        elif USER_CORR.search(t): tag = '纠正?'; self.add('intervention_correction', t, src)
-        elif USER_OBS.search(t): tag = '追问?'; self.add('intervention_observability', t, src)
+        if not RELAY_USER.match(t):
+            if EMPTY_OK.match(t): tag = '空确认'; self.add('empty_confirm', t, src)
+            elif USER_CORR.search(t): tag = '纠正?'; self.add('intervention_correction', t, src)
+            elif USER_OBS.search(t): tag = '追问?'; self.add('intervention_observability', t, src)
         self.turns.append((ts, kind, src, tag, t.replace('\t', ' ').replace('\n', ' ⏎ ')))
         self.S.user(src, t, tag)
     def skill(self, name, src, ts=None, how='load'):

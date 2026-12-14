@@ -84,9 +84,20 @@ def inventory(cfg, roots):
         for i in installs or []:
             if i.get('installPath'): scan_dir(os.path.join(i['installPath'], 'skills'), 'claude', 'plugin', key.split('@')[0] + ':')
     scan_dir(os.path.join(codex, 'skills'), 'codex')
+    codex_cfg = ''
+    try:
+        codex_cfg = open(os.path.join(codex, 'config.toml'), encoding='utf-8', errors='ignore').read()
+    except OSError:
+        pass
     for d in glob.glob(os.path.join(glob.escape(codex), 'plugins', 'cache', '*', '*')):  # <市场>/<插件>/<版本>，取最新版本
+        market = os.path.basename(os.path.dirname(d))
+        plugin_name = os.path.basename(d)
         vers = sorted(glob.glob(os.path.join(glob.escape(d), '*', 'skills')), key=os.path.getmtime)
-        if vers: scan_dir(vers[-1], 'codex', 'plugin', os.path.basename(d) + ':')
+        if not vers: continue
+        # 远端推荐市场缓存（如 *-remote）默认并未在 config.toml 显式启用，标为 remote-plugin 以免把未启用的缓存刷屏报成停用候选
+        explicit_enabled = (f'{plugin_name}@{market}' in codex_cfg) or (f'"{plugin_name}"' in codex_cfg)
+        scope = 'remote-plugin' if ('remote' in market and not explicit_enabled) else 'plugin'
+        scan_dir(vers[-1], 'codex', scope, plugin_name + ':')
     for d in [os.path.join(os.environ.get('GEMINI_HOME') or '~/.gemini', 'antigravity-cli', 'builtin', 'skills'),
               '~/.t3/userdata/providers/antigravity/*/antigravity-acp/builtin/skills']:
         for g in glob.glob(home(d)): scan_dir(g, 'agy', 'builtin')
