@@ -55,7 +55,7 @@
 | `agent-retro` | ✅ | ✅ | ✅ |
 | `agent-memory` / `rstack-memory` | ✅ | ✅ | ✅ |
 | 会话扫描与 token 统计 | ✅ | ✅ 区分交互主会话与无头派发 | ✅ 排除子代理与无头派发 |
-| hooks（守卫、委派提醒） | ✅ | ➖ 读数口径供复盘共用 | ➖ 读数口径供复盘共用 |
+| hooks（守卫、委派提醒） | ✅ | ➖ 读数口径供复盘共用 | ✅ `run_command` 守卫、`PostToolUse` 计数 + `PreInvocation` 注入提醒 |
 
 各 harness 的细节（会话来源、目录、权限）见 [docs/setup.md](docs/setup.md#支持的-harness)。
 
@@ -65,7 +65,7 @@
 
 ```bash
 bash install.sh                          # 软链三个技能到三端、初始化 $RSTACK_HOME、装提交前脱敏检查
-bash install.sh --hooks                  # 可选：把 hook 合并进 Claude Code 设置（先备份）
+bash install.sh --hooks                  # 可选：把 hook 合并进 Claude Code 与 Antigravity 设置（先备份）
 bash install.sh --hooks --memory-timer   # 可选：再装记忆的每日定时单元（装后需手动启用）
 ```
 

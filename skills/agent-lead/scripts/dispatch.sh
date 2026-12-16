@@ -550,7 +550,7 @@ main() {
       # 只读且不审批越界请求：auto 审批可能放行写操作，审查者不该有任何写入。报告由 codex 自己经 -o 落盘。
       cmd+=(-s read-only -c 'approval_policy="never"' -C "$wd" --json -o "$run/final.md" -)
     else
-      # 放行整个 runs/：resume 不接受 --add-dir，续派的 -rN 产物目录靠首派时的放行才可写。
+      # 首派只需写本次 run 目录；放行整个 runs/ 是保守做法。续派不靠这里的放行：resume 不沿用首派放行，由上面的 writable_roots 显式给出。
       cmd+=(-s workspace-write -C "$wd" --add-dir "$RUNS")
       local c; for c in ${caches[@]+"${caches[@]}"}; do cmd+=(--add-dir "$c"); done
       local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
