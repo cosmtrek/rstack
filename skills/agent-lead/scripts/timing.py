@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 
@@ -48,6 +49,17 @@ def _iso_ts(s):
         return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
+
+
+def _json_lines(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line_no, line in enumerate(f):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict):
+                yield line_no, d
 
 
 def load_records():
@@ -81,10 +93,13 @@ def outcome(idx, bytask, label, when):
                 lead=ledger.lead_of(rs))
 
 
-def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
-    """产出三端主会话：(src, host, lead_model, first_user, [(ts_float, tool_name, tool_input), ...])"""
+def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None, *, with_turn_ids=False):
+    """产出三端主会话；事件默认是 (时间戳, 工具名, 参数)，可附加批次标识和当前模型。"""
     delegated = ledger.delegated_ids()
     cuts = retro_cuts or {}
+
+    def event(ts, name, inp, turn, model):
+        return (ts, name, inp, turn, model) if with_turn_ids else (ts, name, inp)
 
     # 1. Claude Code
     claude_dir = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
@@ -102,11 +117,7 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
             continue
         src = "cl:" + os.path.basename(p)[:8]
         ev, model, first_user, skip = [], "claude", "", False
-        for line in open(p, encoding="utf-8", errors="replace"):
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
+        for line_no, d in _json_lines(p):
             if d.get("type") == "user" and d.get("entrypoint") == "sdk-cli":
                 skip = True
                 break
@@ -123,6 +134,8 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
                     skip = True
                     break
             x = _iso_ts(d.get("timestamp"))
+            if x is not None and x < cut and d.get("type") == "assistant" and msg.get("model"):
+                model = msg["model"]
             if x is None or not (since_ts <= x < cut):
                 continue
             if d.get("type") == "user" and not first_user and not d.get("isMeta"):
@@ -132,13 +145,11 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
                     first_user = ut[:80].replace("\n", " ")
             if d.get("type") != "assistant":
                 continue
-            if msg.get("model"):
-                model = msg["model"]
             if not isinstance(c, list):
                 continue
             for b in c:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
-                    ev.append((x, b.get("name") or "?", b.get("input") or {}))
+                    ev.append(event(x, b.get("name") or "?", b.get("input") or {}, msg.get("id") or line_no, model))
         if ev and not skip:
             yield src, "claude", model, first_user, ev
 
@@ -156,12 +167,10 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
                 continue
             src = "cx:" + os.path.basename(p)[-18:-6]
             ev, model, first_user, skip = [], "codex", "", False
-            for line in open(p, encoding="utf-8", errors="replace"):
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
+            batch, previous_call, batch_ts = None, False, None
+            for line_no, d in _json_lines(p):
                 pl = d.get("payload") or {}
+                x = _iso_ts(d.get("timestamp"))
                 if d.get("type") == "session_meta":
                     sid = pl.get("id") or pl.get("session_id") or ""
                     msrc = pl.get("source")
@@ -169,7 +178,7 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
                             or ledger.is_bot_cwd(pl.get("cwd")) or (isinstance(msrc, dict) and "subagent" in msrc)):
                         skip = True
                         break
-                    if pl.get("model"):
+                    if pl.get("model") and (x is None or x < cut):
                         model = pl["model"]
                 elif d.get("type") == "response_item" and pl.get("type") == "message" and pl.get("role") == "user" and not ev:
                     cnt0 = pl.get("content")
@@ -177,20 +186,30 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
                     if ut0.lstrip().startswith(ledger.NON_LEAD_USER):
                         skip = True
                         break
-                elif d.get("type") == "turn_context" and pl.get("model"):
+                elif d.get("type") == "turn_context" and pl.get("model") and (x is None or x < cut):
                     model = pl["model"]
-                x = _iso_ts(d.get("timestamp"))
+                pt = pl.get("type")
+                is_call = pt in ("function_call", "custom_tool_call", "local_shell_call")
+                if d.get("type") == "response_item" and is_call:
+                    if batch is None or not (previous_call or (x is not None and x == batch_ts)):
+                        batch = line_no
+                    batch_ts, previous_call = x, True
+                elif d.get("type") in ("response_item", "turn_context"):
+                    previous_call = False
+                    if d.get("type") == "turn_context" or pt in ("message", "reasoning"):
+                        batch = None
+                elif d.get("type") == "event_msg" and pt in ("task_started", "task_complete", "turn_aborted"):
+                    batch, previous_call = None, False
                 if x is None or not (since_ts <= x < cut) or d.get("type") != "response_item":
                     continue
-                pt = pl.get("type")
                 if pt == "message" and pl.get("role") == "user" and not first_user:
                     cnt = pl.get("content")
                     ut = cnt if isinstance(cnt, str) else " ".join(b.get("text", "") for b in (cnt or []) if isinstance(b, dict))
                     ut = ut.strip()
                     if ut and not ut.startswith(SKIP_USER):
                         first_user = ut[:80].replace("\n", " ")
-                elif pt in ("function_call", "custom_tool_call", "local_shell_call"):
-                    ev.append((x, pl.get("name") or pt, pl))
+                elif is_call:
+                    ev.append(event(x, pl.get("name") or pt, pl, batch, model))
             if ev and not skip:
                 yield src, "codex", model, first_user, ev
 
@@ -213,13 +232,7 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
                 src = "ag:" + cid[:8]
                 ev, model, first_user, skip = [], "agy", "", False
                 seen_steps = set()
-                for line in open(p, encoding="utf-8", errors="replace"):
-                    try:
-                        d = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(d, dict):
-                        continue
+                for line_no, d in _json_lines(p):
                     t = d.get("type")
                     x = agy.ts(d)
                     if t == "USER_INPUT" and d.get("source") == "USER_EXPLICIT":
@@ -236,15 +249,50 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None):
                             if step in seen_steps:
                                 continue
                             seen_steps.add(step)
-                        if d.get("model"):
+                        if d.get("model") and x is not None and x < cut:
                             model = d["model"]
                         if x is None or not (since_ts <= x < cut):
                             continue
+                        turn = ("step", step) if step is not None else ("line", line_no)
                         for c in d.get("tool_calls") or []:
                             if isinstance(c, dict):
-                                ev.append((x, c.get("name") or "?", c.get("args") if isinstance(c.get("args"), dict) else {}))
+                                ev.append(event(x, c.get("name") or "?",
+                                                c.get("args") if isinstance(c.get("args"), dict) else {}, turn, model))
                 if ev and not skip:
                     yield src, "agy", model, first_user, ev
+
+
+def _dispatch_stages(cmd):
+    """沿用 hook 的派发识别；按实际派发命令分类，保留未能分类的派发总数。"""
+    cmd = nudge.HEREDOC.sub("<<HEREDOC", cmd)
+    for match in nudge.DISPATCH.finditer(cmd):
+        prefix = match.group().lstrip(";&|(")
+        if re.search(r"(?:^|\s)REVIEW=", prefix):
+            yield None
+            continue
+        stage_match = re.search(r"""(?:^|\s)STAGE=["']?([^\s"']+)""", prefix)
+        stage = stage_match.group(1) if stage_match else None
+        if stage == "施工":
+            yield "exec"
+            continue
+        if stage in ("审查", "评审"):
+            yield None
+            continue
+        lexer = shlex.shlex(cmd[match.end():], posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            args = [next(lexer, "") for _ in range(3)]
+        except ValueError:
+            args = []
+        deliver = args[2] if len(args) == 3 and all(a and a[0] not in ";&|()<>" for a in args) else None
+        yield {"结论": "recon", "代码": "exec"}.get(deliver)
+
+
+def _fanout_summary(counts):
+    turns = len(counts)
+    parallel = sum(n >= 2 for n in counts)
+    return dict(turns=turns, parallel_turns=parallel, fanout_rate=parallel / turns if turns else None,
+                max_fanout=max(counts, default=0))
 
 
 def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
@@ -253,16 +301,26 @@ def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
     dispatched_sessions = 0
     missed_heavy = []
     sessions_by_host = collections.Counter()
+    categories = ("recon", "exec", "all")
+    fanout_counts = {k: [] for k in categories}
+    lead_counts = collections.defaultdict(lambda: {k: [] for k in ("recon", "exec")})
 
-    for src, host, model, first_user, ev in iter_main_sessions(since_ts, until_ts, agy_extra=agy_extra, retro_cuts=retro_cuts):
+    for src, host, model, first_user, ev in iter_main_sessions(
+            since_ts, until_ts, agy_extra=agy_extra, retro_cuts=retro_cuts, with_turn_ids=True):
         sessions_by_host[host] += 1
         n = sess = max_streak = disp_cnt = 0
         pend = []
-        for i, (x, name, inp) in enumerate(ev):
+        batches = collections.defaultdict(collections.Counter)
+        lead_batches = collections.defaultdict(collections.Counter)
+        for i, (x, name, inp, turn, step_model) in enumerate(ev):
             k = nudge.kind(name, inp)
             cmds = nudge.extract_commands(name, inp)
             disp_cmds = [c for c in cmds if nudge.is_dispatch(c)]
             if k == "reset" and disp_cmds:
+                stages = {stage for cmd in disp_cmds for stage in _dispatch_stages(cmd) if stage}
+                batches[turn].update(stages)
+                batches[turn]["all"] += 1
+                lead_batches[step_model, turn].update(stages)
                 disp_cnt += 1
                 cmd = disp_cmds[0]
                 m = re.search(r"dispatch\.sh[\"']?\s+\S+\s+\S+\s+(\S+)\s+(\S+)", cmd)
@@ -296,6 +354,12 @@ def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
                 p["result"] = "end"; p["after"] = len(ev) - p["at"]
         if disp_cnt > 0:
             dispatched_sessions += 1
+            for k in categories:
+                fanout_counts[k].extend(batch[k] for batch in batches.values() if batch[k])
+            for (step_model, _), batch in lead_batches.items():
+                lead = lead_counts[f"{host}/{step_model}"]
+                for stage, count in batch.items():
+                    lead[stage].append(count)
         elif sess >= HEAVY_READS:
             missed_heavy.append({
                 "src": src, "host": host, "lead_model": model,
@@ -321,6 +385,11 @@ def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
         },
         "missed_heavy_count": len(missed_heavy),
         "missed_heavy": missed_heavy[:8],
+        "fanout": {
+            **{k: _fanout_summary(v) for k, v in fanout_counts.items()},
+            "by_lead": {name: {k: _fanout_summary(v) for k, v in groups.items()}
+                        for name, groups in sorted(lead_counts.items())},
+        },
     }
 
 
@@ -362,6 +431,11 @@ def main():
     print(f"== 疑似漏派主会话（累计只读 ≥{HEAVY_READS} 且 0 次派发）：共 {res['missed_heavy_count']} 个")
     for r in res["missed_heavy"]:
         print(f"  {r['src']} ({r['host']}/{r['lead_model']}) 累计只读 {r['reads']}、最长连读 {r['max_streak']}：{r['user']}")
+    parts = []
+    for key, label in (("recon", "侦察"), ("exec", "施工"), ("all", "全部")):
+        d = res["fanout"][key]
+        parts.append(f"{label} {d['parallel_turns']}/{d['turns']}，最大 {d['max_fanout']}")
+    print("== 同回合扇出（并行回合 / 派发回合，最大扇出）：" + "；".join(parts))
 
 
 if __name__ == "__main__":

@@ -29,8 +29,10 @@ import fcntl
 import glob
 import importlib.util
 import json
+import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -654,6 +656,164 @@ def main_session_tokens(since, until=None, agy_extra=None):
     }
 
 
+def _overlapped(intervals, threshold):
+    """按开始时间扫一遍：只需看此前最晚结束、此后最早开始的合格区间。"""
+    eligible = [(start, end, i) for start, end, i in intervals if end - start > threshold]
+    found = set()
+    latest_end = float("-inf")
+    for j, (start, end, i) in enumerate(eligible):
+        if latest_end - start > threshold or (j + 1 < len(eligible) and end - eligible[j + 1][0] > threshold):
+            found.add(i)
+        latest_end = max(latest_end, end)
+    return found
+
+
+def _concurrency(intervals, records):
+    edges = collections.Counter()
+    by_req = collections.defaultdict(list)
+    total = 0
+    for start, end, i in intervals:
+        edges[start] += 1
+        edges[end] -= 1
+        total += records[i]["secs"]
+        if records[i].get("req"):
+            by_req[records[i]["req"]].append((start, end, i))
+    active = peak = busy = parallel = 0
+    previous = None
+    for t, delta in sorted(edges.items()):
+        if active:
+            busy += t - previous
+        if active >= 2:
+            parallel += t - previous
+        active += delta
+        peak = max(peak, active)
+        previous = t
+    return {
+        "runs": len(intervals), "overlapped_runs": len(_overlapped(intervals, 2)),
+        "same_req_overlapped_runs": sum(len(_overlapped(group, 2)) for group in by_req.values()),
+        "effective_concurrency": round(total / busy, 2) if busy else None,
+        "parallel_time_share": round(parallel / busy, 3) if busy else None,
+        "peak": peak,
+    }
+
+
+def _changed_areas(run):
+    def read(name):
+        try:
+            with open(os.path.join(RUNS, run, name), encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def patches(text):
+        return {part.split("\n", 1)[0]: part for part in re.split(r"(?m)^diff --git ", text)[1:]}
+
+    paths = []
+    base_status, after_status = read("base.status"), read("after.status")
+    if base_status is not None and after_status is not None:
+        for line in set(after_status.splitlines()) - set(base_status.splitlines()):
+            if len(line) > 3 and line[2] == " ":
+                paths.extend(line[3:].split(" -> ") if "R" in line[:2] or "C" in line[:2] else [line[3:]])
+    base_diff, after_diff = read("base.diff"), read("after.diff")
+    if base_diff is not None and after_diff is not None:
+        base_patches = patches(base_diff)
+        for header, body in patches(after_diff).items():
+            if base_patches.get(header) == body:
+                continue
+            # Git leaves spaces unquoted in diff headers. The second path starts at the b/ prefix.
+            left, sep, right = header.partition(" b/")
+            if sep and left.startswith("a/"):
+                paths.extend((left[2:], right))
+            else:
+                try:
+                    paths.extend(p[2:] for p in shlex.split(header) if p.startswith(("a/", "b/")))
+                except ValueError:
+                    continue
+    areas = set()
+    for path in paths:
+        parts = path.strip('"').split("/")
+        if len(parts) > 1 and parts[0] not in ("", ".", ".."):
+            areas.add("/".join(parts[:2]) if parts[0] in ("apps", "packages") and len(parts) > 2 else parts[0])
+    return sorted(areas)
+
+
+def parallelism_report(window_runs):
+    records = sorted(
+        (r for r in window_runs if r.get("run") and "decision" not in r
+         and not (r.get("label") or "").startswith("smoke")
+         and isinstance(r.get("secs"), (int, float)) and not isinstance(r["secs"], bool)
+         and 0 < r["secs"] and math.isfinite(r["secs"])),
+        key=rec_ts,
+    )
+    stages = ("侦察", "施工")
+    by_stage = collections.defaultdict(list, {stage: [] for stage in stages})
+    by_lead = collections.defaultdict(lambda: {stage: [] for stage in stages})
+    serial_groups = collections.defaultdict(list)
+    intervals = []
+    for i, r in enumerate(records):
+        start = rec_ts(r)
+        item = (start, start + r["secs"], i)
+        intervals.append(item)
+        stage = r.get("stage")
+        if stage:
+            by_stage[stage].append(item)
+        if stage in stages:
+            by_lead[lead_label(r)][stage].append(item)
+        if r.get("req"):
+            serial_groups[("req", r["req"])].append(item)
+        workdir = r.get("workdir")
+        if not workdir:
+            try:
+                workdir = read_meta(os.path.join(RUNS, r["run"])).get("workdir")
+            except OSError:
+                pass
+        if workdir:
+            day = datetime.datetime.fromtimestamp(start).date()
+            serial_groups[("workdir", day, os.path.normpath(workdir))].append(item)
+
+    pairs = {}
+    for (match, *_), group in serial_groups.items():
+        for (_, end, i), (start, _, j) in zip(group, group[1:]):
+            first, second = records[i], records[j]
+            gap = start - end
+            if (first.get("stage") == second.get("stage") == "施工" and 0 <= gap <= 600
+                    and not second.get("resume_of") and task_of(first) != task_of(second)):
+                first_req, second_req = first.get("req") or None, second.get("req") or None
+                sample = dict(req=first_req if first_req == second_req else None,
+                              first_req=first_req, second_req=second_req, match=match, lead=lead_of([first, second]),
+                              first_run=first["run"], second_run=second["run"],
+                              first_secs=first["secs"], second_secs=second["secs"], gap_secs=gap)
+                if match == "req" or (i, j) not in pairs:
+                    pairs[i, j] = sample
+
+    def solo(stage, minimum):
+        overlapped = _overlapped(by_stage[stage], 0)
+        for _, _, i in sorted(by_stage[stage], key=lambda item: -records[item[2]]["secs"]):
+            r = records[i]
+            if i not in overlapped and r["secs"] >= minimum:
+                yield r, dict(run=r["run"], task=task_of(r), lead=lead_label(r), secs=r["secs"])
+
+    long_recon = [dict(sample, label=r.get("label"), verdict=r.get("verdict"))
+                  for r, sample in solo("侦察", 300)][:8]
+    wide_exec = []
+    for r, sample in solo("施工", 600):
+        areas = _changed_areas(r["run"])
+        if len(areas) >= 2:
+            wide_exec.append(dict(sample, areas=areas))
+            if len(wide_exec) == 8:
+                break
+    return {
+        "all": _concurrency(intervals, records),
+        "by_stage": {k: _concurrency(v, records) for k, v in sorted(by_stage.items())},
+        "by_lead": {lead: {k: _concurrency(v, records) for k, v in groups.items()}
+                    for lead, groups in sorted(by_lead.items())},
+        "serial_candidates": {
+            "long_solo_recon": long_recon, "serial_multi_exec": [pairs[k] for k in sorted(pairs)[:8]],
+            "wide_solo_exec": wide_exec,
+        },
+    }
+
+
 def cmd_efficiency(a):
     since_ts = parse_since_ts(a.since)
     recs = [r for r in load() if r.get("run") and rec_ts(r) >= since_ts
@@ -692,6 +852,18 @@ def cmd_efficiency(a):
     else:
         print("- token：无数据")
     print("  注：各模型单价不同，比例只看工作量分布；主会话已排除子代理与 dispatch.sh 派出的无头会话。")
+    parallelism = parallelism_report(recs)
+    print("- 并行度（侦察 / 施工，含按 Lead 拆分）：")
+    for label, groups in [("全体", parallelism["by_stage"]), *parallelism["by_lead"].items()]:
+        parts = []
+        for stage in ("侦察", "施工"):
+            d = groups[stage]
+            concurrency = d["effective_concurrency"]
+            share = d["parallel_time_share"]
+            parts.append(f"{stage} {d['overlapped_runs']}/{d['runs']} 轮重叠，并发 "
+                         f"{concurrency if concurrency is not None else '-'}，"
+                         f"并行时占 {format(share, '.1%') if share is not None else '-'}，峰值 {d['peak']}")
+        print(f"  {label}：" + "；".join(parts))
 
 
 def retro_report(since_ts, until_ts, agy_extra=None):
@@ -857,6 +1029,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
                 for st, c in sorted(eff_stage.items()) if c["runs"]
             },
             "slowest": slow[:5],
+            "parallelism": parallelism_report(window_runs),
             "tokens": {
                 "main_sessions": main_tok["sessions"],
                 "main_in": main_tok["in"], "main_cached": main_tok["cached"], "main_out": main_tok["out"],

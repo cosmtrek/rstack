@@ -22,7 +22,7 @@ paths = _load('rstack_paths'); agy = _load('agy_log'); sk = _load('skill_stats')
 lead_ledger = _load('lead_ledger', ('..', '..', 'agent-lead', 'scripts', 'ledger.py'))
 lead_timing = _load('lead_timing', ('..', '..', 'agent-lead', 'scripts', 'timing.py'))
 
-METRICS_VERSION = 10
+METRICS_VERSION = 11
 # v2: 按记录时间戳筛选、覆盖统计；v3: 用户消息分推进/介入，读 hook 命中日志
 # v4: 默认排除复盘会话；介入正则只做预标注，另出 turns.tsv 供人工判读；新增空确认、技能使用、
 #     help 会话是否加载过速查技能、报错细分、每千次工具调用比率；Codex 拦截只认明确的拒绝文本；样本按会话轮流取
@@ -37,6 +37,7 @@ METRICS_VERSION = 10
 # v9: 新增 lead（agent-lead 委派效果与效率）：按任务聚合一次通过 / 手修 / 返工归因与契约缺口、按 Lead 模型对比、审查与方案评审采纳率、
 #     执行摩擦与环境失败、三端主会话与派发 token 外移比例，以及累计只读 ≥60 且未派发的疑似漏派主会话
 # v10: 修正 flows.help 误把 df/free/ls -h 计为 --help 的口径；排除跨线程转发前缀的介入误报；过滤 Codex 未启用远程插件缓存候选
+# v11: 新增侦察与施工并行度、疑似错失并行线索及主会话同回合扇出指标
 AGENT_RETRO_DIR = paths.AGENT_RETRO_DIR
 
 def load_config():
@@ -415,6 +416,49 @@ def spread(samples, n=20):
 
 KEYS = ('self_correction', 'intervention_correction', 'intervention_observability', 'empty_confirm', 'help_lookup', 'denied', 'tool_error')
 
+def write_parallelism(w, parallelism, fanout):
+    w.write('\n### 派发轮次并行度（按开始时间归期，按完整耗时计算）\n\n'
+            '| 维度 | 轮次 | 重叠 >2s | 同需求重叠 >2s | 有效并发 | 并行时间占比 | 峰值 |\n'
+            '|---|---|---|---|---|---|---|\n')
+    groups = [('全局', {'全部': parallelism['all']}), ('阶段', parallelism['by_stage']),
+              *parallelism['by_lead'].items()]
+    for label, stages in groups:
+        for stage, d in stages.items():
+            concurrency = d['effective_concurrency']
+            share = d['parallel_time_share']
+            w.write(f"| {label} · {stage} | {d['runs']} | {d['overlapped_runs']} | {d['same_req_overlapped_runs']} "
+                    f"| {concurrency if concurrency is not None else '-'} "
+                    f"| {format(share, '.1%') if share is not None else '-'} | {d['peak']} |\n")
+
+    w.write('\n### 主会话同回合扇出\n\n'
+            '| Lead | 阶段 | 派发回合 | 并行回合 | 扇出率 | 最大扇出 |\n'
+            '|---|---|---|---|---|---|\n')
+    for lead, stages in [('全体', fanout), *fanout['by_lead'].items()]:
+        for key, label in [('recon', '侦察'), ('exec', '施工'), ('all', '全部')]:
+            if key in stages:
+                d = stages[key]
+                rate = d['fanout_rate']
+                w.write(f"| {lead} | {label} | {d['turns']} | {d['parallel_turns']} "
+                        f"| {format(rate, '.1%') if rate is not None else '-'} | {d['max_fanout']} |\n")
+
+    w.write('\n### 疑似错失并行线索（供抽查）\n\n')
+    candidates = parallelism['serial_candidates']
+    for key, label in [('long_solo_recon', '长时间单路侦察'), ('serial_multi_exec', '相邻独立施工'),
+                       ('wide_solo_exec', '跨模块单路施工')]:
+        rows = candidates[key]
+        w.write(f"- {label}（{len(rows)} 条）\n")
+        for r in rows:
+            if key == 'serial_multi_exec':
+                match = (f"同需求 {r['req']}" if r['match'] == 'req'
+                         else f"同日同工作目录，需求 {r['first_req'] or '-'} → {r['second_req'] or '-'}")
+                w.write(f"  - `{r['first_run']}`（{r['first_secs']}s）→ `{r['second_run']}`（{r['second_secs']}s），"
+                        f"间隔 {r['gap_secs']:g}s，Lead {r['lead']}，{match}\n")
+            else:
+                detail = ('、'.join(r['areas']) if key == 'wide_solo_exec'
+                          else f"{r['label'] or '-'} / {r['verdict'] or '未记'}")
+                w.write(f"  - `{r['run']}`（{r['secs']}s），任务 {r['task']}，Lead {r['lead']}，{detail}\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--since', required=True); ap.add_argument('--until')
@@ -465,6 +509,7 @@ def main():
             'nudges': {k: v for k, v in lead_tim['nudges'].items() if k != 'dispatched_outcomes'},
             'missed_heavy_count': lead_tim['missed_heavy_count'],
             'missed_heavy': lead_tim['missed_heavy'],
+            'fanout': lead_tim['fanout'],
         },
     }
     cov = {k: {'sessions': len(v['sessions']), 'branches': sorted(v['branches'])} for k, v in sorted(A.C.items(), key=lambda kv: -len(kv[1]['sessions']))}
@@ -540,6 +585,7 @@ def main():
                 for r in LTM['missed_heavy']) + '\n')
         if L['unscored']:
             w.write(f"\n未复核记账（缺 ledger.py note）：{', '.join(L['unscored'])}\n")
+        write_parallelism(w, L['efficiency']['parallelism'], LTM['fanout'])
         S = metrics['skills']
         w.write(f"\n## 技能盘点（清单 {S['installed']} 个，本期用过 {S['used']} 个，历史 {S['history_days']} 天）\n\n"
                 '| 技能 | 范围 | 会话 | 宿主 | 点名 / 自动 | 自动后被纠正 | 描述字数 | 每周会话 |\n|---|---|---|---|---|---|---|---|\n')
@@ -551,6 +597,8 @@ def main():
         w.write(f"\n清单外出现的名字（内置、已删除、非标准目录或路径误匹配）：{S['unlisted']}\n")
     brief = {k: v for k, v in metrics.items() if k not in ('coverage', 'flows', 'skills', 'lead')}
     brief['flows_top'] = [(r['domain'], r['instances'], r['mean_steps'], r['tool_share']) for r in metrics['flows']['top'][:8]]
+    stages = lead_eff['efficiency']['parallelism']['by_stage']
+    fanout = lead_tim['fanout']
     brief['lead'] = {
         'tasks': f"{lead_metrics['scored_tasks']}/{lead_metrics['tasks_total']}",
         'unscored': len(lead_metrics['unscored']),
@@ -562,6 +610,12 @@ def main():
         'dispatch_input_share': lead_metrics['efficiency']['tokens']['dispatch_input_share'],
         'env_failures': lead_metrics['efficiency']['env_failures'],
         'missed_heavy_count': lead_metrics['timing']['missed_heavy_count'],
+        'recon_concurrency': stages['侦察']['effective_concurrency'],
+        'exec_concurrency': stages['施工']['effective_concurrency'],
+        'recon_fanout_turns': fanout['recon']['parallel_turns'],
+        'exec_fanout_turns': fanout['exec']['parallel_turns'],
+        'recon_fanout_rate': fanout['recon']['fanout_rate'],
+        'exec_fanout_rate': fanout['exec']['fanout_rate'],
     }
     brief['covered_projects'] = len(cov)
     brief['skills'] = {k: metrics['skills'][k] for k in ('installed', 'used')}

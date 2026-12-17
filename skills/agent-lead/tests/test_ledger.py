@@ -19,6 +19,7 @@ _SANDBOX = tempfile.TemporaryDirectory(prefix="agent-lead-test-")
 os.environ["RSTACK_HOME"] = _SANDBOX.name
 
 import ledger  # noqa: E402
+import timing  # noqa: E402
 
 assert ledger.LEDGER.startswith(_SANDBOX.name), ledger.LEDGER
 
@@ -144,6 +145,173 @@ class RetroWindow(unittest.TestCase):
         rows = [rec("20261209-100000-a2", "t-a", "fail", cause="env"), rec("20261207-100000-a", "t-a")]
         self.assertEqual(self.report(rows, self.W1)["tasks_total"], 1)
         self.assertEqual(self.report(rows, self.W2)["reopened"]["tasks"], 1)
+
+    def test_parallelism_uses_stage_lead_and_strict_overlap_groups(self):
+        rows = [
+            rec("20261202-100000-a", "a", stage="侦察", secs=10, req="topic", lead_model="one"),
+            rec("20261202-100005-b", "b", stage="侦察", secs=10, req="topic", lead_model="two"),
+            rec("20261202-100013-c", "c", stage="侦察", secs=5, lead_model="two"),
+            rec("20261202-100016-review", "c", stage="评审", secs=5),
+            rec("20261202-100017-invalid", "d", stage="侦察", secs=0),
+            rec("20261202-100018-smoke", "e", stage="侦察", secs=700, label="smoke-check"),
+            rec("20261202-100018-decision", "f", stage="侦察", secs=700, decision="skip"),
+        ]
+        p = self.report(rows, self.W1)["efficiency"]["parallelism"]
+        self.assertEqual(p["by_stage"]["侦察"], dict(
+            runs=3, overlapped_runs=2, same_req_overlapped_runs=2, effective_concurrency=1.39,
+            parallel_time_share=0.389, peak=2))
+        self.assertEqual(p["by_stage"]["评审"]["overlapped_runs"], 0)
+        self.assertEqual(p["all"]["effective_concurrency"], 1.43)
+        self.assertEqual(p["by_lead"]["one"]["侦察"]["peak"], 1)
+        self.assertEqual(p["by_lead"]["two"]["侦察"]["overlapped_runs"], 0)
+        self.assertIsNone(p["by_stage"]["施工"]["effective_concurrency"])
+
+    def test_serial_candidates_and_snapshot_scope(self):
+        rows = [
+            rec("20261202-100000-a", "a", secs=600, req="topic"),
+            rec("20261202-101000-b", "b", secs=600, req="topic"),
+            rec("20261202-102500-c", "c", secs=600, req="topic", resume_of="b"),
+            rec("20261202-110000-d", "d", stage="侦察", secs=300),
+            rec("20261202-110600-e", "e", stage="侦察", secs=300),
+            rec("20261202-111059-f", "f", stage="侦察", secs=1),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ledger, "RUNS", tmp):
+            run = Path(tmp, rows[0]["run"])
+            run.mkdir()
+            (run / "base.status").write_text(" M apps/server/old.py\n")
+            (run / "after.status").write_text(
+                " M apps/server/old.py\n?? apps/web/new.py\n M apps/mobile/new.py\n M README.md\n")
+            p = self.report(rows, self.W1)["efficiency"]["parallelism"]
+        self.assertEqual(p["by_stage"]["施工"], dict(
+            runs=3, overlapped_runs=0, same_req_overlapped_runs=0,
+            effective_concurrency=1.0, parallel_time_share=0.0, peak=1))
+        candidates = p["serial_candidates"]
+        self.assertEqual([r["run"] for r in candidates["long_solo_recon"]], [rows[3]["run"]])
+        pairs = candidates["serial_multi_exec"]
+        self.assertEqual([(r["first_run"], r["second_run"], r["gap_secs"]) for r in pairs],
+                         [(rows[0]["run"], rows[1]["run"], 0)])
+        self.assertEqual((pairs[0]["req"], pairs[0]["match"]), ("topic", "req"))
+        self.assertEqual([(r["run"], r["areas"]) for r in candidates["wide_solo_exec"]],
+                         [(rows[0]["run"], ["apps/mobile", "apps/web"])])
+
+    def test_wide_solo_exec_requires_paired_snapshots(self):
+        rows = [rec("20261202-100000-a", "a", secs=600)]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ledger, "RUNS", tmp):
+            run = Path(tmp, rows[0]["run"])
+            run.mkdir()
+            (run / "after.status").write_text(" M apps/web/new.py\n M apps/mobile/old.py\n")
+            old = "diff --git a/apps/mobile/old.py b/apps/mobile/old.py\n"
+            new = "diff --git a/apps/web/new.py b/apps/web/new.py\n"
+            (run / "base.diff").write_text(old)
+            (run / "after.diff").write_text(old + new)
+
+            def areas():
+                p = self.report(rows, self.W1)["efficiency"]["parallelism"]
+                return [r["areas"] for r in p["serial_candidates"]["wide_solo_exec"]]
+
+            self.assertEqual(areas(), [])
+            (run / "base.diff").unlink()
+            self.assertEqual(areas(), [])
+            (run / "base.status").write_text("")
+            self.assertEqual(areas(), [["apps/mobile", "apps/web"]])
+
+    def test_serial_pair_by_workdir_preserves_each_req(self):
+        for second_req in ("topic-b", ""):
+            with self.subTest(second_req=second_req):
+                rows = [rec("20261202-100000-a", "a", secs=600, req="topic-a", workdir="repo"),
+                        rec("20261202-101100-b", "b", secs=600, req=second_req, workdir="repo")]
+                p = self.report(rows, self.W1)["efficiency"]["parallelism"]
+                pair, = p["serial_candidates"]["serial_multi_exec"]
+                self.assertEqual((pair["req"], pair["first_req"], pair["second_req"], pair["match"]),
+                                 (None, "topic-a", second_req or None, "workdir"))
+
+
+class TimingFanout(Home):
+    def write_transcript(self, path, rows):
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    def analyze(self, until=float("inf")):
+        brain = self.home / "brain"
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.home), CODEX_HOME=str(self.home),
+                        GEMINI_HOME=str(self.home), AGY_BRAIN_DIRS=str(brain)), \
+                patch.object(timing.ledger, "RUNS", str(self.runs)), \
+                patch.object(timing.ledger, "LEDGER", str(self.state / "records.jsonl")), \
+                patch.object(timing.ledger, "configured_agy_brains", return_value=[]):
+            return timing.analyze(0, until)
+
+    def test_agy_planner_steps_distinguish_fanout_from_single_dispatches(self):
+        def call(cmd):
+            return {"name": "run_command", "args": {"CommandLine": cmd}}
+
+        def planner(step, *commands):
+            return dict(type="PLANNER_RESPONSE", step_index=step, created_at="2026-12-02T10:00:00Z",
+                        model="example-model", tool_calls=[call(cmd) for cmd in commands])
+
+        recon = '"$DG/dispatch.sh" . "brief file.md" 结论 sample'
+        execute = 'STAGE="施工" RESUME=sample "$DG/dispatch.sh" - brief.md'
+        review = 'STAGE=评审 "$DG/dispatch.sh" . brief.md 结论 review'
+        batch = planner(1, recon, recon + "-two")
+        self.write_transcript(self.home / "brain/example/.system_generated/logs/transcript_full.jsonl",
+                              [batch, batch, planner(2, recon), planner(3, execute, review)])
+        result = self.analyze()
+        f = result["fanout"]
+        self.assertEqual(f["recon"], dict(turns=2, parallel_turns=1, fanout_rate=0.5, max_fanout=2))
+        self.assertEqual(f["exec"], dict(turns=1, parallel_turns=0, fanout_rate=0.0, max_fanout=1))
+        self.assertEqual(f["all"], dict(turns=3, parallel_turns=2, fanout_rate=2/3, max_fanout=2))
+        self.assertEqual(f["by_lead"]["agy/example-model"], {"recon": f["recon"], "exec": f["exec"]})
+        self.assertEqual(result["dispatched_sessions"], 1)
+
+    def test_agy_fanout_uses_model_at_each_planning_step(self):
+        recon = {"name": "run_command", "args": {"CommandLine": "dispatch.sh . brief.md 结论 sample"}}
+        rows = [dict(type="PLANNER_RESPONSE", step_index=i, created_at=f"2026-12-02T10:00:0{i}Z",
+                     model=model, tool_calls=[recon] * count)
+                for i, model, count in [(1, "model-a", 2), (2, "model-b", 1), (3, "model-c", 1)]]
+        self.write_transcript(self.home / "brain/example/.system_generated/logs/transcript_full.jsonl", rows)
+        leads = self.analyze(timing._iso_ts(rows[2]["created_at"]))["fanout"]["by_lead"]
+        self.assertEqual(set(leads), {"agy/model-a", "agy/model-b"})
+        self.assertEqual(leads["agy/model-a"]["recon"], dict(
+            turns=1, parallel_turns=1, fanout_rate=1.0, max_fanout=2))
+        self.assertEqual(leads["agy/model-b"]["recon"], dict(
+            turns=1, parallel_turns=0, fanout_rate=0.0, max_fanout=1))
+
+    def test_single_shell_call_with_chained_dispatches_counts_once(self):
+        cmd = "dispatch.sh . brief.md 结论 sample"
+        rows = [dict(type="assistant", timestamp=f"2026-12-02T10:00:0{i}Z", message=dict(
+            id=f"message-{i}", content=[dict(type="tool_use", name="Bash",
+                                              input=dict(command=f"{cmd} {sep} {cmd}-two"))]))
+                for i, sep in enumerate((";", "&&"))]
+        self.write_transcript(self.home / "projects/example/session.jsonl", rows)
+        fanout = self.analyze()["fanout"]
+        for key in ("recon", "all"):
+            self.assertEqual(fanout[key], dict(turns=2, parallel_turns=0, fanout_rate=0.0, max_fanout=1))
+
+    def test_claude_message_ids_and_codex_call_boundaries(self):
+        cmd = '"$DG/dispatch.sh" . brief.md 代码 sample'
+
+        def claude(message_id, second):
+            return dict(type="assistant", timestamp=f"2026-12-02T10:00:{second:02}Z",
+                        message=dict(id=message_id, content=[dict(
+                            type="tool_use", name="Bash", input=dict(command=cmd))]))
+
+        def codex(second, kind, **payload):
+            return dict(type="response_item", timestamp=f"2026-12-02T10:00:{second:02}Z",
+                        payload=dict(type=kind, **payload))
+
+        def call(second):
+            return codex(second, "function_call", name="exec_command", arguments=json.dumps({"cmd": cmd}))
+
+        self.write_transcript(self.home / "projects/example/session.jsonl",
+                              [claude("first", 0), claude("first", 1), claude("second", 1)])
+        self.write_transcript(self.home / "sessions/rollout-example.jsonl", [
+            call(0), call(1), codex(1, "function_call_output"), call(1),
+            codex(1, "function_call_output"), call(3),
+        ])
+        f = self.analyze()["fanout"]
+        self.assertEqual(f["by_lead"]["claude/claude"]["exec"], dict(
+            turns=2, parallel_turns=1, fanout_rate=0.5, max_fanout=2))
+        self.assertEqual(f["by_lead"]["codex/codex"]["exec"], dict(
+            turns=2, parallel_turns=1, fanout_rate=0.5, max_fanout=3))
 
 
 class DispatchTaskId(Home):
