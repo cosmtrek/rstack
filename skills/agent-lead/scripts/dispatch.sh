@@ -380,13 +380,16 @@ main() {
     fi
   fi
   [[ -f $brief || $brief == /dev/null ]] || { echo "brief 不存在: $brief" >&2; exit 2; }
-  # worktree 的 git 元数据在主仓 .git/worktrees/<名> 下、不在工作区里：git add / status 写 index.lock 会报只读（实测）。
-  # 只放行本 worktree 自己的 gitdir，不放行整个主仓 .git。
+  # worktree 的 git 元数据在主仓 .git/worktrees/<名> 下、不在工作区里：git add / status 写 index.lock 会报只读（实测），
+  # git write-tree / 远端检查打包树对象时还会写主仓共享对象库 .git/objects；只放行本 worktree 的 gitdir 与共享 objects，不放行整个主仓 .git。
   local gd; gd=$(git -C "$wd" rev-parse --absolute-git-dir 2>/dev/null || true)
   [[ -n $gd && $gd != "$wd"/* ]] && caches+=("$gd")
-  # 产物目录由本脚本固定（见下方 prompt「不写 /tmp」）；brief 再指定 /tmp 写入位置，codex 会因约束冲突停下
+  local gcd; gcd=$(git -C "$wd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+  [[ -n $gcd && $gcd != "$gd" && $gcd != "$wd"/* && -d $gcd/objects ]] && caches+=("$gcd/objects")
+  # 产物目录由本脚本固定（见下方 prompt「不写 /tmp」）；施工 brief 指定 /tmp 写入位置会与约束冲突；
+  # 只读交付（结论：侦察 / 评审 / 审查）不改文件，常在背景里叙述历史写入 /tmp 的事实，不拦截。
   local tmpw=""
-  [[ ${STAGE:-} != 评审 ]] && tmpw=$(grep -nE '/tmp/' "$brief" | grep -E '写|放|存|输出|产物|临时' | grep -vE '(取消|不写|不放|不要|别写|别放|只读)[^，。；;,]{0,8}/tmp/' || true)
+  [[ $deliver == 代码 ]] && tmpw=$(grep -nE '/tmp/' "$brief" | grep -E '写|放|存|输出|产物|临时' | grep -vE '(取消|不写|不放|不要|别写|别放|只读)[^，。；;,]{0,8}/tmp/' || true)
   [[ -n $tmpw ]] && { printf '派发拒绝：brief 指定了 /tmp 作为写入位置，和固定约束「产物一律写本次 run 目录」冲突：\n%s\n删掉这几行即可，产物目录会自动写进 prompt；只是读取 /tmp 下的输入文件不受影响。\n' "$tmpw" >&2; exit 2; }
   case $deliver in 结论|代码) ;; *) echo "交付物只能是 结论 或 代码" >&2; exit 2 ;; esac
   if [[ -z $label || $label == */* || $label == *$'\n'* ]]; then

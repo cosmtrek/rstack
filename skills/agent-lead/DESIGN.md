@@ -68,8 +68,8 @@
 - 派发运行中改了 dispatch.sh 本身，bash 边读边执行导致崩溃、没记账。→ 整个脚本包在 `main` 函数里。
 - 续派时把 run 目录当会话 id 传，执行者静默开了新会话，上下文全丢。→ `RESUME` 同时接受 task_id 和 run 目录，校验会话 id 格式，没接上原会话就告警。
 - `codex exec resume` 不接受 `-s / -C / --add-dir`，也不沿用首派的放行。→ resume 时用 `-c sandbox_mode` + `writable_roots` 显式给。
-- 沙箱只读家目录：CLI 登录态刷新回写失败、git worktree 的 gitdir 在主仓 `.git/worktrees/` 下写不了 index.lock、
-  fnm 的 node 软链目录只读。→ 按需放行（`DELEGATE_WRITABLE`），只放本 worktree 自己的 gitdir，不放整个主仓 `.git`。
+- 沙箱只读家目录：CLI 登录态刷新回写失败、git worktree 的 gitdir 在主仓 `.git/worktrees/` 下写不了 index.lock、写树对象时共享 `.git/objects` 只读、
+  fnm 的 node 软链目录只读。→ 按需放行（`DELEGATE_WRITABLE`），只放本 worktree 自己的 gitdir 与共享 `objects/`，不放整个主仓 `.git`。
 - 模型容量报错很快退出、无产出。→ 自动重试一次。
 - 执行者把中间产物写到 /tmp，复核时漏看。→ 固定写 run 目录，brief 指定 /tmp 写入会被拒收。
 

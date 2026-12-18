@@ -402,5 +402,71 @@ class NoteScoring(Home):
             self.assertIn("brief 不存在", self.dispatch(**extra).stderr, extra)
 
 
+class DispatchGuards(Home):
+    def _clean_env(self, **extra):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "STAGE", "CLI", "MODEL", "AGENT_LEAD_CONFIG")}
+        env.update(RSTACK_HOME=str(self.home), **extra)
+        return env
+
+    def test_tmp_write_guard_allows_readonly_and_blocks_code_deliver(self):
+        brief = self.home / "brief.md"
+        brief.write_text("# 侦察\n背景：上一轮脚本把 HTML 写入 `/tmp/report.html`。\n", encoding="utf-8")
+        # 施工（写模式）应拦截 /tmp 写入指令
+        p_code = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "代码", "tmp-code"],
+            env=self._clean_env(), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p_code.returncode, 2)
+        self.assertIn("派发拒绝：brief 指定了 /tmp", p_code.stderr)
+        # 侦察（只读交付）不应被历史事实中的 /tmp 描述误拒（用空 PATH 在校验后停在缺命令）
+        stub_bin = self.home / "empty-bin"
+        stub_bin.mkdir()
+        p_ro = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "结论", "tmp-recon"],
+            env=self._clean_env(CLI="codex", PATH=f"{stub_bin}:/usr/bin:/bin"),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotIn("派发拒绝：brief 指定了 /tmp", p_ro.stderr)
+
+    def test_worktree_dispatch_adds_common_objects_to_writable_roots(self):
+        repo = self.home / "main-repo"
+        wt = self.home / "wt-branch"
+        repo.mkdir()
+        git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e",
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=git_env)
+        (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True, env=git_env)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, env=git_env)
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "feat", str(wt)], cwd=repo, check=True, env=git_env)
+
+        stub_bin = self.home / "bin"
+        stub_bin.mkdir()
+        args_log = self.home / "codex_args.txt"
+        stub = stub_bin / "codex"
+        stub.write_text(
+            f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {args_log}\n"
+            f"echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        brief = self.home / "wt-brief.md"
+        brief.write_text("# 施工\n修改 a.txt\n", encoding="utf-8")
+        p = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(wt), str(brief), "代码", "wt-obj"],
+            env=self._clean_env(CLI="codex", MODEL="default", PATH=f"{stub_bin}:{os.environ.get('PATH', '')}"),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        logged = args_log.read_text(encoding="utf-8").splitlines()
+        add_dirs = [logged[i + 1] for i, tok in enumerate(logged) if tok == "--add-dir" and i + 1 < len(logged)]
+        common_git = str((repo / ".git").resolve())
+        wt_gitdir = subprocess.check_output(["git", "-C", str(wt), "rev-parse", "--absolute-git-dir"], text=True).strip()
+        self.assertIn(wt_gitdir, add_dirs)
+        self.assertIn(str((repo / ".git" / "objects").resolve()), add_dirs)
+        self.assertNotIn(common_git, add_dirs)
+
+
 if __name__ == "__main__":
     unittest.main()
