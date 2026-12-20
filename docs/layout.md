@@ -26,10 +26,10 @@ skills/
     replays/examples/        回放题格式示例
     ledger/                  改动台账、调整记录模板
   agent-memory/
-    SKILL.md                 记忆查询、提交及维护
-    DESIGN.md                增量、凭证过滤及事务发布
-    scripts/                 会话读取、提炼、归并和 rstack-memory CLI
-    prompts/                 两阶段 JSON 协议
+    SKILL.md                 记忆查询、分级核验、纠错回流及维护
+    DESIGN.md                增量提炼、存量复核、凭证过滤及事务发布
+    scripts/                 会话读取、提炼、归并、存量复核（review.py）和 rstack-memory CLI
+    prompts/                 三阶段 JSON 协议（distill / consolidate / review）
     systemd/                 每日 service 和 timer
     tests/                   单元测试
     config.example.json      私有配置示例

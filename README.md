@@ -38,12 +38,13 @@
 
 ## agent-memory：跨 agent 全局记忆
 
-<p align="center"><img src="docs/agent-memory.svg" alt="agent-memory 设计框架：每晚收集 Claude、Codex、agy 会话和便条，经收集、提炼、整理、发布四步写入私有 git 记忆库，三家 agent 通过同一份全局约定按需读取；条目分 user、feedback、project、reference 四类" width="100%"></p>
+<p align="center"><img src="docs/agent-memory.svg" alt="agent-memory 设计框架：每晚收集 Claude、Codex、agy 会话、便条与纠错报告，经收集、提炼、整理、发布写入私有 git 记忆库，并在增量后按门控执行只读存量复核（防漂移）；三家 agent 共用全局约定按需检索与纠错回流；条目分 user、feedback、project、reference 四类" width="100%"></p>
 
-- **每晚增量提炼**：扫描 Claude Code、Codex 和 agy 会话，凭证过滤后只收已确认的事实、偏好和决定，写进私有记忆库 `$RSTACK_HOME/memory`。
+- **每晚增量提炼**：扫描 Claude Code、Codex 和 agy 主会话，排除评测/模拟对话及 `.no-memory` 目录，凭证过滤后只收已确认的事实、偏好和决定，写进私有记忆库 `$RSTACK_HOME/memory`；未确认处置的候选进入受管队列重试，避免静默丢失。
+- **每日增量后存量复核（只读体检）**：增量提交后按 0-token 门控检查纠错报告、仓库变更（含重命名/删除）、新过期日期及 7 天冷却轮转，按白名单取证并输出独立维护批次（更新 `.state/review-state.json` 与复核报告，不改写条目正文和 `confirmed`）。
 - **优先级最低**：全局约定 > 仓库现状 > agent 自身记忆 > 全局记忆，冲突时以仓库为准。
-- **按需读取**：先读顶层和当前仓库的 `MEMORY.md` 索引，再打开需要的条目；`rstack-memory find <词>` 检索，`rstack-memory note <内容>` 提交便条。
-- **可回滚**：`run --dry-run` 预览，`status` 看状态，`revert` 撤回某批或某条，`rescan` 重读。
+- **按需检索与纠错回流**：`rstack-memory find <词>` 支持多词计分、`--here`/`--topic`/`--global` 与历史别名并展示确认日期和 `[待核实]` 标记；`rstack-memory note` 提交便条；执行时发现过时条目用 `rstack-memory report` 递交证据回流。
+- **可回滚**：`run --dry-run` / `review --dry-run` 预览，`status` 看状态，`revert` 区分撤回事实（写撤回记录）与回滚维护批次（不污染原来源），`rescan` 重读。
 
 设计见 [DESIGN.md](skills/agent-memory/DESIGN.md)；安装器做了哪些授权、定时任务怎么配见 [docs/setup.md](docs/setup.md#agent-memory)。
 

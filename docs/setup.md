@@ -39,7 +39,7 @@
 | `agent-lead` 主会话（Lead） | ✅ | ✅ | ✅（自动识别会话模型并避开同族评审） |
 | `agent-lead` 执行后端（`dispatch.sh`） | ✅ 只读无状态阶段（侦察 / 审查 / 评审） | ✅ 全阶段（默认施工沙箱 + `RESUME` 续派 + 审查 / 评审） | ✅ 只读无状态阶段（评审 / 审查 / 侦察） |
 | `agent-retro` 技能 | ✅ | ✅ | ✅ 安装到 `~/.gemini/config/skills` |
-| `agent-memory` 技能与 `rstack-memory` | ✅ | ✅ 便条目录加入 `writable_roots` | ✅ `settings.json` 放行 `note`/`find` 和记忆目录读权限 |
+| `agent-memory` 技能与 `rstack-memory` | ✅ | ✅ 便条目录加入 `writable_roots` | ✅ `settings.json` 放行 `note`/`find`/`report` 和记忆目录读权限 |
 | 全局约定（手动链到同一份源文件） | ✅ `~/.claude/CLAUDE.md` | ✅ `~/.codex/AGENTS.md` | ✅ `~/.gemini/GEMINI.md` |
 | 记忆夜间扫描 | ✅ | ✅ | ✅ 排除子代理、深度未知的会话暂缓 |
 | `scan.py` / `turn.py` / `ledger.py` / `timing.py` 读会话 | ✅ `cl:` | ✅ `cx:`（区分交互主会话与无头派发） | ✅ `ag:`（排除 `nesting_depth > 0` 子代理与派发会话） |
@@ -53,13 +53,12 @@ agy 的会话从 `<brain>/<conversationId>/.system_generated/logs/transcript_ful
 ## agent-memory
 
 - 安装器把 `rstack-memory` 链入 `~/.local/bin`，建好 `$RSTACK_HOME/memory/inbox/`。
-- 把 inbox 加进 Codex 全局 `writable_roots`（先备份 `config.toml`），给 agy 的 `settings.json` 加上 `rstack-memory note`/`find` 的放行和记忆目录读权限，
-  让 Codex 和 agy 也能查记忆、记便条；正式记忆只由定时任务写。全局约定的接入段落见 `global/AGENTS.example.md`。
+- 把 inbox 加进 Codex 全局 `writable_roots`（先备份 `config.toml`），给 agy 的 `settings.json` 加上 `rstack-memory note`/`find`/`report` 的放行和记忆目录读权限，
+  让 Codex 和 agy 也能查记忆、记便条和递交漂移纠错；正式记忆只由定时任务写。全局约定的接入段落见 `global/AGENTS.example.md`。
 - `--memory-timer` 安装每日 03:30 的 systemd 用户定时单元，安装后需显式启用。首次安装时生成 `~/.config/rstack/memory.env`，
   写入包含 node 的 PATH（systemd 用户单元默认找不到 fnm / nvm 装的 codex）。
-- 把 `skills/agent-memory/config.example.json` 复制到 `$RSTACK_HOME/config/agent-memory.json` 定制模型、预算、会话来源和别名。
-- 常用命令：`rstack-memory run --dry-run` 预览差异，`status` 查看状态，`revert <batch|条目>` 撤回，`rescan <batch>` 重读该批次里没发布条目的会话，
-  `run --since <起点> --until <日期>` 按时间顺序回放历史。
+- 把 `skills/agent-memory/config.example.json` 复制到 `$RSTACK_HOME/config/agent-memory.json` 定制模型、预算、复核配额/冷却期、会话来源、排除目录和别名；在任意评测或临时目录放置 `.no-memory` 文件也可跳过扫描。
+- 常用命令：`rstack-memory find [--here|--topic <项目>|--global] <词…>` 检索，`note <内容>` 记便条，`report <条目> --reason <原因> [--evidence <依据>]` 提交漂移纠错，`run --dry-run` / `review --dry-run` 预览，`run --no-review` 仅跑增量，`review [--topic <项目>] [--force]` 手动复核，`status` 查看状态，`revert <batch|条目>` 撤回，`rescan <batch>` 重读该批次里没发布条目的会话，`run --since <起点> --until <日期>` 按时间顺序回放历史。
 
 ## 公开与私有
 
