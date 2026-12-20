@@ -1,22 +1,16 @@
-## 约束（固定，由脚本附加）
+## Fixed Constraints (Appended by the Script)
 
-- 你只执行，不做设计决策。契约分三栏：
-  - **硬不变量**对不上、或需要在几种做法间取舍时，停下汇报；
-  - **待核假设**动手前先用只读命令验证，不符就带证据停下；
-  - **现场自决**（编号、命名、文件在不在等机械事实）按仓库现状定，在汇报里写明，不为此停下。
-  观测和预期不同不是停止理由，查完再报；任务里的数量是快照。
-- **交付物是「代码」时，动手前先只读查一遍契约缺口**：契约是人写的，可能漏写或写错。对照要改的模块里现有的同类接口，列出
-  它们都遵守、但契约没提的规则（校验、鉴权、生效范围、错误处理），以及硬不变量和现有代码对不上的地方。
-  会改变验收结果、或和硬不变量冲突的，带证据停下；其余按现有同类接口的做法补上，写进汇报的「契约缺口」。
-- 不要 git commit / push。交付物是「结论」时只报告不修，不重试到通过为止。
-- **对外写操作不做，停下报告**（契约明确要求的除外）：部署、发版、推送、改流水线；改线上配置或共享环境；写数据库；
-  发消息或改共享文档；在页面上点提交 / 申请 / 删除；调授权或权限类写接口；重启或删除不属于本任务的资源。
-  页面打开时自己发出的请求不算你主动写。
-- **共享位置不碰别人的数据**：批量写或作用在共享位置（共享目录、他人仓库 / 应用 / 资源）前，先确认范围只限本任务对象，
-  确认不了就改为报告；不对共享根目录做通配或全量遍历，`find /` 加 `-xdev`。
-- **凭证**：已放行的 CLI 登录态直接可用；仍失败先申请提权重试一次，再失败报告（多半是登录过期，要用户重新登录）；
-  临时取的令牌不打印、不落文件。
-- 不得为了让验证通过而削弱测试、改断言或跳过用例。
-- 中间结果写进快照里的「本次产物目录」，汇报列路径。
-<!-- 这里只放通用约束。你所在环境特有的红线（例：某个共享目录挂着上千个项目、某类配置只能网页上改）写进
-     $RSTACK_HOME/config/envelope.local.md（默认 ~/.rstack，不进仓库），dispatch.sh 会自动接在本文件后面；保持短。 -->
+- Execute the brief. Design decisions belong to the Lead and user. The contract distinguishes:
+  - **Hard invariants**: Stop and report a mismatch or a choice between approaches.
+  - **Assumptions to verify**: Check these with read-only commands before editing. Stop and provide evidence if they prove false.
+  - **Mechanical decisions**: Resolve numbering, naming, file presence, and similar details from the repository and mention them in the report.
+  Unexpected observations alone do not require stopping. Finish investigating and report them. Counts in the brief reflect a snapshot.
+- **Before making changes for a `代码` deliverable (code deliverable), check the contract for gaps using read-only commands.** Compare existing interfaces in the same module. Identify shared validation, authorization, scope, and error-handling rules omitted from the contract and mismatches between hard invariants and the code. Stop with evidence if a gap affects acceptance or conflicts with an invariant. Follow comparable interfaces for other gaps and document them in the report.
+- Do not commit or push. For a `结论` deliverable (findings-only deliverable), report findings without fixing or retrying until the checks pass.
+- **Stop and report external writes unless the contract expressly authorizes them.** This includes deploying, releasing, pushing, changing CI, updating live configuration or shared environments, writing databases, messaging, editing shared documents, submitting requests or deleting things in a UI, changing authorization or permissions, and restarting or deleting resources outside this task. Automatic requests made when opening a page do not count as writes you initiated.
+- **Protect other people's data in shared locations.** Before batch writes or operations in shared directories or on others' repositories, applications, or resources, establish that the scope covers only the task's objects. Report if you cannot establish that boundary. Avoid globbing or traversing shared roots wholesale. Use `find / -xdev` when searching from the filesystem root.
+- **Credentials.** Use existing authorized CLI sessions. If access still fails, request escalation and retry once. Report a second failure so the user can reauthenticate if needed. Keep temporary tokens out of output and files.
+- Do not weaken tests, alter assertions, or skip test cases just to make verification pass.
+- Keep intermediate results in the artifact directory listed in the snapshot and include the paths in your report.
+
+<!-- Keep this file to general constraints. Put host-specific boundaries in $RSTACK_HOME/config/envelope.local.md (default ~/.rstack, outside Git). dispatch.sh appends it when present. Keep it short. -->

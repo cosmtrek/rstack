@@ -1,106 +1,72 @@
-# agent-retro 设计笔记
+# agent-retro Design Notes
 
-`SKILL.md` 是「怎么做」，这里是「为什么这么做」。内容来自连续几期真实复盘的台账（`ledger/changes.md`）和对复盘本身的评估
-（`ledger/tune-log.md`），去掉了具体会话、业务名和人名，只留下可迁移的结论。
+English | [中文](../../docs/zh/skills/agent-retro/DESIGN.md)
 
-## 1. 核心思路：把 agent 的错误变成环境资产
+`SKILL.md` describes the procedure. These notes explain choices drawn from the change ledger (`ledger/changes.md`) and evaluations (`ledger/tune-log.md`), with personal and business details removed.
 
-一次会话里用户纠正了 agent，那句纠正只活在那次会话里。下周换个会话，同样的错还会再犯。复盘要做的是把它**下沉**到下次那一刻
-agent 一定能看到的地方：
+## 1. Turn Recurring Errors into Durable Environment Changes
+
+A correction made in one session can disappear at the next. Put the signal where the next session will see it at the decision point:
 
 ```
-用户介入 / 无效震荡 / 高成本流程
-        │  scan.py 预标注 + 人工判读
-        ▼
-   拐点（第一次偏离最优路径的那一步）
-        │  turn.py 看那一回合，四问卡
-        ▼
-   分诊：感知层 / 动作层 / 反馈层
-        │  动态优先：hook、前置检查脚本、封装工具 > 文档、记忆、约定
-        ▼
-   用户逐条确认 → 落地 → 写只读回放题
-        │  replay.py：全新无头会话、不给提示，看能否自己做对
-        ▼
-   台账「待验证」→ 下期用指标和回放回填 有效 / 无效
+Interventions, repeated ineffective work, costly workflows
+  -> scan.py prelabels and a person verifies
+  -> first turn that departs from the best path
+  -> turn.py and four questions
+  -> perception, action, or feedback
+  -> prefer hooks, preflight scripts, or tools over static guidance
+  -> user confirms each change, then apply it and add a read-only replay
+  -> replay.py checks a fresh headless session without hints
+  -> mark 待验证 (pending verification) and assess next period with metrics and replays
 ```
 
-四条原则互相支撑：
+Treat model capability as given and identify the missing signal, noise, or misleading output. Count corrections and progress requests as interventions, while approvals and changes in requirements or scope remain normal. Prefer fixes useful after the original session, and inspect what the agent actually saw at the turning point.
 
-- **怪环境，不怪模型**：结论写成「它没看懂」就无处落地；写成「那一刻缺了哪个信号」才知道补丁挂在哪。
-- **介入即失败**：只有用户的纠正和追问算失败，拍板、补需求、改范围是正常推进。这样指标不会因为用户多说话而变坏。
-- **只做有复利的修补**：帮这一次过关的修补不算产出。
-- **先看轨迹再动手**：没看过拐点那一刻 agent 窗口里有什么，就不知道是缺信息、脏信息还是假信号。
+## 2. Prefer Dynamic Fixes
 
-## 2. 为什么「动态补丁优先」
+Documentation and memory require the agent to find them at the right time. A hook runs at the command, a preflight script exposes facts directly, and a wrapper prevents repeatedly assembling the same sequence. Rank likely adoption by command-time hooks or always-present instructions and skill descriptions, followed by skill bodies, then memory. When static patches dominate for several periods, check whether the analysis reached the root cause.
 
-同一个问题，写进文档 / 记忆的静态补丁要靠 agent 在对的时刻想起来去读；hook 在命令执行时拦下、前置检查脚本一次吐出关键事实、
-把多步连招封装成一个工具，不依赖 agent 想起来。所以确认表按「能用上的把握」排序时，入口位置的权重是：
+## 3. Metric Definitions
 
-命令执行时的 hook ≈ 常驻上下文（全局约定、技能描述） > 技能正文 > 记忆
+Each lesson below led to a rule in `scan.py`. Increment `METRICS_VERSION` whenever its definitions change.
 
-评估复盘本身时专门看**动静比**：连续几期以静态补丁为主，说明复盘在偷懒，或者分诊不够深。
+- Filter by record timestamps. Session file modification times include older portions of long sessions.
+- Cut retrospective sessions off at invocation, keeping earlier development. Previously quoted examples dominated some self-correction counts.
+- Use regexes for preliminary tagging. One sample had one automatic correction tag and ten human-identified corrections. Read `turns.tsv` and supplement patterns.
+- Count explicit rejection text only. Generic “denied” or “not allowed” in tool output produced many false positives.
+- Sample sessions round-robin to prevent one from filling the sample.
+- Limit help detection to configured CLIs (`help_clis`) so commands such as `git grep -h` are excluded.
+- Skip long user messages when counting interventions. Messages above 300 characters are often task briefs for child sessions.
+- Compare `rates` per thousand tool calls or hundred user messages. Session volumes vary substantially across periods.
+- Start analysis from the last `until` to avoid gaps.
+- Agy child sessions have their own brain records with delegated briefs as apparent user messages. Exclude `nesting_depth > 0` via `conversation_summaries.db` and strip host wrappers like `<USER_REQUEST>`.
+- Remove headless dispatches, automated bots, and cross-thread child sessions when measuring token offload and missed dispatches (at least 60 reads, zero dispatches). Filter using session IDs from `runs/*/meta`, `source=exec` or `sdk-cli`, bot workspaces, and non-user message prefixes.
 
-## 3. 指标口径踩过的坑
+## 4. Include Costly Successful Workflows
 
-每个坑都对应 `scan.py` 里的一条处理，`METRICS_VERSION` 每改一次口径加 1：
+A common chat retrieval, investigation, and reply workflow took 4–17 steps without errors. Command-level failure counts missed it, especially across multiple CLIs, intervening user messages, and variable-based commands like `"$S" send`.
 
-- **按文件修改时间筛窗口**会把跨周长会话的上周内容算进来。→ 按每条记录的时间戳筛。
-- **复盘会话会重复计数**：复盘时引用的例子被当成本期的自我更正，有一期半数自我更正来自上期的复盘会话。→ 从发起复盘那一刻截断，之前的正常开发照常算。
-- **介入正则漏得多**：正则只标出 1 条纠正，人工读出 10 条。→ 正则降级为预标注，另出 `turns.tsv` 让人通读判读；漏掉的说法补进正则。
-- **「被拦」误报**：把任意输出里出现 denied / not allowed 的都算，结果一期几十条全是误报。→ 只认明确的拒绝文本。
-- **样本被单个会话占满**。→ 按会话轮流取样本。
-- **`git grep -h` 被算成查 help**。→ help 正则只列你真正关心的 CLI（`config.json` 的 `help_clis`）。
-- **长消息不是人写的**：300 字以上的「用户消息」多是 agent 写给子会话的任务说明。→ 不计介入。
-- **跨期比较绝对数会失真**：每期会话量差好几倍。→ 一律比 `rates`（每千次工具调用、每百条用户消息）。
-- **窗口固定从周一起**会让两期之间的会话没人看。→ 窗口接上期的 `until`。
-- **agy 子代理会话会重复计数**：主会话派出去的子代理也有自己的 brain 会话，它的「用户消息」是主会话写的任务说明。
-  → 按 `conversation_summaries.db` 的 `nesting_depth` 排除（> 0 不计），用户消息先剥掉宿主套的 `<USER_REQUEST>` 等外壳。
-- **委派外移率与漏派统计混入自动化会话**：统计三端主会话与派发的 token 比例、以及「只读 ≥60 次且 0 次派发」的漏派主会话时，
-  若不剔除 `dispatch.sh` 派出的无头会话、自动化 bot 工作区和跨线程派发子会话，会把无人值守子任务算成人的主会话漏派。
-  → 按 `runs/*/meta` 里的会话 ID、`source=exec` / `sdk-cli`、bot 工作区路径与非用户消息前缀统一过滤。
+`flows` divides sessions by user messages and classifies each command by domain. Merge adjacent segments in the same domain within three segments and under 60 minutes. Rank by instances times average steps and report elapsed time, help lookups, `tool_share`, and repeated IDs across sessions. The heuristic measures command groups by tool, omits reads, misses workflows spanning domains, and approximates cost using steps and elapsed time.
 
-## 4. 只看失败会漏掉「没出错但每次都很费劲」的流程
+With multiple host and Lead models, differences in `cause=brief`, token offloading, and missed delegation opportunities became useful weekly signals. Version 9 added delegation outcomes, execution friction, and missed dispatches to the weekly scan.
 
-用户指出过一个漏报：「拉群消息 → 排查 → 回复」每次 4~17 步，从没出错也没人纠正，复盘就看不见。原因是扫描只按单条命令计数、
-只看失败和纠正；同一个流程跨多个 CLI、被用户下一句话切成两段、`"$S" send` 这种变量写法也认不出。
+## 5. Replay with Fresh, Unprompted Sessions
 
-于是加了 `flows`：会话按用户消息切成任务段 → 每条命令归到「领域」→ 相邻任务段（隔 ≤3 段、<60 分钟）都用到该领域就合并成一个流程实例
-→ 按「实例数 × 平均步数」排序，附耗时、`--help` 次数、专用工具采用率 `tool_share`、跨会话反复手写的 ID。
+- Regexes can misread negation. Write a concise `expected` conclusion and judge with a tool-free model call. Use guard regexes such as `must_not_contain` for forbidden text and inspect the judge's answer manually.
+- Pin a commit or snapshot so changing live state cannot invalidate the reference answer. Convert writes to “describe the steps” tasks and keep replay read-only.
+- Use `paused` when headless credentials or other environment issues cause repeatable failures. Restore the case after repair.
+- Use `stdin=DEVNULL` for background `codex exec`, which otherwise waits for non-terminal input.
+- Replay removals too. Removing half a seemingly redundant sentence from shared instructions once failed replay, so the change was reverted.
 
-已知局限：按工具不按目标（跨领域的做法测不出）；只看命令不看 Read；成本只有步数和粗略耗时。
+## 6. Evaluate the Retrospective
 
-同样地，委派台账过去只在专项复盘里单看；主会话换成多宿主、可切换不同 Lead 模型后，「哪个 Lead 写的契约 `cause=brief` 更多」
-「工作量有没有真的外移（派发占总输入 token 比例）」「哪些长读主会话全程没派发」本身就是每周最该落成补丁的信号。
-所以 `scan.py`（v9）把 `agent-lead` 的效果、摩擦和长读漏派会话一并合进周扫描报告。
+Run `references/tune.md` every second period as determined by `tune_due.py`. Stable intervention rates suggest the fix missed the turning point. Persistent `待验证` (pending verification) suggests the outcome cannot be measured. Low adoption can indicate bad attribution or out-of-scope proposals. One period adopted only one of seven. A later cap of three suppressed high-frequency workflows, so the cap is now five ranked by expected savings times likely adoption.
 
-## 5. 回放集：用「不给提示的新会话」验收补丁
+Run per-rule `selftest` commands to distinguish broken hooks from absent scenarios. Suggest removal after passing self-tests and three periods of zero real hits. Remove persistently unused metrics, unread steps, and replays that always pass. Keep specific case details in the private ledger and the skill focused on criteria and boundaries.
 
-- **判分不能用正则**：正则在否定句里误判（「尚未全部进入」命中「全部进入」）。→ 写一句标准结论 `expected`，用一次不带工具的模型调用当裁判；
-  正则只用于 `must_not_contain`。裁判只是初筛，要人工复核。
-- **题目要钉住固定的提交或快照**：问实时分支状态，分支一有新提交标准答案就失效。
-- **写操作改成「只说步骤」的问法**，回放永远只读。
-- **环境原因稳定失败的题**（例如无头会话取不到凭证）加 `paused`，先修环境再恢复，不要让它一直拉低通过率。
-- **`codex exec` 在非终端 stdin 下会等输入**，后台跑全部超时。→ `stdin=DEVNULL`。
-- 也用回放验证「删东西」：曾经想删掉全局约定里看似重复的半句，回放一跑就失败了，于是撤回。回放不只验证加的补丁，也保护删减。
+## 7. Boundaries
 
-## 6. 复盘本身也要被复盘
-
-`references/tune.md` 每两期跑一次（`tune_due.py` 判断），看几个信号：
-
-- 介入率没降 → 改动没打中真正的拐点；
-- 台账大量「一直待验证」→ 验收方式不可测；
-- 采纳率低 → 归因偏了或建议超出需要。有一期提了 7 条只采纳 1 条，于是加了「每期最多 N 条补丁，其余进观察」；
-  后来发现上限 3 挤掉了高频流程类的发现，又放到 5，改成按「预估收益 × 能用上的把握」排序；
-- hook 连续零命中 → 不知道是没场景还是 hook 坏了。→ 每条规则带 `selftest` 命令，每期先跑一次确认 hook 活着；
-  自测正常、连续 3 期零真实命中才提议删除。
-
-能删就删：长期为 0 的指标、没人看的步骤、零命中的 hook、长期 100% 通过的回放题。技能保持简短，只写判断依据和边界，具体事例留在台账。
-
-## 7. 边界
-
-- 只改个人环境（hook、脚本、技能、全局约定、记忆、复盘记录）；业务代码和团队仓库里的 agent 配置只提建议。
-- 公开和私有分开：复盘长出来的规则、正则、事例大多只对一个环境成立，放 `$RSTACK_HOME`（配置、守卫规则、本机红线）；
-  公开仓库只收通用机制和修复，提交前跑 `scripts/check_public.sh`。产物目录指向仓库内会被脚本拒绝，防止复盘原文误进仓库。
-- 不用等确认就能做的只有记账、扫描口径修正、记忆里的事实性错误；行为类改动一律先给用户看确认表。
-- 用户自己的使用习惯（比如超长线程）只提建议，不落地。
-- hook 只有 Claude Code 执行；会影响其他 agent 的问题优先做成脚本。
+- Restrict changes to personal hooks, scripts, skills, shared instructions, memory, and reports. Give advice for business code and team repository agent settings.
+- Keep local rules, regexes, cases, and restrictions under `$RSTACK_HOME`. Publish reusable mechanisms and fixes only, and run `scripts/check_public.sh` before commit. Scripts refuse output inside the repository to keep private case material out.
+- Logging, scan definition corrections, and factual memory corrections can proceed immediately. Behavioral changes go through the confirmation table first.
+- Suggest changes in user habits without applying them. Prefer scripts for improvements needed on hosts where the hook is unavailable.

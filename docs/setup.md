@@ -1,98 +1,118 @@
-# 安装与配置
+# Installation and Configuration
 
-## install.sh 做了什么
+English | [中文](zh/setup.md)
 
-- **软链技能**：`agent-lead`、`agent-retro`、`agent-memory` 同时装到 `~/.claude/skills`、`~/.codex/skills` 和 agy 的 `~/.gemini/config/skills`。
-  已有同名技能时跳过，不覆盖。遵循 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`GEMINI_HOME`；`CLAUDE_SKILL_DIR` / `CODEX_SKILL_DIR` / `AGY_SKILL_DIR` 可指定其他目录，设为空字符串就跳过那一边。
-- **清理旧软链**：已从仓库移除或改名的技能（如 `bot-retro`、`claude-lead`），只要软链指向本仓库就自动删掉。
-- **初始化私有目录** `$RSTACK_HOME`（默认 `~/.rstack`，权限 700），见下文「公开与私有」。
-- **装提交前脱敏检查**：给本仓库装 git pre-commit hook；已有别的 pre-commit 时只提示不覆盖。
-- `--hooks`：把 `hooks/` 里的守卫和委派提醒合并进 Claude Code 设置，先备份。
-- 记忆相关的授权见下文 [agent-memory](#agent-memory)。
+## What install.sh Does
 
-扫描和派发开箱可用。要定制模型组合或补充规则，把各 `*.example.*` 复制进 `$RSTACK_HOME/config/` 再改。
+- **Links skills.** Installs `agent-lead`, `agent-retro`, and `agent-memory` in agy's `~/.gemini/config/skills`, Codex's `~/.codex/skills`, and Claude Code's `~/.claude/skills`. It skips existing skills with the same names. It honors `GEMINI_HOME`, `CODEX_HOME`, and `CLAUDE_CONFIG_DIR`. Set `AGY_SKILL_DIR`, `CODEX_SKILL_DIR`, or `CLAUDE_SKILL_DIR` to override a destination, or set it to an empty string to skip that harness's links. Empty `AGY_SKILL_DIR` and `CODEX_SKILL_DIR` also skip that harness's memory permission changes.
+- **Removes obsolete symlinks.** Removes links for deleted or renamed skills, such as `bot-retro` and `claude-lead`, when they point into this repository.
+- **Initializes private storage.** Creates `$RSTACK_HOME` (default `~/.rstack`) with mode 700. See [Public and Private Data](#public-and-private-data).
+- **Installs a public-content check.** Adds a Git pre-commit hook to this repository. Reports and leaves an existing third-party hook in place.
+- **With `--hooks`**, merges the guard and delegation nudge hooks into Antigravity's `hooks.json` and Claude Code's `settings.json`, backing up existing settings before changing them. The skill-directory variables do not control hooks. Use `python3 hooks/install_hooks.py --agy` or `--claude` to select one host, and `AGY_CONFIG_DIRS` to set the Antigravity hook configuration directories.
+- See [agent-memory](#agent-memory) for memory permissions.
 
-## 环境变量
+Scanning and delegation use built-in defaults. To customize model routing or rules, copy the relevant `*.example.*` file to `$RSTACK_HOME/config/` and edit it there.
 
-| 变量 | 作用 | 默认 |
+## Language Support
+
+English and Chinese documentation is available. Skill instructions are maintained in English. Some CLI arguments, ledger enums, internal markers, and diagnostics use Chinese literals. Preserve documented protocol values verbatim.
+
+The built-in `scan.py` patterns for user interventions and assistant self-corrections primarily match Chinese. Before running `/agent-retro` on English sessions, copy [the example config](../skills/agent-retro/config.example.json) to `$RSTACK_HOME/config/agent-retro.json` and adapt its English patterns to reduce undercounting of user interventions. Assistant self-correction detection still uses the built-in pattern.
+
+## Environment Variables
+
+| Variable | Purpose | Default |
 |---|---|---|
-| `AGENT_LEAD_CONFIG` | `agent-lead` 配置文件（配 `lead` 参考项和各环节 `cli`/`model`/`effort`） | `$RSTACK_HOME/config/agent-lead.json` |
-| `CLI` / `MODEL` / `EFFORT` / `SERVICE_TIER` | 单次 `dispatch.sh` 覆盖执行后端（`codex`/`agy`/`claude`）、模型、推理强度、codex 服务档 | 读取 `agent-lead.json` 或内置默认 |
-| `LEAD_CLI` / `LEAD_MODEL` | 覆盖本次记账与异构评审识别的当前主会话宿主与模型 | 从会话环境自动识别，回退 `agent-lead.json` |
-| `DESIGN_REVIEW_MODEL` / `DELEGATE_MODEL_FAMILY` / `REVIEW_MODEL_FAMILY` | 兼容旧版：分别覆盖方案评审、侦察与施工、代码审查的默认模型（优先建议改配 `agent-lead.json`） | 未设时读 `agent-lead.json` 或按 Lead 自动选异构模型族 |
-| `TIMEOUT` | 单次派发超时（秒） | 配置 `timeout` 或 1800 |
-| `DELEGATE_WRITABLE` | 派发时长期放行的可写目录（可改配在 `agent-lead.json` 的 `writable_dirs`） | 无 |
-| `NUDGE_THRESHOLD` | 委派提醒阈值（连续只读次数） | 25 |
-| `RSTACK_HOME` | 私有根目录：配置、复盘产物、运行日志 | `~/.rstack` |
-| `RSTACK_RULES` | 守卫规则文件 | `$RSTACK_HOME/config/guard_rules.json`，没有就用内置示例 |
-| `AGENT_RETRO_DIR` | 复盘记录目录 | `$RSTACK_HOME/agent-retro` |
-| `AGENT_RETRO_CONFIG` | `scan.py` 配置文件 | `$RSTACK_HOME/config/agent-retro.json` |
-| `AGY_BRAIN_DIRS` | 额外扫描的 agy brain 目录，冒号分隔，支持通配符 | 无（默认已扫 `${GEMINI_HOME:-~/.gemini}/*/brain`） |
-| `AGY_SKILL_DIR` | `install.sh` 安装 agy 技能的目录，空字符串跳过 | `${GEMINI_HOME:-~/.gemini}/config/skills` |
-| `REPLAY_MODEL` | 回放和裁判用的模型 | codex 默认 |
-| `MEMORY_MODEL` | 记忆提炼用的模型 | 见 `agent-memory` 配置 |
+| `AGENT_LEAD_CONFIG` | agent-lead config with Lead references and per-stage CLI, model, and effort | `$RSTACK_HOME/config/agent-lead.json` |
+| `CLI` / `MODEL` / `EFFORT` / `SERVICE_TIER` | Per-dispatch backend (`agy`/`codex`/`claude`), model, reasoning effort, and Codex service tier | `agent-lead.json` or built-in defaults |
+| `LEAD_CLI` / `LEAD_MODEL` | Override the Lead harness and model for logging and cross-model review | Detected from the session, falling back to `agent-lead.json` |
+| `DESIGN_REVIEW_MODEL` / `DELEGATE_MODEL_FAMILY` / `REVIEW_MODEL_FAMILY` | Legacy overrides for design review, recon and implementation, and code review. Prefer `agent-lead.json`. | Configuration or built-in stage defaults |
+| `TIMEOUT` | Dispatch timeout in seconds | Configured `timeout` or 1800 |
+| `DELEGATE_WRITABLE` | Additional writable directories for delegation (also configurable via `writable_dirs`) | None |
+| `NUDGE_THRESHOLD` | Consecutive read-only calls before a nudge | 25 |
+| `RSTACK_HOME` | Private root for config, retrospectives, and logs | `~/.rstack` |
+| `RSTACK_RULES` | Guard rules file | `$RSTACK_HOME/config/guard_rules.json`, or built-in examples |
+| `AGENT_RETRO_DIR` | Retrospective directory | `$RSTACK_HOME/agent-retro` |
+| `AGENT_RETRO_CONFIG` | `scan.py` configuration | `$RSTACK_HOME/config/agent-retro.json` |
+| `AGY_BRAIN_DIRS` | Extra agy brain directories, colon-separated, with glob support | None (already scans `${GEMINI_HOME:-~/.gemini}/*/brain`) |
+| `AGY_SKILL_DIR` | agy skill directory for `install.sh`. An empty string skips it. | `${GEMINI_HOME:-~/.gemini}/config/skills` |
+| `REPLAY_MODEL` | Replay executor and judge model | Codex default |
+| `MEMORY_MODEL` | Memory distillation model | agent-memory configuration |
 
-## 支持的 harness
+## Supported Harnesses
 
-| 技能 / 组件 | Claude Code | Codex | Antigravity（agy） |
+| Skill or component | Antigravity (agy) | Codex | Claude Code |
 |---|---|---|---|
-| `agent-lead` 主会话（Lead） | ✅ | ✅ | ✅（自动识别会话模型并避开同族评审） |
-| `agent-lead` 执行后端（`dispatch.sh`） | ✅ 只读无状态阶段（侦察 / 审查 / 评审） | ✅ 全阶段（默认施工沙箱 + `RESUME` 续派 + 审查 / 评审） | ✅ 只读无状态阶段（评审 / 审查 / 侦察） |
-| `agent-retro` 技能 | ✅ | ✅ | ✅ 安装到 `~/.gemini/config/skills` |
-| `agent-memory` 技能与 `rstack-memory` | ✅ | ✅ 便条目录加入 `writable_roots` | ✅ `settings.json` 放行 `note`/`find`/`report` 和记忆目录读权限 |
-| 全局约定（手动链到同一份源文件） | ✅ `~/.claude/CLAUDE.md` | ✅ `~/.codex/AGENTS.md` | ✅ `~/.gemini/GEMINI.md` |
-| 记忆夜间扫描 | ✅ | ✅ | ✅ 排除子代理、深度未知的会话暂缓 |
-| `scan.py` / `turn.py` / `ledger.py` / `timing.py` 读会话 | ✅ `cl:` | ✅ `cx:`（区分交互主会话与无头派发） | ✅ `ag:`（排除 `nesting_depth > 0` 子代理与派发会话） |
-| `replay.py` 回放 | ✅ 回放执行者是 Codex，与发起方无关 | ✅ | ✅ |
-| hooks（守卫、委派提醒） | ✅ 实时执行 | ➖ 只读计数口径供 `timing.py`/`scan.py` 共用 | ➖ 只读计数口径供 `timing.py`/`scan.py` 共用 |
+| `agent-lead` Lead session | Yes | Yes | Yes |
+| `agent-lead` execution via `dispatch.sh` | Stateless, read-only reviews and recon | All stages, including sandboxed implementation and `RESUME` | Stateless, read-only recon and reviews |
+| `agent-retro` skill | Installed at `~/.gemini/config/skills` | Yes | Yes |
+| `agent-memory` skill and `rstack-memory` | `settings.json` permits `note`/`find`/`report` and memory reads | Inbox added to `writable_roots` | Yes |
+| Global instructions (link to a common file manually) | `~/.gemini/GEMINI.md` | `~/.codex/AGENTS.md` | `~/.claude/CLAUDE.md` |
+| Nightly memory scan | Excludes subagents and defers sessions with unknown depth | Yes | Yes |
+| Session reads by `scan.py`, `turn.py`, `ledger.py`, and `timing.py` | `ag:` (excludes delegated runs and subagents with `nesting_depth > 0`) | `cx:` (separates interactive and headless runs) | `cl:` |
+| `replay.py` | Yes | Yes | Yes |
+| Guard and delegation nudge hooks | `run_command` guard, `PostToolUse` counting, and `PreInvocation` nudges | Shared read-only classification for `timing.py` and `scan.py` | Run live |
 
-agy 的会话从 `<brain>/<conversationId>/.system_generated/logs/transcript_full.jsonl`（没有就读 `transcript.jsonl`）读，
-工作区和子代理层级从 brain 上一层的 `conversation_summaries.db` 只读取（缺失时照常扫描，只是覆盖统计里没有工作区、不排除子代理）。
-默认扫 `${GEMINI_HOME:-~/.gemini}/*/brain`；别的宿主（如 T3 Code）放在别处的 brain 目录，用 `AGY_BRAIN_DIRS` 或私有 `agent-lead.json` / `agent-retro.json` 的 `agy_brain_dirs` 补上（`ledger.py` 与 `timing.py` 默认已包含 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain`）。
+Codex executes replays from all three harnesses. For design and code review, Codex enforces a read-only sandbox with approvals disabled. Codex recon is a read-only task in a workspace-write sandbox, where it can save its report artifacts. Antigravity handles read-only tasks through its default automatic approval flow and a post-run workspace comparison. Claude Code disables editing tools and refuses permission prompts for these tasks.
+
+Default model choices depend on the installed CLIs and the models available to the signed-in accounts. On a Codex-only installation, copy `skills/agent-lead/config.example.json` to `$RSTACK_HOME/config/agent-lead.json` and set `stages.design.cli` and its alternate to `codex`, with models available to your Codex account. Check model-family independence against your Lead model.
+
+agy sessions come from `<brain>/<conversationId>/.system_generated/logs/transcript_full.jsonl`, with `transcript.jsonl` as a fallback. The scanner reads workspace and nesting metadata from the read-only `conversation_summaries.db` one level above the brain. Without it, scanning continues, workspace coverage is unavailable, and subagents are included.
+
+The default is `${GEMINI_HOME:-~/.gemini}/*/brain`. Add other locations, such as those used by T3 Code, through `AGY_BRAIN_DIRS` or `agy_brain_dirs` in private `agent-lead.json` or `agent-retro.json`. `ledger.py` and `timing.py` already include `~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain`.
 
 ## agent-memory
 
-- 安装器把 `rstack-memory` 链入 `~/.local/bin`，建好 `$RSTACK_HOME/memory/inbox/`。
-- 把 inbox 加进 Codex 全局 `writable_roots`（先备份 `config.toml`），给 agy 的 `settings.json` 加上 `rstack-memory note`/`find`/`report` 的放行和记忆目录读权限，
-  让 Codex 和 agy 也能查记忆、记便条和递交漂移纠错；正式记忆只由定时任务写。全局约定的接入段落见 `global/AGENTS.example.md`。
-- `--memory-timer` 安装每日 03:30 的 systemd 用户定时单元，安装后需显式启用。首次安装时生成 `~/.config/rstack/memory.env`，
-  写入包含 node 的 PATH（systemd 用户单元默认找不到 fnm / nvm 装的 codex）。
-- 把 `skills/agent-memory/config.example.json` 复制到 `$RSTACK_HOME/config/agent-memory.json` 定制模型、预算、复核配额/冷却期、会话来源、排除目录和别名；在任意评测或临时目录放置 `.no-memory` 文件也可跳过扫描。
-- 常用命令：`rstack-memory find [--here|--topic <项目>|--global] <词…>` 检索，`note <内容>` 记便条，`report <条目> --reason <原因> [--evidence <依据>]` 提交漂移纠错，`run --dry-run` / `review --dry-run` 预览，`run --no-review` 仅跑增量，`review [--topic <项目>] [--force]` 手动复核，`status` 查看状态，`revert <batch|条目>` 撤回，`rescan <batch>` 重读该批次里没发布条目的会话，`run --since <起点> --until <日期>` 按时间顺序回放历史。
+- The installer links `rstack-memory` into `~/.local/bin` and creates `$RSTACK_HOME/memory/inbox/`.
+- It backs up Codex's `config.toml` and adds the inbox to global `writable_roots`. If the Antigravity CLI configuration directory exists, it backs up existing `settings.json` and updates it to allow `rstack-memory note`, `find`, `report`, and memory reads. These permissions let Codex and agy search memory, leave notes, and report drift. Interactive agents normally write only to the inbox. The managed `rstack-memory` workflow updates published memory through the timer or maintainer-run `run`, `review`, `revert`, and `rescan` commands. See [global/AGENTS.example.md](../global/AGENTS.example.md) for shared instructions.
+- `--memory-timer` installs a user systemd timer for 03:30 daily. The first install writes a PATH that includes Node to `${XDG_CONFIG_HOME:-~/.config}/rstack/memory.env` so the service can find Codex installed via fnm or nvm. Enable and inspect it on Linux after installation.
 
-## 公开与私有
+  ```bash
+  systemctl --user daemon-reload
+  systemctl --user enable --now rstack-memory.timer
+  systemctl --user list-timers rstack-memory.timer
+  journalctl --user -u rstack-memory.service
+  ```
 
-本仓库是公开的，只放**通用机制和修复**；和你的环境绑定的东西一律放私有目录 `$RSTACK_HOME`：
+  On macOS or other hosts without systemd, schedule `rstack-memory run` yourself with launchd or cron. If you customize `XDG_CONFIG_HOME` or `RSTACK_HOME`, align the service's `EnvironmentFile` and `RSTACK_HOME` with your installation. The shipped service reads `%h/.config/rstack/memory.env`.
+- Copy `skills/agent-memory/config.example.json` to `$RSTACK_HOME/config/agent-memory.json` to customize models, budgets, review quotas and cooldown, session sources, exclusions, and aliases. Put a `.no-memory` file in an evaluation or temporary directory to skip scanning it.
+- Common commands (prefix with `rstack-memory`):
+  - `find [--here | --topic <project>] [--global] <words…>` searches entries.
+  - `note <content>` leaves a note, and `report <entry> --reason <reason> [--evidence <evidence>]` reports drift.
+  - `run --dry-run` and `review --dry-run` preview changes. `run --no-review` runs the increment alone, and `review [--topic <project>] [--force]` runs a manual review.
+  - `status` shows state, `revert <batch|entry>` withdraws a batch or entry, and `rescan <batch>` rereads sessions with unpublished entries in the batch.
+  - `run --since <start> --until <date>` replays history in order.
 
-```
+## Public and Private Data
+
+This public repository holds general mechanisms and fixes. Keep environment-specific material under `$RSTACK_HOME`.
+
+```text
 $RSTACK_HOME/
   config/
-    agent-lead.json     派发配置：lead 参考模型、各阶段默认 cli/model/effort、异构评审切换、writable_dirs
-    agent-retro.json    scan.py 配置：常用 CLI、流程领域表、ID 形状、补充的介入说法、agy_brain_dirs、技能盘点的 skill_dirs / skill_aliases
-    agent-memory.json   记忆配置：模型、预算、会话来源、别名
-    guard_rules.json    守卫规则（有它就不用内置示例），格式见 hooks/guard_rules.example.json
-    envelope.local.md   派发信封的本机红线，自动接在 references/envelope.md 后面
-    denylist.txt        check_public.sh 额外拦截的敏感词（项目名、内部域名……），一行一个
-  agent-retro/          复盘产物：<年>-W<周>/、metrics.jsonl、ledger/、replays/
-  memory/               全局记忆库（git）和 inbox/
+    agent-lead.json     Lead models, per-stage cli/model/effort, cross-model review routing, writable_dirs
+    agent-retro.json    scan.py settings: CLIs, workflow categories, ID forms, intervention phrases, agy_brain_dirs, skill_dirs and skill_aliases
+    agent-memory.json   Memory models, budgets, session sources, aliases
+    guard_rules.json    Replaces the built-in guard rules. See hooks/guard_rules.example.json
+    envelope.local.md   Local constraints appended to references/envelope.md
+    denylist.txt        Extra terms for check_public.sh (project names, internal domains, etc.), one per line
+  agent-retro/          Retrospective results: <year>-W<week>/, metrics.jsonl, ledger/, replays/
+  memory/               Shared memory Git repository and inbox/
   state/
-    delegate/           agent-lead 台账 records.jsonl 和每次派发的产物 runs/
-    hooks/              hook 命中日志 hits.jsonl、委派提醒计数 nudge/
+    delegate/           agent-lead ledger records.jsonl and run artifacts in runs/
+    hooks/              Hook matches in hits.jsonl and nudge counters in nudge/
 ```
 
-- **判断放哪**：只对你的环境成立的规则、默认模型偏好、正则、事例写进 `$RSTACK_HOME`；换一个人的环境也成立的机制改进和 bug 修复才改仓库。
-- **提交前必须跑脱敏检查**：`bash scripts/check_public.sh`（检查暂存区；`--all` 查全部，也可以传文件名）。拦本机绝对路径、IP、邮箱、UUID、
-  长十六进制串、常见密钥前缀、当前用户名和主机名、`denylist.txt` 里的词，以及私有文件名；确属误报的行加 `check-public:ignore`。
-- **防误写入**：`scan.py`、`replay.py` 的输出目录落在仓库里会直接报错；`.gitignore` 也忽略了复盘产物和 `*.local.*`。
-- **数据只留本机**：扫描会读本机所有项目的 Claude Code、Codex 和 agy 会话，报告可能含消息原文、命令、路径和环境标识；
-  复盘、回放和裁判用的模型会看到相应的样本、题面和回答。hook 日志只记统计字段，不存命令原文。
-- 仓库里的 `ledger/` 和 `replays/examples/` 只是模板，自己的记录放 `$RSTACK_HOME/agent-retro`。
+- **Choose where changes belong.** Keep local rules, model preferences, regular expressions, and examples in `$RSTACK_HOME`. Put portable mechanism improvements and fixes in the repository.
+- **Run the pre-commit scan.** `bash scripts/check_public.sh` scans staged files. Use `--all` or pass filenames to expand the scope. It checks paths, IPs, emails, UUIDs, long hex strings, common key prefixes, current user and host names, denylist terms, and private filenames. Mark confirmed false positives with `check-public:ignore`.
+- **Keep generated data out of the checkout.** `scan.py` and `replay.py` reject output paths in the repository. `.gitignore` also excludes retrospective output and `*.local.*`.
+- **Keep local records private.** Scanning reads Antigravity (agy), Codex, and Claude Code sessions from all local projects. Reports may contain original messages, commands, paths, and environment identifiers. Models used for retrospectives, replays, and judging see the relevant samples, prompts, and answers. Hook logs store statistics only.
+- **Nightly memory and previews use model calls.** When eligible work reaches a model stage, the nightly run and `run --dry-run` or `review --dry-run` send selected session excerpts, notes, memory content, or review evidence through the configured Codex CLI and consume provider tokens. Memory applies pattern-based credential filtering before sending payloads. It can miss secrets and other sensitive content. Use `.no-memory` or configured exclusions for sessions whose content should stay local. The memory filter covers memory processing. Delegation and retrospective replay have their own input paths.
+- **Use the shipped templates.** The repository's `ledger/` and `replays/examples/` are templates. Store your records in `$RSTACK_HOME/agent-retro`.
 
-## 从旧版升级
+## Upgrading from Older Versions
 
-- `claude-lead` 改名为 `agent-lead`：重跑 `bash install.sh` 会自动清掉指向本仓库的 `claude-lead` 旧软链，并把 `agent-lead` 链入 Claude Code、Codex 和 agy；运行状态目录 `$RSTACK_HOME/state/delegate/` 保持不变，历史 `records.jsonl` 无需搬迁（旧记录的 Lead 自动归为 `claude（旧）`），技能盘点自动把旧名归并到 `agent-lead`。按需复制 `skills/agent-lead/config.example.json` 到 `$RSTACK_HOME/config/agent-lead.json`。
-- 旧路径（`~/notes/retro`、`~/.local/state/agent-delegate`、`~/.local/share/agent-delegate/runs`、`~/.local/state/agent-hooks`、
-  `$AGENT_RETRO_DIR/config.json`）不再读取，需要历史数据就自己挪进对应目录（`config.json` 改名 `agent-retro.json`，`runs/` 挪到 `state/delegate/runs/`）。
-- `weekly-retro` 改名为 `agent-retro`：删掉旧技能软链后重跑 `install.sh`；`$RSTACK_HOME/retro/` 挪到 `$RSTACK_HOME/agent-retro/`，
-  `config/retro.json` 改名 `config/agent-retro.json`，`RETRO_DIR` / `RETRO_CONFIG` 改成 `AGENT_RETRO_DIR` / `AGENT_RETRO_CONFIG`。旧名的复盘会话仍会被识别并排除。
-- `bot-retro` 已移除：重跑 `install.sh` 会清掉指向本仓库的旧软链；`$RSTACK_HOME/bot-retro/` 和 `config/bot-retro.json` 不再使用，可自行删除或保留备查。
+- **`claude-lead` → `agent-lead`.** Run `bash install.sh` again to remove old links into this repository and link `agent-lead` into all three harnesses. `$RSTACK_HOME/state/delegate/` and existing `records.jsonl` stay in place. Older entries are grouped as `claude（旧）` (legacy Claude records), and skill audits fold the old name into `agent-lead`. Copy `skills/agent-lead/config.example.json` to `$RSTACK_HOME/config/agent-lead.json` if needed.
+- **Legacy paths.** The tools no longer read `~/notes/retro`, `~/.local/state/agent-delegate`, `~/.local/share/agent-delegate/runs`, `~/.local/state/agent-hooks`, or `$AGENT_RETRO_DIR/config.json`. Move history to the corresponding new directories as needed. Rename `config.json` to `agent-retro.json` and move `runs/` to `state/delegate/runs/`.
+- **`weekly-retro` → `agent-retro`.** Remove the old skill symlink and rerun `install.sh`. Move `$RSTACK_HOME/retro/` to `$RSTACK_HOME/agent-retro/`, rename `config/retro.json` to `config/agent-retro.json`, and replace `RETRO_DIR` and `RETRO_CONFIG` with `AGENT_RETRO_DIR` and `AGENT_RETRO_CONFIG`. Old-name retrospective sessions are still recognized and excluded.
+- **`bot-retro` removed.** Rerun `install.sh` to clear old links into the repository. You can remove or archive the unused `$RSTACK_HOME/bot-retro/` and `config/bot-retro.json`.

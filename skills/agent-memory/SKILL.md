@@ -1,33 +1,32 @@
 ---
 name: agent-memory
-description: 查询和提交跨 agent 的长期事实、偏好与决定。涉及历史决定、环境坐标或跨项目偏好时用 rstack-memory find；用 rstack-memory note 提交值得跨会话保留的内容。
+description: Look up and submit durable facts, preferences, and decisions shared across agents. Use rstack-memory find for prior decisions, environment coordinates, and cross-project preferences, and rstack-memory note for information worth keeping across sessions. Triggers include agent-memory.
 ---
 
-# 跨 agent 全局记忆
+# Shared Memory Across Agents
 
-- 用 `rstack-memory find <词> [词…]` 搜索记忆。全词命中优先，依次看条目名、触发描述、别名、文件名和正文。用 `--here` 优先查当前项目并兼查全局，用 `--topic <项目>` 限定项目，用 `--global` 查全局，也可与 `--topic` 组合。结果显示确认日期、触发描述和绝对路径，待复核的条目标为 `[待核实]`。
-- 浏览记忆时读顶层 `MEMORY.md` 和 `projects/<当前仓库名>/MEMORY.md`，再按需打开条目。顶层列出 `global/` 条目和项目入口，项目索引列出方向及本项目条目。所在目录决定范围，条目的 `type` 表示内容类型。
-- 会话每晚会被扫描，对话里用户确认的内容不用另记。用户要求让所有 agent 记住，或你自己核实、对话里看不出来的事实，用 `rstack-memory note <内容>` 记（附理由，也可从标准输入传入），次日归并。Claude 照常写自动记忆，不为同一事实另记便条。
-- 采用全局约定、仓库现状、agent 自身记忆、全局记忆的优先顺序。Claude 保留项目自动记忆。
-- 规则进全局约定，反复失误进复盘。凭证、第三方隐私、会话原文、任务进度、一次性安排和代码细节不进入记忆。
+- Search with `rstack-memory find <word> [word…]`. Results matching all terms rank first, then by entry name, description, alias, filename, and body. Use `--here` to prioritize the current project while including global entries, `--topic <project>` to restrict the project, and `--global` to search global entries alone or alongside `--topic`. Results show the confirmation date, description, and absolute path. `[待核实]` is the CLI's literal marker for entries awaiting verification.
+- Browse the top-level `MEMORY.md` and `projects/<current-repository>/MEMORY.md`, then open individual entries as needed. The top index lists `global/` entries and project links. The project index shows the direction and local entries. Directory determines scope and `type` describes the entry's content.
+- The nightly scan captures facts users confirm in conversation. If a user asks all agents to remember something, or you verify a fact the conversation does not contain, use `rstack-memory note <content>` with the reason, or pass it on standard input. Notes are consolidated the next day. Claude continues using its own automatic memory and need only record each fact once.
+- Apply shared instructions, repository reality, the agent's native memory, and global memory in that order. Claude keeps its native project memory.
+- Put rules in shared instructions and recurring failures in retrospectives. Keep credentials, third-party private data, original conversation text, task progress, one-off arrangements, and code details out of memory.
 
-条目正文先写结论，可附以 `**Why:**` 开头的理由和以 `**How to apply:**` 开头的应用方式，各段用空行隔开。
+Write the claim first. Use `**Why:**` for the rationale and `**How to apply:**` for application guidance, with blank lines separating paragraphs.
 
-- `user` 记录角色、专长、背景和跨项目个人偏好，例如语言和沟通方式。理由和应用方式均可省略。
-- `feedback` 记录一般性纠正、长期授权和用户指定今后采用的做法。略过单次纠正、拍板和授权。新条目须附理由和应用方式，只有理由的旧条目仍可读。
-- `project` 记录项目内偏好、代码看不出的选择理由、否决方案和重开条件、跨仓库或环境约定、发布运维边界、归属及带绝对日期的目标或期限。须附理由，可附应用方式。
-- `reference` 记录主机、看板、频道、账号、入口命令和关键陷阱。可用约 15 行以内的列表。多步长流程写入仓库文档。理由和应用方式均可省略。
+- `user` covers roles, expertise, background, and cross-project preferences such as language and communication. Both sections are optional.
+- `feedback` covers general corrections, standing authorization, and practices the user specifies for future work. Skip one-off corrections, decisions, and permissions. New entries require rationale and application guidance. Existing rationale-only entries remain readable.
+- `project` covers project preferences, reasons invisible in code, rejected options and reopening conditions, cross-repository or environment agreements, release and operations boundaries, ownership, and goals or deadlines with absolute dates. Rationale is required and application guidance is optional.
+- `reference` covers hosts, dashboards, channels, accounts, entry commands, and important pitfalls. Lists of around 15 lines are fine. Put longer procedures in repository documentation. Both sections are optional.
 
-维护者可用 `rstack-memory run --dry-run` 预览，`rstack-memory status` 查看状态，`rstack-memory revert <batch|条目路径>` 撤回，`rstack-memory rescan <batch>` 让该批次里没发布条目的会话在下次带 `--since` 的运行中重读（修复发布器问题后补回丢失的条目），`rstack-memory run --since <起点> --until <日期>` 按天从旧到新回放历史。
-私有数据目录为 `${RSTACK_HOME:-$HOME/.rstack}/memory`。条目及索引由发布器维护。
-未确认处置的候选随发布状态保存，后续运行优先重试，最多三次。`--dry-run` 只预览条目与索引变动及摘要统计，不落盘队列。
-修改流水线或配置时，参阅 [DESIGN.md](DESIGN.md)。
+Maintainers can preview with `rstack-memory run --dry-run`, inspect status with `rstack-memory status`, and undo with `rstack-memory revert <batch|entry-path>`. After fixing a publishing problem, use `rstack-memory rescan <batch>` to reread sessions that produced no published entry on the next run with `--since`. Use `rstack-memory run --since <start> --until <date>` for chronological day-by-day backfills.
 
-## 使用前核验与执行期纠错
+Private data lives in `${RSTACK_HOME:-$HOME/.rstack}/memory`. The publisher maintains entries and indexes. Candidates without a validated disposition stay with publisher state and get up to three retries, ahead of new candidates. `--dry-run` previews entry and index changes and summary statistics without writing queue state. See [DESIGN.md](DESIGN.md) when changing the pipeline or configuration.
 
-- `user`：沿用稳定偏好。当前请求有明确指示时按当前请求执行，只有用户确认变化后才将其视为长期新偏好。
-- `feedback`：核对适用范围及最新指示。涉及长期授权时，按当前授权和任务边界核验。
-- `project`：核对当前仓库、项目约定和条目中的绝对日期。遇到改名、迁移、删除或过期日期时，先检查相应证据。
-- `reference`：使用路径、命令、入口和环境坐标前，按任务需要核对现况。碰到 `[待核实]` 时先核对相关来源。
+## Verify Before Use and Correct During Work
 
-执行时发现条目与证据不符，用 `rstack-memory report <相对路径|私有库内绝对路径|唯一文件名 stem> --reason <原因> [--evidence <仓库内文件[:行号]或其他引用>]`。附上可核对的原因，避免放入凭证。相同条目版本和证据的未处理报告返回原 ID。每日增量提交后会尝试复核，维护者可用 `review --dry-run` 预览（会记模型预算），用 `review --topic <项目>` 限定范围，或用 `--force` 忽略冷却期。复核只维护待核实标记和历史别名，条目正文与确认日期由原有发布流程维护。
+- `user`: Use stable preferences. Follow explicit instructions for the current request. Treat a change as durable after the user confirms it.
+- `feedback`: Verify scope and current instructions. Check standing authorization against current permissions and the task boundary.
+- `project`: Check current repository facts, project conventions, and absolute dates. Verify evidence of renames, migrations, deletions, or expiration.
+- `reference`: Check current paths, commands, entry points, and environment coordinates as needed. Verify the relevant source first for `[待核实]` entries.
+
+If evidence contradicts an entry, run `rstack-memory report <relative-path|absolute-path-in-store|unique-filename-stem> --reason <reason> [--evidence <repository-file[:line]-or-other-reference>]`. Provide a verifiable reason and omit credentials. Unprocessed reports for the same entry version and evidence return the original ID. Daily incremental publishing attempts a review afterward. Maintainers can preview with `review --dry-run` (counts against model budget), scope with `review --topic <project>`, or bypass cooldown with `--force`. Review maintains verification markers and historical aliases. The publishing flow owns entry bodies and confirmation dates.

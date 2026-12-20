@@ -1,45 +1,45 @@
-# <一句话标题>
+# <One-line title>
 
-<!-- 只写任务本身，几行到十几行。工作区快照、固定约束、汇报格式由 dispatch.sh 自动拼接，不要手抄。 -->
+<!-- Describe the task in a few lines. dispatch.sh appends the workspace snapshot, fixed constraints, and reporting instructions. -->
 
-先读仓库根和 <目标目录> 的 `AGENTS.md`。
+Read the `AGENTS.md` files at the repository root and in <target directory> first.
 
-## 目标
+## Goal
 
-<!-- 侦察：单份 brief 只聚焦 1 个端到端完整问题或 1 个正交切面，写明停止条件到要回答的层级（只看到直接报错不算答完）；若与其他侦察并行，写明本路边界（不含哪些并行切面）避免重复翻查。 -->
-<!-- 施工：要交付的可观察行为 + 验收命令与通过标准。涉及外部系统（第三方 API、配置中心、测试环境接口等）时，验收必须含一条真实冒烟，不能只靠离线测试。 -->
+<!-- Recon: Cover one complete question or independent aspect. Define when the answer is complete. An immediate error alone is insufficient. State boundaries between concurrent assignments. -->
+<!-- Implementation: Describe observable behavior, acceptance commands, and pass criteria. Include a real smoke check for external systems such as third-party APIs or testing environments. -->
 
-## 硬不变量
+## Hard Invariants
 
-- <业务规则 / 接口契约 / 已拍板的取舍，对不上必停>
+- <Business rules, interface contracts, and settled decisions. Stop on a mismatch.>
 
-## 行为范围
+## Behavioral Scope
 
-<!-- 按行为写，不按文件清单写。侦察写「不改仓库文件」。 -->
-- 要改变的行为：<一句话>；起点：<我已知的入口文件 / 函数，只作起点>
-- 同一行为的其他入口、组合根接线、生成物、另一端（前端 / 后端 / 其他服务）的同名校验都在范围内：发现就一起改，汇报里逐条列出。
-- 禁止碰：<真正的红线，写窄；没有就删掉本行>
+<!-- Describe behavior. For recon, state that repository files are read-only. -->
+- Behavior to change: <one sentence>. Starting point: <known entry point or function>.
+- Include other entry points for the same behavior, composition root wiring, generated files, and matching validation in the frontend, backend, or other services. List the affected locations in the report.
+- Out of bounds: <specific boundaries. Remove if none.>
 
-## 业务风险
+## Business Risk
 
-<!-- 安全风险由执行者的自动审批识别，这里只写它看不出来的业务风险；没有就删掉本节。 -->
-- 红线：<本任务特有、技术上合法但业务上不能碰的，例：不影响线上（prod 配置、主环境）、只动 xxx 下的数据、不动别人的环境 / 应用>
-- 本次放行的写操作：<对象 + 范围 + 次数，例：只在测试环境 test_xxx 改配置 yyy；没写的仍按固定约束不做>
+<!-- Include only risks automated security approval cannot infer. Remove if none. -->
+- Boundaries: <technically possible writes that are out of bounds, such as production configuration or other people's environments>.
+- Authorized writes: <target, scope, and frequency, such as changing yyy in test_xxx only. Fixed constraints govern other writes.>
 
-## 未决口径
+## Open Decisions
 
-- <我还没拍板、也没问过用户的取舍点，执行者遇到就停；能当场问用户的先问掉再派；没有就删掉本节>
+- <Choices the Lead and user have yet to settle. Resolve them before dispatch when possible. Otherwise, stop on encountering one. Remove if none.>
 
-## 待核假设
+## Assumptions to Verify
 
-- <我没亲手验证过的外部行为、数据结构；没有就删掉本节>
+- <External behavior or data structures the Lead has yet to verify. Remove if none.>
 
-## 现场自决
+## Mechanical Decisions
 
-- <交给它按仓库现状定的机械事实，例：迁移编号顺延、文档是否存在；没有就删掉本节>
+- <Details to resolve from the repository, such as the next migration number or whether documentation exists. Remove if none.>
 
-## 已知
+## Known Facts
 
-- <核实过的事实，附来源；相关 id 全部写出（项目 / 会话 / 环境 / 分支与提交）>
-- <侦察：怀疑方向按优先级排，附理由，它可以增删；用户要求独立排查时不写我的假设>
-- <我已跑通的访问方式 / 工具>
+- <Verified facts with sources and relevant project, session, environment, branch, and commit IDs.>
+- <Recon hypotheses in priority order with reasons. The executor can add or remove them. Omit hypotheses when the user requests independent investigation.>
+- <Access methods and tools already verified.>

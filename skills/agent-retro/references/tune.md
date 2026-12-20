@@ -1,52 +1,42 @@
-# 评估复盘本身
+# Evaluate the Retrospective
 
-什么时候做：agent-retro 第 1 步跑 `scripts/tune_due.py` 显示到期时（每两期一次）自动做第 1、2 节；用户说「看看复盘效果怎么样」
-「优化下复盘技能」时不管到没到期都做。第 3 节的改动一律等用户确认。
+Run sections 1 and 2 when agent-retro step 1 marks the retrospective due through `scripts/tune_due.py` (every second period) or whenever the user asks to evaluate or improve the retrospective skill. Apply section 3 only after user confirmation.
 
-输入：`$AGENT_RETRO_DIR` 下各期的 `retro.md`、`replays/summary.json` 和 `metrics.jsonl`；`$AGENT_RETRO_DIR/ledger/` 下的 `changes.md`、`tune-log.md`；
-还有 hook 命中日志 `$RSTACK_HOME/state/hooks/hits.jsonl`（`RSTACK_HOME` 默认 `~/.rstack`）。
+Inputs include each period's `retro.md` and `replays/summary.json`, the cumulative `metrics.jsonl`, and the `ledger/changes.md` and `ledger/tune-log.md` files under `$AGENT_RETRO_DIR`. Also use `$RSTACK_HOME/state/hooks/hits.jsonl` (default root `~/.rstack`).
 
-改的对象分两边：
-- **私有**（`$RSTACK_HOME`，不进仓库）：扫描配置 `config/agent-retro.json`（含补充的介入正则 `user_corr` / `user_obs` / `empty_ok`、`flow_skip`）、
-  守卫规则 `config/guard_rules.json`、个人回放集和台账（`$AGENT_RETRO_DIR/replays/`、`$AGENT_RETRO_DIR/ledger/`）。环境相关的规则、正则、事例只改这里。
-- **公开**（rstack 仓库）：本技能的 `SKILL.md`、本文件、`scripts/` 下的脚本、`hooks/` 的匹配机制。只放通用机制和修复，不带具体事例。
+- Keep environment-specific rules, patterns, and cases in private storage. This includes `config/agent-retro.json` with supplemental `user_corr`, `user_obs`, `empty_ok`, and `flow_skip` patterns, `config/guard_rules.json`, and the personal replay set and ledgers.
+- Keep generally applicable mechanisms and bug fixes in the public repository's skill, this reference, `scripts/`, and hook matching code.
 
-## 1. 评估复盘效果（只读，到期自动做）
+## 1. Evaluate Outcomes (Read-Only)
 
-每个结论都要有台账、指标或会话里的证据：
+Support each conclusion with ledger, metric, or session evidence.
 
-| 角度 | 看什么 | 说明复盘有问题的信号 |
+| Question | Evidence | Signs of a problem |
 |---|---|---|
-| 介入有没有减少 | `intervention_correction` 和 `intervention_observability` 的趋势，按会话数归一化 | 持平或上升，说明改动没打中真正的拐点 |
-| 改动有没有用 | `changes.md` 里有效 / 无效 / 一直待验证的比例；回放通过率 | 无效多；同一问题连续几期出现；一直待验证（验收方式不可测） |
-| 动静比 | 动态补丁（hook、脚本、工具）和静态补丁（文档、记忆、约定）各占多少 | 连续几期以静态为主：复盘在偷懒，或者分诊不够深 |
-| hook 质量 | 每条规则的命中次数、豁免比例（≈误拦率）、连续零命中的周数、自测是否通过 | 误拦高要改匹配；自测正常但连续 3 期零命中要删 |
-| 采纳率 | 被驳回的建议和理由 | 驳回多，说明归因偏了，或建议超出了用户的需要 |
-| 委派质量与外移率 | `lead` 的一次通过率、`causes.brief` 占比、`dispatch_input_share` 与 `missed_heavy_count` | 外移率长期偏低或长读未派多说明委派入口失灵；`brief` 返工不降说明契约栏位或核查规则没打中 |
-| 漏报 | 用户在复盘之外自己提出的改进；复盘后仍反复出现、却没被列为发现的问题 | 扫描规则或数据源没覆盖到；拐点没看轨迹 |
-| 成本 | 复盘会话的 token、子 agent 数、回放题数和耗时 | 成本涨了，介入却没降 |
+| Are interventions decreasing? | `intervention_correction` and `intervention_observability` normalized by session count | Flat or rising rates suggest the fixes missed the turning point |
+| Do changes work? | Effective, ineffective, and persistently pending proportions in `changes.md` and replay pass rates | Many ineffective fixes, recurring issues, or persistent `待验证` (pending verification) suggest unmeasurable acceptance |
+| Are fixes dynamic? | Ratio of hooks, scripts, and tools to docs, memory, and instructions | Several periods dominated by static fixes suggest shallow triage |
+| Do hooks work? | Per-rule hits, overrides (approximate false block rate), zero-hit streaks, and self-tests | High false blocks warrant narrowing. Propose removing a rule after three periods with zero hits and passing self-tests |
+| Does the user adopt fixes? | Rejected proposals and reasons | Frequent rejection suggests incorrect attribution or a mismatch with user needs |
+| Is delegation effective? | `lead` first-pass rate, `causes.brief`, `dispatch_input_share`, and `missed_heavy_count` | Persistently low token share or many missed dispatches suggest a broken entry point. Stable brief-related rework suggests the template or preflight rules miss the issue |
+| What was missed? | User improvements raised outside the review, recurring issues absent from findings | Missing scan rules, uncovered sources, or incomplete trajectory reading |
+| What does it cost? | Session tokens, subagent count, replay count, and time | Rising cost with unchanged intervention rates |
 
-另外检查：
-- **指标口径是否失真**：抽查 `samples.md`，看有没有误报（比如任务说明被当成介入）、漏报。
-- **回放题是否还有区分度**：长期 100% 通过的题，可以降频或退役；判分太松或太严的，要修正；因环境原因（例如无头会话取不到凭证）
-  稳定失败的题，加 `paused` 停跑，先修环境再用。
-- **数据源覆盖**：有没有新的 agent 或 provider 的记录没扫到。
+Sample `samples.md` for false positives such as task instructions tagged as interventions, and for missed hits. Retire or run less often replays with a persistent 100% pass rate, and adjust judging that is too strict or loose. Mark cases with repeatable environment failures `paused` until the environment is fixed. Check for new agents or providers missing from the scan.
 
-## 2. 提出调整
+## 2. Propose Adjustments
 
-每个调整对应评估里的一个具体问题，不为假设的需要加东西。能删就删：长期为 0 的指标、没人看的步骤、零命中的 hook、没有区分度的回放题。
+Tie each adjustment to a concrete finding. Remove unused indicators, unread steps, zero-hit hooks, and replays that no longer distinguish outcomes when appropriate.
 
-- 改了指标口径，就把 `METRICS_VERSION` 加 1，在 `$AGENT_RETRO_DIR/ledger/tune-log.md` 写明前后不能直接比较，必要时重跑基线。
-  只改 `agent-retro.json` 的补充正则不动版本号，但同样在 `tune-log.md` 记一笔，跨期对比时知道口径变过。
-- 技能保持简短，只写判断依据和边界。
+- Bump `METRICS_VERSION` when changing a metric definition. Record the comparison break in `$AGENT_RETRO_DIR/ledger/tune-log.md` and rerun the baseline when needed. Changes limited to supplemental regexes in `agent-retro.json` keep the version number but still need a log entry.
+- Keep the skill brief and focused on decision criteria and boundaries.
 
-评估结论和调整方案并进 agent-retro 第 6 步的确认表（单列一组「复盘本身」），和本期发现一起给用户逐条确认。没有要调整的也写一行结论。
+Add a separate retrospective evaluation group to the confirmation table in agent-retro step 6. Ask the user to decide item by item. Record a one-line finding even if there are no proposed adjustments.
 
-做完评估就在 `$AGENT_RETRO_DIR/ledger/tune-log.md` 追加一条，标题写成 `## <日期>（<年>-W<周> 评估）`，`tune_due.py` 靠这个标题算下次到期；
-用户驳回全部调整也要记。
+Append a heading like `## <date> (<year>-W<week> 评估)` to `$AGENT_RETRO_DIR/ledger/tune-log.md` even if the user rejects all adjustments. Keep the literal Chinese suffix " 评估" — scripts/tune_due.py matches it.
 
-## 3. 落地（用户确认后）
+## 3. Apply After User Confirmation
 
-- 改完后自测：`scan.py` 跑最近一周，`replay.py` 跑一两道题，hook 规则用最近一周的 Bash 命令回放。确认都能跑通、结果合理。
-- 私有改动直接落在 `$RSTACK_HOME`；公开改动提交前跑 `bash scripts/check_public.sh`，通过了再提交到 rstack 仓库。
-- 在这次评估的 `tune-log.md` 条目里补上：依据（哪几期、哪些证据）、改了什么、下次怎么判断这次调整有没有用。
+- Run `scan.py` for the past week, use `replay.py` on one or two cases, and replay the week's Bash commands against any hook changes. Check that all runs complete and the outputs are plausible.
+- Apply private changes in `$RSTACK_HOME`. Run `bash scripts/check_public.sh` before committing public changes to rstack.
+- Update the evaluation entry with periods and evidence, changes made, and how you will measure their effect.

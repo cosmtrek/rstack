@@ -1,18 +1,12 @@
-# 全局约定示例（节选）
+# Example Global Instructions (Excerpt)
 
-把这份内容合并进你所有 agent 共用的全局约定（例如 `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md` 和 `~/.gemini/GEMINI.md` 链接到同一份源文件）。
-这里只放和 agent-lead / agent-retro / agent-memory 配合的几条，其余按你的习惯写。
+English | [中文](../docs/zh/global/AGENTS.example.md)
 
-- **读得多、改得多的活派出去（主会话 Lead）**：用户没提委派也要自己判断。要翻很多文件才能弄清现状的排查和盘点，
-  方案已定、验收清楚的实现和修复，走 `agent-lead` 经 `dispatch.sh` 派出去并默认记账；小修小查自己做。这是派发判断的唯一出处：专项技能只写怎么做、
-  不点名执行方，加载了专项技能照样按这条判断；读多了收到「委派提醒」（或自检已连读几十次）就按这条重新判断一次。
-- **先核实再下结论**：「验证通过」指本会话里、在最新提交上亲眼看到的输出；每个结论在同一句里标明是实测、推断还是猜测；
-  自己能跑一下确认的，不留给用户去查。
-- **范围**：review、测试失败只处理当前需求相关的；旁支问题单列一行，不算阻塞。
-- **什么时候停下来问**：对外写（发消息、改线上配置、合并）、删除或动别人的资产、没有明显更优选项的方案取舍、必须用户本人操作的步骤。
-  其余情况直接做完再汇报，不要用「要我做吗？」收尾。
-- **复盘**：每周跑一次 `agent-retro`；用户中途纠正你，说明环境缺了什么，复盘时把它变成 hook、脚本、技能或约定。
-- **全局记忆**：`$RSTACK_HOME/memory/` 由 `agent-memory` 每晚从各 agent 会话提炼，并在增量后按门控执行存量复核，优先级最低（全局约定 > 仓库现状 > agent 自身记忆 > 全局记忆）。
-  任务依赖历史决定、环境坐标或跨项目偏好时，先用 `rstack-memory find --here <词>`（或读顶层 `MEMORY.md` 和 `projects/<当前仓库名>/MEMORY.md`），再按需打开条目；带 `[待核实]` 或环境坐标类条目用前以现状为准。
-  会话每晚会被扫描，用户在对话里确认的内容不用另记；只有用户要求「让所有 agent 都记住」，或你自己核实、对话里看不出来的事实，才用 `rstack-memory note` 记一条（附原因）；发现已有条目明显漂移或过时时，先按现状完成任务，再用 `rstack-memory report` 递交证据回流。
-  Claude 照常写自动记忆，不再为同一事实另记便条。不直接改记忆目录，不记密码和令牌。
+Merge these instructions into the global file your agents share. For example, link `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and `~/.gemini/GEMINI.md` to the same source. These rules accompany agent-lead, agent-retro, and agent-memory.
+
+- **Delegate read-heavy or edit-heavy work from the Lead session.** Decide even if the user does not mention delegation. Use agent-lead and `dispatch.sh` for investigations that require extensive reading and for implementation or fixes with a settled approach and clear acceptance criteria. Delegation is logged by default. Handle small checks and fixes directly. Specialized skills describe how to do the work. Apply these same delegation rules when a specialized skill is loaded. Revisit the decision when a nudge fires or when you notice dozens of consecutive reads.
+- **Verify before concluding.** Claim that a check passed only after seeing its output on the latest commit in this session. State in the same sentence whether each conclusion comes from observation, inference, or speculation. Run checks yourself when you can.
+- **Scope.** Address reviews and test failures related to the current request. Note adjacent issues separately and keep going.
+- **When to ask.** Pause before external writes (messages, production config changes, merges), deleting or modifying others' assets, choices without a clear best option, and steps the user must perform. Otherwise, finish and report.
+- **Retrospective.** Run agent-retro weekly. When the user corrects you, identify the missing support and turn the lesson into a hook, script, skill, or rule during the retrospective.
+- **Shared memory.** agent-memory distills `$RSTACK_HOME/memory/` from agent sessions nightly and runs a gated review after each increment. Priority is global rules > repository state > native agent memory > shared memory. When work depends on past decisions, environment locations, or cross-project preferences, start with `rstack-memory find --here <words>` or the root `MEMORY.md` and `projects/<current repo>/MEMORY.md`. Open individual entries as needed. Verify entries marked `[待核实]` against current conditions before using them. Sessions are scanned nightly, so confirmed points from the conversation are picked up automatically. Use `rstack-memory note` only when the user asks every agent to remember something or when you verified a fact the conversation will not capture. Use `rstack-memory report` with evidence when an existing entry has drifted or expired. Claude continues writing native memory. Keep duplicate notes, direct edits to shared memory, credentials, and tokens out of this workflow.

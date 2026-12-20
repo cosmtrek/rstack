@@ -1,157 +1,89 @@
 ---
 name: agent-retro
-description: 复盘 agent 会话历史（默认每周一次），把经验沉淀成环境资产（hook、前置检查脚本、工具、技能、记忆、全局约定），纠正 agent 反复犯的错，补上缺的上下文，目标是让之后的任务不靠人提醒就能做对。范围是本机所有项目（含各分支和 worktree），读 Claude Code / Codex / Antigravity（agy）会话记录，跑固定指标，在失败拐点看完整轨迹做归因，优先产出动态补丁，用回放集验证，经用户确认后落地并记账；每两期顺带评估一次复盘本身。用户说 /agent-retro（原 /weekly-retro）、「agent 复盘」「每周复盘」「复盘下本周会话」「看看本周有哪些可以沉淀的」，或「看看复盘效果怎么样」「优化下复盘技能」时使用。
-argument-hint: "[起始时间，默认接上期的 until]"
+description: Review agent sessions weekly by default and turn recurring mistakes and missing context into hooks, preflight scripts, tools, skills, memory, and shared instructions. Scan Claude Code, Codex, and Antigravity across local projects, branches and worktrees, trace failure turning points, prefer dynamic fixes, verify with replays, and apply and log fixes after approval. Evaluate this process every two periods. Use /agent-retro (formerly /weekly-retro).
+argument-hint: "[start time (defaults to the previous period's end)]"
 ---
 
-# agent-retro：每周复盘
+# agent-retro Weekly Retrospective
 
-\`$WR\` = 本技能目录（一般是 \`~/.claude/skills/agent-retro/\` 、\`~/.codex/skills/agent-retro/\` 或 agy 的 \`~/.gemini/config/skills/agent-retro/\`，按实际安装目录取值）。
-\`$RSTACK_HOME\` = 私有根目录（默认 \`~/.rstack\`）。\`$AGENT_RETRO_DIR\` = 个人复盘目录（默认 \`$RSTACK_HOME/agent-retro\`，运行脚本时沿用同一个目录）。
-每期一个 \`<年>-W<周>/\` 子目录，跨期的 \`metrics.jsonl\` 放在 \`$AGENT_RETRO_DIR\`。个人回放和台账放在 \`$AGENT_RETRO_DIR/replays/\` 和 \`$AGENT_RETRO_DIR/ledger/\`。
-仓库提供格式示例，按需复制模板到个人目录。扫描配置在 \`$RSTACK_HOME/config/agent-retro.json\`（\`AGENT_RETRO_CONFIG\` 可指定别的文件），
-守卫规则在 \`$RSTACK_HOME/config/guard_rules.json\`，hook 日志在 \`$RSTACK_HOME/state/hooks/\`。
-方法论的来由见 `DESIGN.md`。
+`$WR` is the skill's installed directory, normally `~/.claude/skills/agent-retro/`, `~/.codex/skills/agent-retro/`, or agy's `~/.gemini/config/skills/agent-retro/`. `$RSTACK_HOME` defaults to `~/.rstack`. Use the same `$AGENT_RETRO_DIR` for all scripts, defaulting to `$RSTACK_HOME/agent-retro`. Each ISO week has a `<year>-W<week>/` subdirectory. Keep cumulative `metrics.jsonl`, personal `replays/`, and `ledger/` under the retrospective directory. The repository provides templates.
 
-## 原则
+Scan configuration lives in `$RSTACK_HOME/config/agent-retro.json` (override with `AGENT_RETRO_CONFIG`). Guard rules live in `$RSTACK_HOME/config/guard_rules.json` and hook logs in `$RSTACK_HOME/state/hooks/`. See `DESIGN.md` for rationale.
 
-- **怪环境，不怪模型。** 模型能力当常数，结论不能是「它没看懂」，要落到「那一刻缺了什么信号、多了什么噪音、哪个工具误导了它、哪里缺早期拦截」。
-- **介入即失败。** 用户中途纠正 agent，或追问进度、卡顿，都说明环境有缺陷；要把那句话变成持久的环境资产。用户拍板、补需求、改范围属于正常推进，不算失败。
-- **只做能产生复利的修补。** 产出物的生命周期要长于单次会话。帮某个任务过关的一次性修补不算复盘产出。
-- **先看轨迹，再动手。** 没看过拐点前后的完整轨迹，不改规则、不加提示语。
+## Principles
 
-## 1. 回填上期
+- Treat model capability as a constant. Explain what signal was missing, what noise crowded it out, what tool misled the agent, or where earlier feedback could have helped.
+- A user correction or progress request indicates an environment gap. Capture it in a durable artifact. User decisions, new requirements, and scope changes are ordinary collaboration.
+- Produce fixes that outlast one session. Read the full trajectory around the turning point before changing rules or instructions.
 
-首期没有上一期时，从最近七天开始，跳过回填。以后读上一期 `retro.md` 和 `$AGENT_RETRO_DIR/ledger/changes.md` 里「待验证」的条目，用本周的证据判定为有效、无效或仍待验证：对应指标的变化、回放题是否通过、
-同类问题是否再现、hook 的命中与豁免情况。判定为无效的，分析原因（没触发？写错了？归因错了？），作为本期的发现。
+## 1. Update Last Period's Outcomes
 
-- 每期的会话量差别很大，跨期比较用 `metrics.json` 里的 `rates`（每千次工具调用、每百条用户消息），不比绝对数。
-- 「有没有走技能」看 `skills.by_skill`（按会话计；`skill_usage` 是旧口径的事件次数）；委派类补丁看 `lead`（一次通过率、`causes` / `gaps` 分布、各 Lead 模型表现、token 外移占比 `dispatch_input_share` 与漏派会话数 `missed_heavy_count`）；`--help` 类改动看 `help`：查过 `--help` 的会话里有多少加载过速查技能，以及 `top` 里哪些命令速查还没覆盖。
-- 改动针对的场景本期没出现（例如没有新需求开工），记「仍待验证」，不要因为指标没变坏就记有效。
-- 验收侦察同回合并发规则，比较 v11 起的侦察扇出率、有效并发与并行时间占比。结合派发回合数和可独立拆分的样本判断；可拆场景没出现就记「仍待验证」。施工并行度用于记录客观基线和定位等待，正常的单需求流水线允许串行。
-- **每两期评估一次复盘本身**：跑 `python3 -I "$WR/scripts/tune_due.py"`。输出 `DUE` 就读 `references/tune.md`，本期做完它的第 1、2 节
-  （只读评估和调整方案），结果并进第 6 步的确认表；`NOT_DUE` 就跳过。用户只说「看看复盘效果怎么样」「优化下复盘技能」时，
-  不跑整期复盘，直接按 `references/tune.md` 做。
+On the first run, start seven days back and skip the follow-up. Later read the previous `retro.md` and `待验证` entries (the existing ledger's literal marker for pending verification) in `$AGENT_RETRO_DIR/ledger/changes.md`. Use changes in metrics, replay outcomes, recurrence, and hook hits and overrides to mark changes effective, ineffective, or still pending. Investigate ineffective changes as new findings. Leave unencountered scenarios pending.
 
-## 2. 收集数据
+- Compare normalized `metrics.json` `rates` per thousand tool calls or hundred user messages. For skill usage use session-based `skills.by_skill` (`skill_usage` is the old event count). For delegation see `lead` first-pass rates, `causes`, `gaps`, Lead models, `dispatch_input_share`, and `missed_heavy_count`. For `--help`, check the fraction of help sessions that loaded the cheat sheet and gaps in `help.top`.
+- For recon fan-out compare v11 onward, using effective concurrency, parallel-time share, dispatch turns, and independently investigable samples. Keep verification pending when there were no splittable cases. Use implementation parallelism to establish a baseline and locate waits. A single request may be handled sequentially.
+- Run `python3 -I "$WR/scripts/tune_due.py"` every period. On `DUE` complete sections 1 and 2 of `references/tune.md` and include them in step 6. On `NOT_DUE` skip them. These are script output literals. If the user asks only to evaluate or improve the retrospective, use the reference directly. Log completed evaluations with `## <date> (<year>-W<week> 评估)`. Keep the literal Chinese suffix " 评估" — scripts/tune_due.py matches it.
 
-- **范围是本机所有项目**，包括各仓库的分支、worktree 和临时目录里的会话。开始前告知用户扫描范围。报告可能包含消息原文、命令、路径和资源标识。只把归因所需的片段带入模型上下文，先遮掉凭证和与任务无关的身份信息。复盘产物留在个人目录。
-- **指标**：`python3 -I "$WR/scripts/scan.py" --since <起点> --until <终点>`。窗口从上期的 `until`
-  接着算（见 `metrics.jsonl` 最后一行），不要固定从周一起，否则两期之间的会话没人看；`--until` 写明，重跑才得到同样的数。
-  默认按终点所在的 ISO 周在 `$AGENT_RETRO_DIR` 下写报告，可用 `--out` 指定仓库外的目录（指向 rstack 仓库内会直接报错）。先看 `metrics.json` 的 `coverage`，确认本周用过的仓库和 worktree 都在里面。关注这几项：
-  - `intervention_correction`、`intervention_observability`：用户纠正、追问进度或卡顿；
-  - `empty_confirm`：agent 停下来问、用户只回一句「提交吧」「好的」。多了说明它在不该停的地方停；
-  - `self_correction`；
-  - `help_lookup`、`denied`、`tool_error`（细分见 `error_kinds`）；
-  - `flows`：高频高成本流程，不看成败。`top` 按领域给出流程实例数、会话数、平均 / 最大步数、耗时、`--help` 次数和专用工具采用率
-    `tool_share`；`repeated_entities` 是跨 3 个以上会话反复手写的 ID / 坐标；`adhoc_wrappers` 是临时手写的接口包装脚本。
-    领域表在 `config.json` 的 `domains`，表外的命令按「程序 子命令」自动成族；表外的族连续两期排进前列，就补进 `domains`（有专用工具的写上工具正则）；
-  - `lead`：`agent-lead` 委派效果与效率。含按任务聚合的一次通过率、最终通过率、手修数、返工原因 `causes`（`brief` / `env` / `capability` / `right_stop`）与契约缺口 `gaps`（具体缺了哪条规则见 `gap_details`），按阶段（`by_stage`）和按 Lead 模型（`by_lead`，便于对比不同主力模型做 Lead 的契约质量）拆分；往期首派、本期又返工的任务 `reopened`（任务按首轮归期，跨期返工只在这里出现，说明往期记的一次通过不可靠）；独立评审与代码审查的采纳率和漏报（`reviews`）；执行摩擦（环境类失败 `env_failures` 与最慢轮次）；三端主会话与派发的 token 外移占比 `dispatch_input_share`；未调 `ledger.py note` 记结论的 `unscored`，以及累计只读 ≥60 次却全程 0 次派发的疑似漏派主会话 `timing.missed_heavy`；
-    从 v11 起看 `efficiency.parallelism` 和 `timing.fanout`。前者用本期开始的派发轮次及其完整耗时，按阶段、Lead 和全局统计有效并发（总耗时 / 总忙时间）、并行时间占比（并发至少为 2 的时间 / 总忙时间）和峰值。重叠轮次用严格大于 2 秒的交集，按阶段或按 Lead 的行只跟组内比较，`all` 跨组比较。后者按单个主会话内的规划回合统计，扇出率是同回合派发至少两路的回合数占有派发的回合数，供核对多路侦察是否一次发出。台账中的墙钟重叠也可能来自不同会话。
-    扇出按独立工具调用计数，同一条 shell 调用串联多个派发时只计一次。Lead 归属取派发时的模型。
-  - `skills`：技能盘点。对照本机技能清单（各宿主的个人技能、插件、同步技能、本期覆盖仓库里的 `.claude/skills` / `.agents/skills`）
-    按会话计数，分宿主、点名 / 自动、每周；`corrected_after_auto` 是自动加载后下一条用户消息就是纠正的次数；附 `co_used`（同会话共现）、
-    `similar_descriptions` 和 `candidates`（停用插件、清除、改描述、收窄描述、缩短描述、合并?）。候选只是提示：逐条看描述、正文和相关会话
-    再决定，进第 6 步「技能盘点」组。`unlisted` 是清单外出现的名字，装在非标准目录的技能补进 `agent-retro.json` 的 `skill_dirs`，
-    改过名的写进 `skill_aliases`；
-  - `hook_hits`：各规则的命中次数和豁免次数。已安装 Hook 时，扫描前先用 `python3 -I <仓库>/hooks/pretool_guard.py --selftests`
-    列出当前生效规则的 `selftest` 命令，再用 Bash 工具逐条跑，应当被拦，扫描里出现 `<rule>:selftest`；没被拦或没记上，先修 hook 再看命中数。自测正常、连续 3 期零真实命中的规则，提议删除。
+## 2. Collect Data
 
-  复盘会话（用 `/agent-retro` 发起，或执行过扫描、回放脚本的）从发起那一刻起不计入，之前的正常开发照常统计，
-  列在 `excluded_retro_sessions`（`会话@截止时间`）。
-  agy 会话以 `ag:` 标识，子代理会话（`nesting_depth > 0`，是主会话派出去的）不计，个数在 `excluded_agy_subagents`；
-  `sessions.agy` 为 0 而本期用过 agy 时，检查 brain 目录是否在默认的 `${GEMINI_HOME:-~/.gemini}/*/brain` 之外，
-  在 `agent-retro.json` 的 `agy_brain_dirs` 或 `AGY_BRAIN_DIRS` 里补上。
-- **介入以人工判读为准**：正则只是预标注，漏得多。通读 `turns.tsv`（窗口内所有短的用户消息），把纠正、追问、空确认挑出来，
-  没标签的也要看；`retro.md` 里记判读后的数。预标注漏掉的说法补进 `agent-retro.json` 的 `user_corr` / `user_obs` / `empty_ok`
-  （和内置正则按「或」合并）；只有换个环境也成立的通用说法才改 `scan.py` 的内置正则。
-- **其他数据源**：用了扫描脚本没覆盖的 agent（没有本地会话记录的），本期用它做过开发时才去它的界面或 API 补介入。
-- **记忆体检**：检查所有记忆目录（软链的只算一次）：超长的索引行和文件、需求已收尾却还在索引里的条目、引用已失效的东西、互相矛盾或重复的条目。
+- Tell the user that the scan covers all local projects, including branches, worktrees, and temporary directories. Reports can include original messages, commands, paths, and resource IDs. Bring only excerpts needed for attribution into model context and redact credentials and unrelated identities first. Keep outputs private.
+- For English sessions, copy the example `config.example.json` to `$RSTACK_HOME/config/agent-retro.json` and adapt the English `user_corr`, `user_obs`, and `empty_ok` patterns to avoid undercounting interventions. Assistant self-corrections still use a built-in Chinese pattern.
+- If the current harness has live hooks installed, list the tests with `python3 -I <repository>/hooks/pretool_guard.py --selftests`. Run each test command separately through Claude Code's `Bash` or Antigravity's `run_command`. Each command should be blocked. Run the tests before setting `--until` and invoking `scan.py` so the hits fall inside the scan window. In Codex or another harness without live hooks, record the result as unverified or verify from a supported harness.
+- Run `python3 -I "$WR/scripts/scan.py" --since <start> --until <end>`. Use the previous `until` from the last `metrics.jsonl` line as the next start and give an explicit end for reproducibility. The default output uses the endpoint's ISO week. `--out` may designate a directory outside rstack. Check `metrics.json` `coverage` for all repositories and worktrees used this week.
+- Inspect `intervention_correction`, `intervention_observability`, `empty_confirm` (a bare approval to an unnecessary stop), `self_correction`, `help_lookup`, `denied`, and `tool_error` with `error_kinds`.
+- `flows.top` reports workflow instance and session counts, average and maximum steps, elapsed time, help lookups, and dedicated tool adoption (`tool_share`). `repeated_entities` identifies manually repeated IDs or coordinates seen in at least three sessions, and `adhoc_wrappers` identifies temporary API wrappers. Unlisted commands group by program and subcommand. Add groups that rank highly in two consecutive periods to the configured `domains`, with a tool regex when applicable.
+- `lead` aggregates first-pass and eventual success, hand fixes, `causes` (`brief`, `env`, `capability`, `right_stop`), `gaps` and `gap_details`. Compare `by_stage` and `by_lead`. `reopened` catches first dispatches from past periods reworked this period and qualifies earlier first-pass scores. Check `reviews` adoption and misses, `efficiency.env_failures` and slow rounds, three-harness `dispatch_input_share`, `unscored` rounds missing `ledger.py note`, and `timing.missed_heavy` sessions with at least 60 reads and zero dispatches.
+- From v11, `efficiency.parallelism` uses rounds starting within the period and their full durations. Compare effective concurrency (total duration divided by total busy time), parallel-time share (at least two concurrent jobs), and peak. Overlap must exceed two seconds. Stage and Lead rows compare within groups and `all` spans groups. `timing.fanout` counts planning turns in a single main session with at least two dispatch calls divided by all turns with dispatch. Multiple dispatches in one shell tool call count once. Wall-clock overlap can come from different sessions. Lead attribution uses the dispatch-time model.
+- `skills` inventories personal, plugin, synced, and repository skills under `.claude/skills` and `.agents/skills`. Compare sessions by harness, explicit or automatic trigger, and week. `corrected_after_auto` counts corrections on the first user message after automatic loading. Verify `co_used`, `similar_descriptions`, and candidates to disable, remove, rewrite, narrow, shorten, or merge by reading their descriptions, bodies, and relevant sessions. Put verified proposals in step 6. Resolve `unlisted` via `skill_dirs` and old names via `skill_aliases` in `agent-retro.json`.
+- In `hook_hits`, check each rule's hits and overrides. Each installed rule's self-test should appear as `<rule>:selftest`. When tests ran through installed live hooks within the scan window, investigate any unblocked command or missing self-test hit before interpreting real hits. Suggest dropping rules after three periods with zero real hits and passing self-tests.
+- Retrospective activity from the invocation or scan/replay onward is excluded and listed under `excluded_retro_sessions` as session and cutoff. Earlier development in that session still counts. agy sessions have an `ag:` prefix and child sessions with `nesting_depth > 0` are excluded in `excluded_agy_subagents`. If `sessions.agy` is zero despite use, check outside `${GEMINI_HOME:-~/.gemini}/*/brain` and add paths through `agy_brain_dirs` or `AGY_BRAIN_DIRS`.
+- Read all short user messages in `turns.tsv`, including untagged ones. Record manually verified counts in `retro.md`. Add missing local phrases to `user_corr`, `user_obs`, or `empty_ok` in `agent-retro.json`. These are ORed with built-in patterns. Change built-ins only for generally applicable patterns. Use the UI or API of uncovered agents only if used for development this period.
+- Check all memory directories once after resolving symlinks, looking for oversized indexes and files, completed work still indexed, broken references, duplicates, and contradictions.
 
-## 3. 找失败点
+## 3. Find Failure Points
 
-把指标样本和会话合起来，列出本周的失败点：用户介入、自我更正、无效震荡（同一类调用反复失败或来回切换）、步数明显偏多的任务。
-同一根因的多个失败点合并成一条。
+Combine samples and sessions to identify interventions, self-corrections, repeated failing calls or switching back and forth, and tasks with excess steps. Group by root cause.
 
-**委派漏派与高频返工也算失败点**：看 `lead` 的四处信号——（1）`timing.missed_heavy` 里的长读未派主会话（用 `turn.py` 看开头为什么没走 `agent-lead`：是描述没触发、专项技能抢了入口，还是某类 Lead 模型倾向自己干到底）；（2）`causes.brief` 集中的同类 `gaps`，按 `gap_details` 的原文归纳缺口落在哪类规则（说明契约模板或前置核查缺护栏）；（3）`efficiency.env_failures` 持续出现（说明 `dispatch.sh` 沙箱或凭证放行缺口）；（4）`unscored` 非空（派完漏跑 `ledger.py note`）。
+- Use `turn.py` to investigate missed dispatches in `timing.missed_heavy`. Look for descriptions that failed to trigger, specialized skills taking precedence, or Lead models that tend to work alone. Group `causes.brief` by the actual rules in `gap_details`. Look at persistent `efficiency.env_failures` for sandbox or credential gaps and `unscored` for missing ledger notes.
+- Sample `long_solo_recon` for separable inquiries and compare turn-level fan-out. Check `serial_multi_exec` and `wide_solo_exec` for avoidable waits and check data dependencies, shared files, and validation resources. Implementation concurrency has no hard target.
+- Inspect `flows.top` for at least five instances averaging at least four steps, and see whether the previous period agrees. Read the most expensive sample with `turn.py` and identify repeated steps, available tools or cheat sheets, and whether low `tool_share` reflects poor discoverability or inadequate tools. Classify the former as perception and the latter as action.
 
-**抽查疑似错失并行的样本**。用 `long_solo_recon` 回看长时间单路侦察是否包含可独立调查的切面，结合主会话的同回合扇出判断规则是否执行。用 `serial_multi_exec` 和 `wide_solo_exec` 查找相邻独立施工和跨模块长轮次的等待来源，核对数据依赖、共享文件与验证资源。施工并行度是客观基线和瓶颈线索，正常的单需求流水线允许串行，施工并发率没有硬性验收门槛。
+## 4. Attribute the Turning Point
 
-**高频高成本流程也算失败点**，即使没出错、没人纠正：看 `flows.top` 里实例 ≥5 且平均步数 ≥4 的领域，再和上期 `flows` 比是否稳定。
-每个候选用 `samples.md` 给的最费步的一次加 `turn.py` 看一条完整轨迹，回答三个问题：这些步骤里哪些是每次都在重复拼的；
-现有工具（你的技能脚本、CLI 速查技能、仓库里的 `.agents/skills`）能不能覆盖；有工具却没被用上的（`tool_share` 低），
-是入口问题（agent 看不到）还是工具本身不够用。归到动作层；入口问题归感知层。
+Batch `python3 -I "$WR/scripts/turn.py" '<session>|<month-day time>|<keyword>' ...` to see the previous user message, tool calls, and final assistant text. The output is truncated. Delegate full-length traces if necessary under shared delegation instructions and request only the completed four questions.
 
-## 4. 拐点归因
+1. Locate the first departure from the optimal path or the first repeated ineffective action.
+2. Reconstruct what the agent could see at that moment. Identify missing information, noise, or misleading signals.
+3. Record what happened versus what was expected, why the wrong choice seemed reasonable, which environment component should surface the signal automatically, and how a replay will show the same task converging without a reminder.
 
-先用 `python3 -I "$WR/scripts/turn.py" '<会话标识>|<月-日 时:分>|<关键词>' ...` 批量看每次介入之前那一回合：上一条用户消息、工具调用、
-agent 最后一段话。一次可以传多个，输出是截短的，多数失败点看这个就能填四问卡。
+## 5. Choose a Fix
 
-轨迹长、要逐步看才能找到拐点的（无效震荡、步数偏多的任务），再单独派出去读，只回传一张四问卡，主会话的上下文就不会因为读轨迹而膨胀。
-派给谁按全局委派约定（例如 `agent-lead`）。归因要做的：
-
-1. **定位拐点**：`turn.py` 不够时看完整轨迹，找到第一次偏离最优路径的那一步，以及开始无效震荡的位置。
-2. **快照第一视角**：只看拐点那一刻 agent 窗口里实际有什么，判断属于哪种情况：
-   - 缺信息：关键约束在它没读到的地方，或者输出被截断了；
-   - 脏信息：大段无关输出挤掉了重要内容；
-   - 假信号：失败的操作看起来像成功，或报错有误导性。
-3. **填四问卡**：
-   - 现象：第几步做了 A，期望是 B；
-   - 归因：那一刻缺了什么、多了什么，让 A 看起来比 B 合理；
-   - 下沉：如果没人提醒，哪个环境组件应该在那一刻自动把信号喂给它；
-   - 验收：补丁打上后，怎么证明同样的任务不靠人就能收敛。
-
-## 5. 分诊与选药
-
-每条发现必须归入一个桶，再按「动态优先」选落地方式：
-
-| 桶 | 症状 | 动态补丁（优先） | 静态补丁（做不成动态时） |
+| Layer | Symptoms | Dynamic fix (preferred) | Static fallback |
 |---|---|---|---|
-| 感知层 | 不知道规则、找不到入口、被噪音淹没 | 前置检查脚本一次输出关键事实；输出截断和过滤 | 入口地图、分层披露：全局约定、技能描述、状态记忆 |
-| 动作层 | 工具不会用、参数总错、多步连招繁琐 | 把高频多步操作封装成一个脚本或工具；收紧参数 | 技能里的已验证写法（CLI 速查技能） |
-| 反馈层 | 走错了自己不知道、报错看不懂、最后才爆雷 | PreToolUse hook 拦截（规则见仓库 `hooks/README.md`）、报错包装成「报错 + 修复提示」、前置检查 | feedback / reference 记忆 |
+| Perception | Rules or entry points hard to find, noisy output | Preflight facts, output filtering and truncation | Entry map, layered instructions, descriptions, memory |
+| Action | Difficult tools or parameters, repetitive multi-step work | Wrap repeated operations in a script or tool and constrain arguments | Verified CLI examples |
+| Feedback | Unnoticed mistakes, confusing errors, late failures | PreToolUse guard (repository `hooks/README.md`), actionable error messages, preflight | `feedback` or `reference` memory |
 
-- hook 只有 Claude Code 执行。会影响 Codex 等其他 agent 的问题，优先做成脚本。
-- 新增或修改 hook 规则前，用最近一周的全部 Bash 命令回放一遍，确认只命中该拦的。
-- 记忆失修：精简、归档、合并或删除；流水账移到笔记。
-- 用户自己的使用习惯（例如超长线程）只提建议，不落地。
+Prefer scripts for fixes that need to reach hosts such as Codex where the hook is unavailable. Replay a week's Bash commands before adding or editing hook rules. Trim, archive, merge, or delete stale memory as appropriate and move chronological notes out of memory. Suggest changes to user habits without applying them.
 
-## 6. 给用户确认
+## 6. Obtain User Confirmation
 
-用一张表给出每条发现：四问卡摘要、所属的桶、补丁是动态还是静态、落地位置、怎么验收（指标和回放题）。**每期最多提 5 条补丁**，
-按「预估收益 × 能用上的把握」综合排序：收益是每周预估省下的步数或介入次数（看连续两期是否稳定），把握看补丁挂在哪个入口
-（命令执行时的 hook / 常驻的全局约定和技能描述 > 技能正文），两项都写进表里；其余发现写进 `retro.md` 的「观察」，不进确认表，
-之后反复出现再升级成补丁。用户逐条采纳、修改或驳回。不要先改再问。本期到期评估了复盘本身的，评估结论和调整方案在表里单列一组
-「复盘本身」，同样逐条确认后才改。技能盘点的处理建议（停用、删除、改描述、合并）也单列一组「技能盘点」，不占 5 条补丁的名额，每期最多列 5 条，
-同样逐条确认；仓库级技能和插件只提建议。
+For each proposal list the four-question summary, layer, dynamic or static fix, location, metrics, and replay cases. Present at most five patches ranked by estimated weekly savings (steps or interventions, stable across two periods) times likelihood of use. Include both factors. Hooks, always-present instructions, and descriptions are more discoverable than skill bodies. Keep other findings in `retro.md` observations and promote them if they recur.
 
-不用等确认、直接做完再汇报的只有这几类：复盘记录和指标（`retro.md`、`metrics.jsonl`、台账回填）、扫描脚本的口径修正、
-记忆里的事实性错误或缺漏。hook、全局约定、技能的行为、删除或归档记忆，都要先确认。
+Wait for item-by-item adoption, modification, or rejection before edits. Include due retrospective tuning and skill inventory proposals in separate groups. Inventory has a separate cap of five, requires confirmation, and is advisory for repository skills and plugins. Changes allowed before approval are reporting and metric updates, ledger follow-up, scan-definition corrections, and factual memory corrections or omissions. Wait for confirmation on hooks, shared instructions, skill behavior, and memory deletion or archiving. Log user changes already made for next-period verification without proposing them again.
 
-本周用户已经自己处理掉的问题（改了约定、修了技能），列进发现并标「已处理」，记入台账等下期验证，不再重复提补丁。
+## 7. Apply, Write Replay Cases, and Verify
 
-## 7. 落地、写回放题、验证
+- Scope changes to the personal environment: hooks, scripts, skills, shared instructions, memory, and reports. Give advice only for business code and team `AGENTS.md` or `.agents/` files.
+- Keep private patterns, guards, local dispatch constraints, examples, IDs, and paths under `$RSTACK_HOME`. Public changes carry reusable mechanisms and fixes. Run `bash scripts/check_public.sh` before committing public changes and move private content to private storage or generalize it. Edit the source file shared via symlinks for global instructions. Before deleting memory, check for inbound `[[...]]` links.
+- Write at least one read-only replay per adopted finding in `$AGENT_RETRO_DIR/replays/` using `replays/examples/`. Set a clear `prompt`, a one-sentence `expected`, and an origin. Pin a commit or snapshot. Rewrite production writes into requests for steps only. Remove credentials and unrelated private details before sending prompts and expected answers to models.
+- Run `python3 -I "$WR/scripts/replay.py" --out <period-directory> --only <case-ids>`. A new read-only Codex session answers and a separate read-only Codex session instructed not to use tools judges. Manually inspect answers. Execution or judging errors are unjudged. Diagnose and retry those. Return to triage when the fix fails the replay.
+- Replay cases associated with this period's changes and previous failures. Set `paused` with a reason for repeatable environment failures and remove it once fixed.
 
-- 只改个人环境：hook、脚本、技能、全局约定、记忆、复盘记录。业务代码，以及团队仓库里的 `AGENTS.md` 和 `.agents/`，只在报告里提建议。
-- 落地位置先分公开和私有：
-  - **私有**（`$RSTACK_HOME`，不进仓库）：只对你的环境成立的东西——守卫规则（`config/guard_rules.json`）、扫描配置和补充正则（`config/agent-retro.json`）、
-    派发信封的本机红线（`config/envelope.local.md`）、具体事例、内部 ID、路径。
-  - **公开**（rstack 仓库）：换个环境也成立的通用机制和 bug 修复，写法里不带具体事例。提交前必须跑 `bash scripts/check_public.sh`
-    （pre-commit hook 也会跑），不通过就把内容挪进 `$RSTACK_HOME` 或改写成通用说法。
-  - 全局约定改那份被链接到各 agent 的源文件；记忆删除某条之前，先确认没有别的记忆用 `[[...]]` 链接它。
-- 每条采纳的发现，至少写一道**只读**回放题，放进 `$AGENT_RETRO_DIR/replays/`（格式见本技能的 `replays/examples/`）。题面和标准结论会发送给模型，先移除凭证和无关隐私。题目要求：
-  - 写清 `prompt`、一句标准结论 `expected` 和来源；
-  - 钉住固定的提交或快照，不依赖会变化的实时状态；
-  - 涉及线上写操作的任务，改写成「只说步骤」的问法。
-- **反事实重放**：`python3 -I "$WR/scripts/replay.py" --out <本期目录> --only <相关题号>`。这会新开只读 Codex 会话作答，
-  再让一次不带工具的 Codex 调用对照标准结论判分。判分只是初筛，要人工复核回答。运行或裁判出错时结果为未判定，排查后重跑。没通过就回到第 5 步重新分诊，不要只调措辞。
-- 每周只重放本期改动相关的题，加上上期没通过的题，不必全量跑。因环境原因稳定失败的题加 `paused` 字段写明原因，
-  `replay.py` 会跳过；环境修好后删掉字段恢复。
+## 8. Record and Report
 
-## 8. 记账与汇报
-
-- `retro.md`：发现（含四问卡摘要）、委派效果与效率小结（各 Lead 模型一次通过率、契约缺口、token 外移占比与漏派）、改动（标明动态或静态）、回放结果、用户决定（包括被驳回的和理由）、记忆体检前后的索引大小。
-- `metrics.json` 加上 `week` 字段，追加到 `metrics.jsonl`。落地了流程类补丁的，下期回填时比对应领域的平均步数和 `tool_share`。
-- 委派小结同时记录侦察有效并发、同回合扇出和规则验收样本，以及施工并行基线和已核实的瓶颈。记录派发轮次与回合数，便于下期判断样本是否足够。
-- `$AGENT_RETRO_DIR/ledger/changes.md`：每条改动一行，写明动态或静态、判断指标、回放题号，状态填「待验证」；被驳回的也记一行。
-- 简短汇报：上期改动的效果、本期主要发现、落地了什么、回放通过率、需要用户自己做的事；本期评估过复盘本身的，加一句评估结论。
+- Write `retro.md` with findings, four-question summaries, Lead first-pass rates, contract gaps, token offloading and missed dispatches, changes by type, replay outcomes, user decisions and rejection reasons, and memory index sizes before and after.
+- Add `week` to `metrics.json` and append it to `metrics.jsonl`. Compare affected flows' average steps and `tool_share` next period. Record `METRICS_VERSION` when scan definitions change.
+- Record effective recon concurrency, turn-level fan-out, samples supporting acceptance, implementation concurrency baseline, verified bottlenecks, and dispatch and planning turn counts.
+- Add one row per change to `$AGENT_RETRO_DIR/ledger/changes.md` with dynamic/static type, metric, replay ID, and `待验证` (pending verification, the literal used in existing ledgers). Include rejected changes.
+- Summarize last period's outcomes, this period's findings, applied fixes, replay pass rate, items the user needs to handle, and any retrospective evaluation result.

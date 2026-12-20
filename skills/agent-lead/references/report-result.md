@@ -1,8 +1,10 @@
-## 汇报（中文）
+## Report
 
-报告完整写在最后一条回复正文里（不创建宿主 artifact 只回一个链接）。
+Write the report in the same language as the brief (e.g., Chinese if the brief is in Chinese, English if in English).
 
-- 结论：逐条对应契约里的问题。
-- 证据：`文件:行` 或命令 + 关键输出原文。
-- 发现的取舍点：需要我或用户拍板的地方，没有就写「无」。
-- 未验证的假设 / 推测：单列，说明为什么没验证。
+Put the full report in your final reply. A link to a host artifact alone is insufficient.
+
+- Conclusions addressing each question in the contract.
+- Evidence as `file:line` or commands and their key output verbatim.
+- Trade-offs that require a decision from the Lead or user. Write “None” if there are none.
+- List unverified assumptions and conjectures separately and explain why each remains unverified.

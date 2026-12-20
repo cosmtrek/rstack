@@ -1,11 +1,16 @@
 __pycache__/
 *.pyc
 
-# 私有配置和本地覆盖层：真正的配置在 $RSTACK_HOME/config/（默认 ~/.rstack），仓库里只放 *.example.*
+# Private configs and local overrides live in $RSTACK_HOME/config/ (default ~/.rstack). Keep only *.example.* here.
+skills/agent-lead/config.json
 skills/agent-retro/config.json
+**/agent-lead.json
+**/agent-retro.json
+**/guard_rules.json
+**/denylist.txt
 *.local.*
 
-# 复盘产物和运行日志：只该出现在 $RSTACK_HOME/agent-retro、$RSTACK_HOME/state，误写进仓库也不要提交
+# Retrospective output and logs belong in $RSTACK_HOME/agent-retro or $RSTACK_HOME/state.
 **/metrics.json
 **/metrics.jsonl
 **/turns.tsv
@@ -21,7 +26,7 @@ skills/agent-retro/config.json
 skills/agent-retro/replays/*.json
 !skills/agent-retro/replays/examples/*.json
 
-# agent-memory 的私有配置、Git 树、对账状态和预算
+# Private agent-memory config, Git tree, reconciliation state, and budgets
 skills/agent-memory/config.json
 **/agent-memory.json
 **/memory-budget.json

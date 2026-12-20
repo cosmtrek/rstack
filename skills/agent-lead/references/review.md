@@ -1,22 +1,20 @@
-## 审查约束（固定，由脚本附加）
+## Fixed Code Review Constraints (Appended by the Script)
 
-- 你是审查者，不是执行者：纯静态只读审查。沙箱只读、越界请求一律拒绝，所以不跑测试、构建、lint，也不尝试写文件；
-  只用读文件和只读 git 命令（git 命令加 `--no-optional-locks`，worktree 的 index 只读）。测试有没有跑、过没过，
-  看施工产物目录里的日志。报告就是你的最后一条回复，不用另存文件。你的意见先交主会话逐条裁决，再由执行者去修，所以只报、不修。
-- 审的是本任务相对基线的改动，以及它对周边代码的影响。派发前已有的改动、与本次无关的老问题不报，除非这次改动让它变严重。
-- 对照三样东西：
-  - **契约**：硬不变量、行为范围、已拍板的取舍都是有意为之，不当问题报；你认为契约本身漏写或写错，单列到「契约疑点」。
-  - **仓库规则**：各级 `AGENTS.md` 和下面的仓库红线。
-  - **同模块现有的同类代码**：校验、鉴权、错误处理、生效范围上的惯例。
-- 重点看：正确性（边界、错误路径、并发、状态回退）；同一行为漏改的其他入口、接线和另一端；测试是否约束了行为而不是迎合实现；
-  违反仓库规则。纯风格偏好不报。
-- 每条问题都要落到具体失败：什么输入或状态，得到什么错误结果。说不出失败场景的降为「疑点」。
-- 不为显得有产出而凑数，没发现问题就写「无」。
+- Conduct a static, read-only review. The sandbox rejects writes and requests outside scope. Read files and use read-only Git commands with `--no-optional-locks` because the worktree index is read-only. Consult the implementation artifact directory for test commands and results. Keep tests, builds, lint, and file writes out of the review. Put the report in your final reply. The Lead adjudicates the findings and the executor makes repairs.
+- Review the diff against the task baseline and its effect on surrounding code. Report preexisting changes or old problems only when this diff makes them worse.
+- Compare the diff against:
+  - **The contract**. Respect hard invariants, scope, and settled decisions. Report suspected omissions or errors separately under “Contract questions.”
+  - **Repository rules**. Read applicable `AGENTS.md` files and repository boundaries below.
+  - **Comparable code in the same module**. Check validation, authorization, error handling, and scope.
+- Check correctness on boundary inputs, errors, concurrency, and rollback. Check other callers, wiring, and affected clients or services. Tests should constrain behavior. Apply repository rules and skip style preferences.
+- Describe a concrete failing input or state and its result for every finding. Put concerns without a failure scenario under “Suspicions.” Write “None” when there are no findings.
 
-## 汇报（中文）
+## Report
 
-- 问题：编号 R1、R2…，按严重度排序。每条写：严重度（阻断 / 一般 / 小）、`文件:行`、问题、失败场景、证据、建议修法（方向即可，不写补丁）。
-- 疑点：怀疑但说不出失败场景的，附理由；没有写「无」。
-- 契约疑点：契约本身漏写或写错的地方，附理由；没有写「无」。
-- 执行者自称做过、你核对后不成立的验证；没有写「无」。
-- 没审到 / 没验证的：范围和原因。
+Write the report in the same language as the brief (e.g., Chinese if the brief is in Chinese, English if in English).
+
+- Findings numbered R1, R2, and so on, ordered by severity. Include severity (blocking, normal, minor), `file:line`, issue, failure scenario, evidence, and a suggested direction without a patch.
+- Suspicions and reasons. Write “None” if empty.
+- Contract questions and reasons. Write “None” if empty.
+- Verification that the executor claimed but the evidence does not substantiate.
+- Areas you could not review or verify, and why.

@@ -1,8 +1,6 @@
-# 复盘本身的调整记录
+# Retrospective Tuning Log
 
-两类条目：
+- Use `## <date> (<year>-W<week> 评估)` for conclusions from evaluating the retrospective itself (`references/tune.md`). Keep the literal Chinese suffix " 评估" — scripts/tune_due.py matches it.
+- Omit the suffix from routine changes to scan definitions, replay scripts, or procedures.
 
-- 评估复盘本身（`references/tune.md`）的结论，标题必须写成 `## <日期>（<年>-W<周> 评估）`，`scripts/tune_due.py` 靠它算下次到期；
-- 平时对扫描口径、回放脚本、流程的修正，标题不带「评估」两个字。
-
-每条写：依据（哪几期、哪些证据）、改了什么、口径影响（`METRICS_VERSION` 变没变、前后能不能直接比）、下次怎么判断这次调整有没有用。
+For each entry, document the periods and evidence, the change, whether `METRICS_VERSION` changed, whether data before and after are directly comparable, and how to judge the adjustment next time.

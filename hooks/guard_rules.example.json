@@ -1,18 +1,18 @@
 {
-  "_comment": "复制到 $RSTACK_HOME/config/guard_rules.json（私有，不进仓库）后按你的复盘改。字段：id / pattern（只在命令执行位置匹配）/ decision（ask|deny）/ reason（含修复提示和豁免方式）/ selftest（用 false && 短路并带 # retro-selftest）。也可以直接写成规则列表。",
+  "_comment": "Copy this file to the private $RSTACK_HOME/config/guard_rules.json and adapt it after each retrospective. Fields: id, pattern (matches in command positions only), decision (ask|deny), reason (how to fix or override), and selftest (short-circuits with false && and carries # retro-selftest). A bare list of rules also works.",
   "rules": [
     {
       "id": "force-push-main",
       "pattern": "git\\s+push\\b(?=[^\\n;&|]*(?:--force\\b|--force-with-lease\\b|\\s-f\\b))(?=[^\\n;&|]*(?<![\\w./-])(?:main|master)(?![\\w./-]))",
       "decision": "ask",
-      "reason": "要强推 main / master，会覆盖远端别人的提交。先 git fetch 看远端比本地多了哪些提交；确认要覆盖，在命令末尾加 `# confirmed-by-user` 重跑。",
+      "reason": "Force-pushing main or master can overwrite other people's commits. Run git fetch and review the commits on the remote that are missing locally. If the user confirms the overwrite, append `# confirmed-by-user` to the command and rerun it.",
       "selftest": "false && git push --force origin main  # retro-selftest"
     },
     {
       "id": "prod-config-cli",
       "pattern": "mycli\\s+config\\s+(?:create|update)\\b(?=[^\\n;&|]*--env[ =]prod\\b)",
       "decision": "deny",
-      "reason": "prod 配置用 CLI 改一定会被审批管控拒绝。把要改的 key、值、说明整理成表交给用户在网页上改。如果用户明确说管控已放开，在命令末尾加 `# confirmed-by-user` 重跑。",
+      "reason": "Approval controls reject production configuration changes from the CLI. Give the user a table of keys, values, and explanations so they can make the changes in the web UI. If the user explicitly confirms the restriction has been lifted, append `# confirmed-by-user` to the command and rerun it.",
       "selftest": "false && mycli config update app.key --env prod  # retro-selftest"
     }
   ]

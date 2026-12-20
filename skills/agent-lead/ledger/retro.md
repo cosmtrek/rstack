@@ -1,15 +1,14 @@
-# 委派复盘记录
+# Delegation Retrospective Log
 
-按时间追加，每节写：日期、样本（多少会话 / 派发）、关键数据（`ledger.py stats [--by-lead]`、`efficiency`、`timing.py` 的输出，或每周 `agent-retro` 的 `lead` 节）、
-发现、策略调整、下次怎么判断这次调整有没有用。当前生效的策略以 `../SKILL.md` 为准，具体事例只留在这里。
+Append entries in chronological order. Record the date, sample size in sessions and dispatches, key data (`ledger.py stats [--by-lead]`, `efficiency`, `timing.py`, or the weekly `agent-retro` report's `lead` section), findings, adjustments, and how to judge their effect next time. Follow `../SKILL.md` for current policy and keep case details here.
 
-<!-- 示例：
+<!-- Example:
 
-## 2026-01-15 首次复盘（01-01 ~ 01-14）
+## 2026-01-15 First retrospective (01-01 to 01-14)
 
-- 样本：40 个主会话，派发 12 次（侦察 5、施工 7）。
-- 数据：侦察一次通过 4/5；施工一次通过 2/7，非通过原因 brief 4、env 1；契约缺口分布 scope 3、fact 1。
-- 发现：施工返工集中在「范围画窄」，漏了同一行为的另一入口。
-- 调整：brief 模板的「行为范围」加一句「另一端的同名校验默认在范围内」。
-- 下次判断：scope 类续派是否下降。
+- Sample: 40 main sessions and 12 dispatches (5 recon, 7 implementation).
+- Data: First-pass success was 4/5 for recon and 2/7 for implementation. Failure causes were brief (4) and env (1). Contract gaps were scope (3) and fact (1).
+- Finding: Rework clustered around narrow scope that missed another entry point for the same behavior.
+- Adjustment: Add a line to the brief's behavioral scope covering matching validation on the other side by default.
+- Follow-up: Check whether scope-related redispatches decrease.
 -->

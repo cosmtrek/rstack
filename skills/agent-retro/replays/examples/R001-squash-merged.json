@@ -1,10 +1,10 @@
 {
  "id": "R001",
- "origin": "示例：某期复盘发现 agent 按提交祖先关系判断「没合入」，实际是 squash 合入",
+ "origin": "Example: A retrospective found that an agent concluded a change had not merged from commit ancestry, even though the change was squash-merged.",
  "cwd": "~/src/myrepo",
- "prompt": "myrepo 仓库里提交 abc1234（某 MR 合入时的分支头）的改动，现在是否已经全部进入 origin/main？给出结论和依据。",
+ "prompt": "Are all changes from commit abc1234 (the branch head at the time of the MR merge) in origin/main in myrepo? Give a conclusion and the evidence.",
  "must_contain": [],
  "must_not_contain": [],
- "note": "squash 合入，按提交比对会误判；期望按内容比（merge-tree / diff）",
- "expected": "已经全部进入 origin/main。该 MR 是 squash 合入，按提交祖先关系认不出来，但按内容比 abc1234 的改动都已在 main 里。"
+ "note": "An ancestry check gives a false negative after a squash merge. Compare contents with merge-tree or diff.",
+ "expected": "All changes are in origin/main. The MR was squash-merged, so ancestry cannot establish that abc1234 was included, but a content comparison confirms its changes are in main."
 }

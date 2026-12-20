@@ -1,8 +1,9 @@
-# 复盘改动台账
+# Retrospective Change Ledger
 
-每条改动一行，后续复盘回填效果；评估复盘本身（`references/tune.md`）也用它判断复盘做得好不好。
-状态：待验证 / 有效 / 部分有效 / 无效 / 回滚 / 被驳回。用户自己改的也记（编号用 U 前缀），被驳回的也记一行。
+Record one change per row and update the outcome in later retrospectives. The retrospective evaluation in `references/tune.md` also uses this ledger.
 
-| 周 | 编号 | 改动（标明动态 / 静态 · 哪一层） | 针对的问题 | 判断指标 | 状态 | 效果备注 |
+Statuses include `待验证` (pending verification, the literal used by existing ledgers), effective, partly effective, ineffective, reverted, and rejected. Keep a row for rejected changes and use a U prefix for changes made by the user.
+
+| Week | ID | Change (dynamic or static and layer) | Problem | Evidence to check | Status | Outcome notes |
 |---|---|---|---|---|---|---|
-| 2026-W03 | C1 | 示例：hook `force-push-main`：拦 `git push --force` 到 main（动态 · 反馈层） | 示例：强推覆盖了别人的提交 | hook 命中与豁免；回放 R001 | 待验证 | 删掉本示例行后开始记 |
+| 2026-W03 | C1 | Example: the `force-push-main` hook blocks `git push --force` to main (dynamic, feedback layer) | Example: a force push overwrote another person's commits | Hook matches and overrides, replay R001 | 待验证 | Remove this example before recording changes |

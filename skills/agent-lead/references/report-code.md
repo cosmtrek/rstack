@@ -1,7 +1,9 @@
-## 汇报（中文）
+## Report
 
-- 改了哪些文件、关键取舍、现场自决了哪些机械事实。
-- 契约缺口：契约没提、你按现有同类接口补上的规则，各附 `文件:行`；没有就写「无」。
-- 验收命令与输出原文。
-- 有意没做的事；发现但未处理的问题。
-- 未验证的假设 / 推测：单列。
+Write the report in the same language as the brief (e.g., Chinese if the brief is in Chinese, English if in English).
+
+- Changed files, key trade-offs, and mechanical details resolved during execution.
+- Contract gaps filled by following comparable interfaces. Cite each as `file:line`, or write “None.”
+- Acceptance commands and verbatim output.
+- Work intentionally omitted and issues found but left unresolved.
+- List unverified assumptions and conjectures separately.

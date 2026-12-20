@@ -1,0 +1,30 @@
+name: Checks
+
+'on': [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check bilingual documentation
+        run: python3 -B scripts/check_docs_i18n.py
+      - name: Check public content
+        run: bash scripts/check_public.sh --all
+      - name: Test agent-lead
+        run: python3 -IB -m unittest discover -s skills/agent-lead/tests
+      - name: Test agent-memory
+        run: |
+          mkdir -p "$RUNNER_TEMP/rstack-test"
+          TMPDIR="$RUNNER_TEMP/rstack-test" python3 -IB -m unittest discover -s skills/agent-memory/tests
+      - name: Check Bash syntax
+        run: |
+          bash -n install.sh
+          bash -n scripts/check_public.sh
+          bash -n skills/agent-lead/scripts/dispatch.sh

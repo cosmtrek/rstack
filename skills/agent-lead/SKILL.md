@@ -1,160 +1,105 @@
 ---
 name: agent-lead
-description: 主会话（Lead）只做规划、拍板、裁决和复核，把读得多、改得多的活通过 dispatch 脚本派给独立会话执行并默认记账。用户没提委派也要按三个时机主动加载：（1）接到任务估计要翻很多文件才能摸清现状（排查、盘点、读长方案、对比分支、跨模块找调用方），派侦察；（2）方案或修法已定、验收清楚要改代码跑测试，派施工；或发现自己已连读几十次还没读完，把剩余取证派出去；（3）讨论方案涉及未摸清的模块，开头先派侦察，边等边谈取舍。小修小查、对齐拍板、对外写操作自己做。复杂方案拍板前派异构模型族评审；施工交回按改动风险派独立只读审查。用户说 /agent-lead（原 /claude-lead，可带 recon= exec= review= design=）、「派出去」「交给 codex」「审查一下」「评审下方案」「找第二视角」「复盘下派发情况」时也用。
+description: Keep planning, decisions, adjudication, and verification in the Lead session. Dispatch read-heavy investigation, agreed implementation, and independent design or code review, with default ledger tracking. Trigger when a new task needs extensive reading, when a plan is ready to build or repeated reads are consuming the conversation, and at the start of a design discussion involving unfamiliar modules. Handle small fixes and external writes in the Lead. Also use for /agent-lead (formerly /claude-lead, with recon= exec= review= design=).
 ---
 
-# agent-lead：主会话当 Lead，契约派发与多模型制衡
+# agent-lead Contract-Based Delegation and Independent Review
 
-**原则：让模型发挥自己的智能，人只定约束。** 这里写的是判断依据和边界，不是操作步骤。
+Let the executor gather evidence and the Lead work out the decision with the user. Dispatch implementation once the plan is clear. The current thread is the Lead, whether it runs in Antigravity (agy), Codex, or Claude Code. No particular Lead model is required. Keep the default ledger enabled.
 
-**分工：执行者负责「看清楚」，我（当前主会话 Lead）负责「想清楚」；实现只在想清楚之后才派。** 主会话的上下文最贵，只用来思考和决策；
-执行者的上下文随便用，交回来的是精简结论。不论当前主线程跑在 Claude Code、Antigravity（agy）还是 Codex 里，也不绑定特定默认 Lead 模型——
-谁在当前线程与用户对话，谁就作为 Lead 模仿这套流程执行，且记账默认照常运行。
+`$DG` is the loaded skill's `scripts/` directory, usually one of `~/.claude/skills/agent-lead/scripts/`, `~/.codex/skills/agent-lead/scripts/`, or `~/.gemini/config/skills/agent-lead/scripts/`. `$RSTACK_HOME` defaults to `~/.rstack`. Private settings are in `$RSTACK_HOME/config/agent-lead.json` (template `config.example.json`). Runs are in `$RSTACK_HOME/state/delegate/runs/`, the private ledger in `$RSTACK_HOME/state/delegate/records.jsonl`, and the personal retrospective in `$RSTACK_HOME/state/delegate/retro.md` (template `ledger/retro.md`). See `DESIGN.md` for the rationale. Use `references/brief-template.md` for briefs. Dispatch appends `references/envelope.md` and, if present, `$RSTACK_HOME/config/envelope.local.md`.
 
-`$DG` = 本技能的 `scripts/` 目录（安装后一般是 `~/.claude/skills/agent-lead/scripts/`、`~/.codex/skills/agent-lead/scripts/` 或 agy 的 `~/.gemini/config/skills/agent-lead/scripts/`，按实际加载路径取值）；`$RSTACK_HOME` = 私有根目录（默认 `~/.rstack`）。
-私有配置在 `$RSTACK_HOME/config/agent-lead.json`（模板 `config.example.json`，配 `lead` 参考项和各环节模型路由）；
-产物在 `$RSTACK_HOME/state/delegate/runs/`，台账在 `$RSTACK_HOME/state/delegate/records.jsonl`（运行状态，不进 git）；契约模板 `references/brief-template.md`；
-设计取舍和来由见 `DESIGN.md`；个人调整记录写 `$RSTACK_HOME/state/delegate/retro.md`（仓库的 `ledger/retro.md` 为模板）。
-固定约束是 `references/envelope.md`（通用）加上 `$RSTACK_HOME/config/envelope.local.md`（本机红线，存在就自动接在后面）。
+Use `$DG/dispatch.sh` and `$DG/ledger.py` for this workflow. Native host subagents or T3 `delegate_task` would omit the baseline, contract envelope, scope warnings, and ledger statistics.
 
-- **与宿主原生委派的边界**：加载本技能时统一经 `$DG/dispatch.sh` 派发并由 `$DG/ledger.py` 记账，不混用宿主原生 subagent 或 T3 `delegate_task`（否则会丢掉工作区基线快照、契约信封拼接、越界改动告警与台账统计）。
+## Recon, Decision, Implementation, Review, and Verification
 
-## 流水线：侦察 → 拍板（复杂方案先评审）→ 施工 → 审查 → 复核
+1. **Recon.** Dispatch to gather evidence when understanding the current state requires extensive reading. Default to Codex, with agy or Claude available for single-turn read-only recon. Ask for evidence, trade-offs, and unverified assumptions. Split two or more independent aspects into 2–4 concurrent assignments in the same turn. Each should answer a complete question through to its root cause, evidence, and boundaries. Avoid splitting by individual file or function or breaking up a strongly serial causal chain. Give each brief a distinct aspect and explicit boundaries. Write all briefs first, then launch all background dispatch calls in the same turn with distinct topic-aspect labels.
+2. **Decision.** Cross-check reports. Resume the corresponding Codex session on a single open aspect, or dispatch newly exposed independent aspects in parallel. Decide trade-offs with the user and write them as hard invariants. Obtain cross-family design review for complex or hard-to-reverse plans before deciding.
+3. **Implementation.** Dispatch agreed changes and acceptance checks together to Codex. The executor edits, tests, and fixes until the checks pass or a contract stop condition applies. The Lead handles only small edits, cases where design and core code must evolve together (delegate peripheral changes and tests), or rapidly changing state and decisive writes only the Lead can perform. Having already read half the code is insufficient reason to take over.
+4. **Code review.** For risky changes with completed acceptance logs, dispatch an independent read-only review, defaulting to Astra. Adjudicate findings before returning accepted work to the original executor.
 
-1. **侦察**：要读很多才能弄清现状的，派出去取证（默认 codex，也可配 agy / claude 单轮只读）。报告带事实（附证据）、发现的取舍点、没验证的假设。只要问题包含 ≥2 个互不依赖的切面，优先拆成多路**同回合并发**侦察，压缩墙钟时间。
-2. **拍板**：我读报告并横向汇总；单个切面还有疑问就续派对应 codex 会话追问，若暴露出多个彼此独立的待深挖分支则直接并发新派多路侦察，不自己下场翻。取舍和用户定，结论写成硬不变量。
-   复杂或难回退的方案，定稿前派异构模型族独立评审，补我自己的盲区。见「方案评审」。
-3. **施工**：方案定了、验收清楚的实现派 codex，改、测、修一起包给它，单测通过才交差。
-4. **审查**：改动有风险时，另开一个只读会话（默认 astra）对照契约审 diff；我逐条裁决，采纳的交回原施工会话修。见「审查」。
+At the start of a design discussion, use recon for unknown modules, callers, data flows, or differences across platforms and branches. Reuse the combined findings in later discussions. Discuss independent decisions while the assignments run. For investigations longer than a few minutes, request root cause, direct evidence, and draft reply. Verify evidence, agree on the fix, and resume the executor with `STAGE=施工 RESUME=…`, which changes a recon deliverable to code. Skip recon on straightforward tasks and let the executor check local details.
 
-**施工默认派出去**，只有三种例外我自己做：几步就能改完的；设计和代码缠在一起、要边写边定的（codex 只做外围机械改动和测试）；
-状态正在变或决定性一步是只有我能做的写操作。不在例外里的一律派，「已经读了一半、顺手做完」不算例外。
+The Lead owns user decisions, final review, and external writes such as pushes, releases, deployments, configuration, database changes, and messages. Keep changing authorization or settings and decisive writes with the Lead. If the user asks to delegate one, propose a split or handle it directly. For dispatches tell the user the phase, backend model, and estimated time in one line. Reassess delegation when the task first arrives, when the user approves implementation, and after repeated reads. Antigravity (agy) and Claude Code can receive a nudge from `hooks/posttool_delegate_nudge.py`. Check your own call count in other hosts.
 
-- **并行侦察（最大化并发，保住单路力度）**：派侦察前先判断是否能按正交切面拆解，**能拆默认拆成 2～4 路同回合并发**，不把多个独立问题塞进单个大包串行跑（大包既慢又容易顾此失彼漏挖根因）：
-  - **该拆的信号**：包含 ≥2 个独立用户问题 / 排查假设；跨端或跨层（如服务端 vs 客户端 / 移动端、数据流 vs UI、架构现状 vs 运行日志 / 历史数据）；多模块或多仓库各自独立调研。
-  - **保住单路力度的底线**：每路必须是一个**端到端可独立回答的完整问题或完整切面**（能独自追到直接代码根因、证据和边界），不要按单个文件或函数机械切碎；强串联因果链（后一步依赖前一步结论、必须共享同一条调用链上下文）拆不开就不硬拆。
-  - **清晰切分边界**：每份 brief 只聚焦 1 个主切面并写明不覆盖哪些并行切面，避免多路重复读同一大片代码；各路交回后我在主会话横向汇总、交叉印证矛盾点。
-  - **同回合一次性扇出**：先在同一回合批量写完多份 brief，再在**同一回合里并发发出全部后台 `dispatch.sh` 调用**（每路用不同 `<主题>-<切面>` 标签，如 `foo-server`、`foo-client`，防撞 `task_id`），绝不写完一份派一份、更不等第一路回来再派第二路。
-- 讨论方案时按方案整体判断，不按单个问题——单个问题都只要几步，攒起来就是几十次。开头按正交切面派一轮现状侦察（定义在哪、谁调用、
-  数据怎么流、各端/各分支差异），汇总报告存进该需求的笔记，后续会话复用；追问单一路径时续派对应会话，追问多个独立方向时并发新派。
-  我边等边谈不依赖结果的取舍，报告回来后只按它指出的位置精读几处关键代码。
-- 排查问题（同事反馈、缺陷单、日志 id）：几分钟查不完的派侦察，交回根因、直接证据和回复草稿；我抽查证据、和用户定修法。
-  修复续派同一会话施工（`STAGE=施工 RESUME=…`，交付物随之改为代码），不另起；推送、改线上配置、发消息我做，部署后的验证再派。
-- 事实简单的中小任务跳过侦察：契约只写意图，现场细节让它第一步自己核。
-- **我做**：和用户讨论取舍、几步就能确认的轻操作、对外写操作（推送、发版、部署、改线上配置、写库、发消息）、终审。
-- **不能派**：状态正在变（用户正在授权、改配置）；决定性验证是一次只有我能做的写操作。用户点名派这类任务时，先一句话提议拆分或我自己做。
-- 派发时一行告知用户派了什么（侦察 / 评审 / 施工 / 审查）、用的后端模型、预计多久。
-- 用户不会每次点名。除了接到任务时判断一次，中途有两个时机要再判断：讨论完、用户说「修吧」「开干」「继续」的那一刻
-  （方案已定，接下来是施工）；以及发现自己为了同一个问题已经连着读了几十次（Claude Code 和 Antigravity 装了 hook 后由 `hooks/posttool_delegate_nudge.py` 注入提醒，Codex 等其他宿主靠自己计数自检）。
-  那一刻该派就派，不要因为已经读了一半、顺手就自己做完。
+## Contract
 
-## 契约
+Write a short brief about the task. The script supplies the snapshot, fixed constraints, and reporting format. Executors follow the brief literally, so verify facts before making them binding.
 
-执行者按契约字面执行：写宽的约束会让它停，写死的范围会让它翻满；它不质疑前提，可能编造外部领域事实，可能顺手改相邻行为。
-所以写进硬不变量和已知的必须是我核实过的。只写任务本身，几行到十几行；工作区快照、固定约束、汇报格式由脚本自动拼接。
+- **Hard invariants** cover business rules, interface contracts, settled trade-offs, and acceptance commands. Mismatches require a stop. Include real smoke tests for external dependencies.
+- **Behavioral scope** defines behavior and known starting points. Other entry points and wiring, generated files, cross-client changes, and matching validation are in scope by default. State only actual exclusions.
+- **Open decisions** are trade-offs still unsettled. Resolve those you can before dispatch and instruct the executor to stop on the rest.
+- **Assumptions to verify** are uncertain external behavior, data structures, and rules about environments, exceptions, or scope. Verify against comparable interfaces before editing.
+- **Business risk** covers task-specific boundaries the executor's sandbox and automatic review cannot infer. State authorized external writes by object and scope.
+- **Mechanical decisions** include file presence, numbering, and naming, resolved from the repository.
+- **Known facts** include verified details and relevant IDs. For recon, give ranked hypotheses with reasons and let the executor revise them. Define stop conditions by the question's required depth. Finding the immediate error alone seldom explains what is missing.
 
-- **硬不变量**：业务规则、接口契约、已拍板的取舍、验收命令——对不上必停。涉及外部系统的验收要含真实冒烟。
-- **行为范围**：写要改变的行为和已知起点，不写文件清单；同一行为的其他入口、接线、生成物、另一端校验默认在范围内，「禁止碰」只写真正的红线。
-- **未决口径**：派之前列出还没拍板的取舍，能当场问用户的先问；剩下的让它遇到就停。
-- **待核假设**：我没亲手验证过的外部行为、数据结构——它动手前先只读验证。没经侦察或用户明确拍板的规则（线上 / 测试环境、
-  豁免名单、生效范围这类）也放这里，让它先对照同模块现有接口核实，不写成硬不变量。
-- **业务风险**：安全风险交给执行者的自动审批（沙箱内放手做，越界操作由 codex 的审批模型判）；它判断不了的业务风险由我写明——
-  本任务的业务红线，以及本次放行的写操作（对象、范围）。没放行的对外写仍按固定约束不做。
-- **现场自决**：编号、命名、文件在不在等机械事实——交给它按仓库现状定，我不猜、不预查。
-- **已知**：核实过的事实和相关 id；侦察写怀疑方向（按优先级、附理由，它可以增删），不写查法和范围。
-- 侦察的停止条件写到要回答的层级：只看到直接报错、没追到具体缺什么不算答完。
-
-## 执行
+## Execute
 
 ```bash
-"$DG/dispatch.sh" <workdir> <brief.md> <结论|代码> <标签>          # 新派
-RESUME=<task_id|run目录> "$DG/dispatch.sh" - <brief.md>              # 续派同一 codex 会话，brief 只写增量
-TASK=<原task_id> "$DG/dispatch.sh" <workdir> <brief.md> 代码 <标签>  # 返工要开新会话（换 worktree / 会话）
+"$DG/dispatch.sh" <workdir> <brief.md> <结论|代码> <label>
+RESUME=<task_id|run-directory> "$DG/dispatch.sh" - <incremental-brief.md>
+TASK=<original-task_id> "$DG/dispatch.sh" <workdir> <brief.md> 代码 <label>
 ```
 
-- **配置与模型路由**：从 `$RSTACK_HOME/config/agent-lead.json` 读取各环节配置，缺省回退内置默认：
-  - 侦察（`recon`）、施工（`exec`）：默认 `codex` 最新的 `sol`，`effort=medium`（施工有状态写代码与 `RESUME` 现阶段仅支持 `codex`）。
-  - 审查（`review`）：默认 `codex` 最新的 `astra`，`effort=medium`（也支持 `CLI=agy` / `CLI=claude` 无状态只读审查）。
-  - 方案评审（`design`）：默认选**与当前 Lead 异构的模型族**——Lead 不是 `agy` 时用 `agy` 的 `gemini-4-carbon-medium`；Lead 本身是 `agy`（如 `gemini-4-neon-high` 或 `gemini-4-carbon-medium`）时自动切到 `codex` 的 `astra`（`effort=medium`，可在配置 `alt_when_same_cli_as_lead` 调整）。
-  - **Lead 身份记录**：`dispatch.sh` 会优先从当前会话环境自动识别 `lead_cli` 和 `lead_model`（识别不到时回退 `agent-lead.json` 的 `lead`）；若你在运行时知道当前线程模型与自动识别不同，可传 `LEAD_CLI=<claude|codex|agy> LEAD_MODEL=<模型名>` 覆盖。
-  - `CLI=` 指定后端（`codex` / `agy` / `claude`），`MODEL=` 写完整名或 codex 系列名（`MODEL=terra` 取该系列最新版，`MODEL=default` 用后端自身默认），`EFFORT=` 调推理强度。续派和审查后的修复沿用首派的模型。
-- 用户触发时指定了某个环节的模型（如 `/agent-lead review=terra`、「施工用 gpt-6.1-sol 试试」），这个任务里该环节派发都带上
-  对应的 `MODEL`（必要时带 `CLI`），脚本记为 `model_src=override`，台账据此和默认分开统计。一次只换一个环节，同时换了几个就提醒一句、照做。
-- 复核、验证或端到端时发现没做对或契约漏了，都算原任务返工，用 `RESUME` 或 `TASK`，不另起任务。
-- **一律放后台异步调用，跑完等系统通知，不轮询、不手写 sleep 等待循环；多路并发时必须在同一回合发出全部后台调用**：
-  - `dispatch.sh` 的 run 目录与 `ledger.py` 台账写入均有并发保护（原子建目录 + 文件锁），同秒并发派发时只要各路使用不同 `<标签>`（如 `<主题>-<切面>`）即安全。
-  - Claude Code：Bash 工具设 `run_in_background: true`（同回合发多个 Bash 调用）；
-  - Antigravity（agy）：同回合发多个 `run_command`，均设短 `WaitMsBeforeAsync`（如 `1000`~`3000`）并设 `NotificationTimeoutSeconds`（如 `1800`），全部转后台后结束当前回合或做不重叠的事，完成后系统自动唤醒；
-  - Codex：同回合启动多个后台命令会话并等待完成通知。
-- 用户点名派发时加 `ORIGIN=user`。默认在当前需求 worktree 做；并行且文件重叠时用 `git worktree add --detach` 隔离。
-- 派出去后我做不重叠的事；发现必须我自己查，就停掉那次派发，不两边都做。
+The script expects literal `结论` (findings) and `代码` (code), and `STAGE=侦察|施工|评审` (recon, implementation, design review). The `审查` (code review) stage is entered through `REVIEW=`. `RESUME=` continues the same Codex session. Use `TASK=` for rework requiring a different worktree or new execution session.
 
-## 方案评审
+- Recon and implementation default to the latest Codex `sol` with medium effort. Stateful implementation and resumption currently require Codex. Code review defaults to the latest Codex `astra` with medium effort, with `CLI=agy` and `CLI=claude` available for stateless read-only reviews.
+- Design review defaults to agy `gemini-4-carbon-medium` when the Lead is not agy. For agy Leads, it switches to Codex `astra` at medium effort. Configure this via `alt_when_same_cli_as_lead`.
+- Dispatch detects the current `lead_cli` and `lead_model` first and falls back to private `lead` settings. Override detection with `LEAD_CLI=` and `LEAD_MODEL=`. Use `CLI=`, `MODEL=`, and `EFFORT=` to override the execution backend. `MODEL=terra` selects the latest Codex model in the family. `MODEL=default` uses the backend default.
+- Use any user-requested stage model for that stage throughout the task. The ledger records `model_src=override`. Treat each stage override separately and acknowledge when several stages change. Resumptions and review repairs use the original model.
+- Rework found during verification, including gaps in the contract, stays under the original task with `RESUME=` or `TASK=`.
+- Use background calls, launch parallel work in the same turn, and wait for completion notifications. Avoid manual polling or sleep loops. agy runs concurrent `run_command` calls with low `WaitMsBeforeAsync` (1000–3000) and a suitable `NotificationTimeoutSeconds` (such as 1800). Codex uses background command sessions. Claude Code Bash uses `run_in_background: true`. Run directories are created atomically and ledger writes are locked. Different labels prevent collisions in concurrent dispatch.
+- Pass `ORIGIN=user` on explicit user requests. Dispatch in the current worktree by default and use `git worktree add --detach` to isolate overlapping edits. Work on nonoverlapping tasks while delegated work runs. Stop a dispatch before taking over its investigation.
 
-方案初稿成形、和用户拍板之前，派异构模型族独立评审。我写方案、我拍板、我复核，没有外部视角时盲区最大：
+## Design Review
 
 ```bash
-STAGE=评审 "$DG/dispatch.sh" <workdir> <评审材料.md> 结论 <标签>
+STAGE=评审 "$DG/dispatch.sh" <workdir> <review-material.md> 结论 <label>
 ```
 
-- **什么时候派**：难回退的设计（数据结构、协议、对外接口、迁移）、跨模块或跨端的架构、正式 PRD、用户点名要第二视角的。
-  小方案、只有一种合理做法的不派。派出去后边等边和用户谈不依赖结果的部分。
-- **模型**：按当前 Lead 自动选异构后端——Lead 为 Claude / Codex 时默认走 `agy` 的 `gemini-4-carbon-medium`；Lead 为 `agy`（如 `neon-high` / `carbon-medium`）时默认自动切到 `codex` 的 `astra`（`medium`），避免 Gemini 自评。也可在 `agent-lead.json` 的 `stages.design` 或临时用 `CLI=` / `MODEL=` 指定。`codex` 走只读沙箱；`agy` 用默认自动审核、靠评审约束与事后工作区比对告警保只读；`claude` 禁用写文件工具并拒批权限弹窗。
-- **评审材料**只写四样：目标和背景；方案本身；已拍板的约束和取舍（标明不评）；已核实的事实和待核假设（分开写）。
-  不写我为什么选 A 不选 B 的推导，免得把它带偏。工作区外的东西（侦察报告、计划文件、需求笔记）把要点内联进材料，
-  或用 `ADD_DIRS` 放行目录（agy / claude 的 `--add-dir` 管读权限，只写路径它可能读不到；codex 只读沙箱本就能读工作区外文件，`--add-dir` 只放行写入，不需要）。
-- 评审无状态，不续派；方案大改后再评就重新派，同一方案最多评两轮。
-- **我逐条裁决，驳回的要摆给用户看**：评审批评的是我的方案，我天然倾向驳回。裁决结果和方案一起给用户，分三栏：
-  采纳（改了方案哪里）、驳回（每条一句理由）、要用户拍板的。有要用户拍板的问题、或我驳回了阻断 / 重要级意见时，停下等用户定；
-  否则照常推进，用户随时可以推翻我的驳回。
-- 记账同审查轮：拍板后记 `--accepted N --rejected N`；后来施工或上线暴露、方案阶段本该看出的问题，再用 `note` 回填 `--missed`。
+`STAGE=评审` is the literal design review stage. Dispatch before decisions on hard-to-reverse data models, protocols, public interfaces, migrations, cross-module or cross-platform designs, formal PRDs, and user requests for a second perspective. Skip simple designs with a single reasonable solution.
 
-## 审查
+- Choose a different model family than the Lead. Override via `stages.design`, `CLI=`, or `MODEL=`. agy uses automatic review with explicit read-only constraints and workspace comparison afterward. Codex uses a read-only sandbox. Claude disables write tools and refuses permission prompts.
+- Include the goal and background, the proposal, settled constraints and decisions marked as out of scope, and separate lists of verified facts and assumptions. Omit your reasoning about why you selected the design. Inline relevant material from outside the workspace or give agy and Claude access through `ADD_DIRS` (their `--add-dir` permits reads). Codex already reads outside the workspace and uses that option for writes.
+- Start a fresh stateless review after major revisions. Limit review to two rounds on one proposal.
+- Show the user accepted findings with their changes, rejected findings with one-line reasons, and questions they must decide. Stop for a user decision or when rejecting a blocking or important finding. Otherwise proceed, subject to the user overruling a rejection.
+- Record `--accepted N --rejected N` after deciding and use `note --missed` to record issues the review should have caught that later emerge.
 
-施工交回、我看完汇报和测试日志之后、终审之前：
+## Code Review
 
 ```bash
-REVIEW=<task_id> "$DG/dispatch.sh" - [补充.md]
+REVIEW=<task_id> "$DG/dispatch.sh" - [supplement.md]
 ```
 
-- **什么时候派**：改动跨模块或跨端、难回退（数据结构、协议、迁移、权限）、碰外部系统、或状态逻辑复杂的。几行的小改、纯文案、
-  单点机械改动跳过，直接终审。前提是施工的验收日志完整且通过：环境中断没跑完的先续派补跑，不拿半成品去审。
-- 审查者每次都是新的只读会话，拿到契约原文（含所有续派增量）、基线和施工产物目录，不拿我的思考过程，也不拿上一轮审查报告。
-  它纯静态审查，不跑测试。施工汇报里我已接受的契约缺口写进 `补充.md`（只写接受了哪些规则），免得被当成问题；其他结论不写。
-- **我逐条裁决**，不把报告整份转给执行者：执行者按字面执行，误报和与已拍板取舍冲突的意见它也会照改。
-  - 采纳：写成增量契约，`RESUME=<task_id>` 交回原施工会话修（按任务 id 续派会跳过审查会话）。
-    采纳的是契约漏写或写错（不是实现问题），先补契约，这一轮施工记 `cause=brief` 和 `--gap`。
-  - 驳回：理由写进审查 note 的 comment。拿不准的我直接读那几行代码核实；审查会话不续派。
-  - 只剩 1~3 行的小问题（注释、文案、未用导出）可以我顺手改，不为它续派，也不记 `--hand-fixed`。
-- 修复后默认不再审，终审时核对采纳的几条都改到了；修复改动不小、或原报告有阻断级问题，再派一轮 `REVIEW`（干净重审）。
-  审查最多两轮，第二轮仍有阻断问题，改为我接手或回到侦察重拆。
-- **换审查模型**：挑 5~8 个风险高的任务，同一份 diff 用两个模型各派一次 `REVIEW`（中间不施工），比零散攒数据可比得多。
+Dispatch after implementation, completed acceptance logs, and the Lead's first pass. Review cross-module or cross-platform edits, hard-to-reverse changes, external systems, and complex state. Small prose and mechanical edits can go directly to verification. If verification was interrupted, resume implementation first.
 
-## 复核
+Start a fresh read-only session with the full brief including increments, the baseline, and the artifact directory. Include only accepted contract gaps in the supplement. Keep your reasoning and previous review findings out. Review is static. Adjudicate individual findings before passing back accepted ones as an incremental brief through `RESUME=<task_id>`. First score the previous implementation round. Record contract omissions using `cause=brief` and `--gap`. Record reasons for rejecting findings. Read the relevant code to resolve ambiguity. Handle 1–3 line cleanup personally without `--hand-fixed`. Check that accepted fixes landed. Use a second clean `REVIEW=` round for significant repairs or original blockers. If blockers survive two reviews, take over or return to recon. For a paired comparison, review the same diff with two models across 5–8 risky tasks without implementation between reviews.
 
-- 侦察：结论逐条对上问题、没有偷换范围；抽查一两条证据，根因要有直接证据；标了推测的，我核实后才用；取舍点处理完才进施工。
-- 施工：先读汇报里的「契约缺口」，它补上的规则逐条定是否接受，是我漏写的就补进契约；看越界告警和 diff 只动契约允许的文件；
-  测试约束的是行为而不是它的假设，覆盖硬不变量和反向边界；贴合周边写法、守仓库 AGENTS.md。
-  验收以它产物目录里的测试日志为准（日志在、跑的是契约里的验收命令、结果通过），日志缺失或对不上 diff、或我复核后又改了代码，才自己复跑。
-- 端到端验证默认也交给执行者：部署、发布、改配置这类写操作我做完，调接口、查库、看页面和留证据派给它，我复核证据。
-- 它带进来的外部事实（错误码、接口上限、协议字段）到真实依赖核对。
-- 它停下来先分清是前提真不符，还是我契约写错；后者修契约续派。同一任务返工两轮仍不达标，改为我自己做或回到侦察重拆。
+## Verify
 
-## 记账
+- For recon, compare each answer to the question, spot-check evidence, require direct evidence of the root cause, and verify conjectures before using them. Resolve trade-offs before implementing.
+- For implementation, read contract gaps first. Adjudicate each and update the brief if you omitted an accepted rule. Check warnings and diff scope, repository instructions, and behavior and boundary coverage. Use artifact logs as acceptance evidence when they match the commands and diff. Rerun if logs are missing, stale, or your review changed the code.
+- Delegate end-to-end verification after authorized external writes are complete. Have the executor query APIs, databases, or pages and collect evidence. Verify external claims about codes, limits, and protocol fields against the real dependency.
+- When an executor stops, distinguish failed assumptions from a mistaken brief. Repair the brief and resume when appropriate. If two rounds of rework fall short, take over or split recon again.
 
-- `dispatch.sh` 结束时默认自动执行 `ledger.py auto`（记录 `lead_cli`、`lead_model`、执行侧 `cli`、`model`、耗时、diffstat 等客观字段）。
-- 每轮复核完必须补主观评定：`$DG/ledger.py note <run目录> --verdict <pass|partial|fail|stop> [--cause …] [--gap … --gap-detail "…"] [--hand-fixed] --level <低|中|高> --task "…" --comment "…"`。
-  `dispatch.sh` 结束时会打印填好 run 路径的模板。中途停下、超时的轮次也要记（`stop` 加原因）：上一轮没记评定时，`RESUME` / `TASK=` 会拒绝并给出补记命令
-  （确实要先派加 `ALLOW_UNSCORED=1`）。审查采纳后续派修复前，先给施工轮记评定。
-  `--cause` / `--gap` 只收枚举词供统计；契约具体缺了哪条规则写 `--gap-detail`，其余写 `--comment`。
-  `note` 单独跑：不重定向输出、不用 `;` 和提交等命令串在一起，否则参数报错会被吞掉、台账静默缺这条。
-  复核后我做了实质性补改（逻辑、漏端、补测试、回退误改）才加 `--hand-fixed`，1~3 行收尾不算。
-- 审查轮在终审后记、评审轮在拍板后记：`--accepted N --rejected N --missed N`（漏报 = 之后才发现、它本该抓到的问题）；verdict 评报告本身
-  （pass 可用，partial 有用但漏审或误报多，fail 没用），不用填 cause。
-- 复盘（专项复盘、换 Lead / 执行模型，或每周由 `agent-retro` 自动汇总）：
-  - `$DG/ledger.py stats --since <日期> [--by-model] [--by-lead]` 出固定口径（施工按审查过 / 未审查分行，审查单列采纳和漏报；试执行模型加 `--by-model`，对比不同 Lead 模型如 `neon-high` vs `carbon-medium` 加 `--by-lead`）；
-  - `$DG/ledger.py efficiency --since <日期>` 看执行效率以及三家宿主主会话与派发的 token 比例；
-  - `$DG/timing.py --since <日期>` 看三家主会话派发时机和结果的关系、提醒点后有没有派；
-  - 慢的轮次逐个归因：环境类失败多（沙箱、凭证、网络）是脚本 / 权限问题，改 `dispatch.sh`；命令多却没环境失败、或复核原因是 `brief`，是契约问题（范围写宽、停止条件不清、事实没核）；主会话与派发 token 比例长期很低就回到「漏派」找原因；
-  - 结论写进个人复盘记录，通用原则沉淀回本技能，具体事例留在 `$RSTACK_HOME`。
-- 改进落在哪：只对你的环境成立的红线和默认模型组合写 `envelope.local.md` 与 `agent-lead.json`，事例和数据留在 `$RSTACK_HOME`；换个环境也成立的原则和脚本修复才改本仓库，提交前跑 `bash scripts/check_public.sh`（仓库根目录）。
+## Ledger
+
+`dispatch.sh` calls `ledger.py auto` by default for Lead and executor identity, elapsed time, diff stats, and other objective fields. Score every verified round, including stops and timeouts, using the template printed by dispatch:
+
+```text
+$DG/ledger.py note <run-directory> --verdict <pass|partial|fail|stop> [--cause <brief|env|capability|right_stop>] [--gap <scope|undecided|fact|external|conflict> --gap-detail "..."] [--hand-fixed] --level <低|中|高> --task "..." --comment "..."
+```
+
+The script expects literal `低`, `中`, and `高` for `--level` (low / medium / high), and the exact verdict, cause, and gap enums above. Use `--gap-detail` for the specific missing rule and `--comment` for other context. Run `note` separately without redirection or chaining to expose argument errors. `RESUME=` and `TASK=` refuse unscored rounds unless explicitly overridden with `ALLOW_UNSCORED=1`. Mark `--hand-fixed` only for substantive logic, integration, test, or rollback changes by the Lead.
+
+Score code review after final verification and design review after the decision. Use `--accepted N --rejected N --missed N`. Judge the report itself: pass is usable, partial useful with important misses or false alarms, and fail unusable. Omit cause on reviews.
+
+For a focused review, model switch, or weekly agent-retro, use:
+
+- `$DG/ledger.py stats --since <date> [--by-model] [--by-lead]` for first-pass outcomes, reviewed versus unreviewed implementation, review adoption and misses, and model comparisons.
+- `$DG/ledger.py efficiency --since <date>` for execution efficiency and token distribution across three hosts.
+- `$DG/timing.py --since <date>` for dispatch timing and outcomes, including dispatch after nudges.
+- Diagnose slow rounds individually. Environment failures point to sandbox, credentials, or network issues. Many commands without environment failures or `brief` rework point to overly broad scope, vague stop criteria, or unverified facts. Persistently little offloaded work warrants checking for missed dispatches.
+
+Store findings and specifics in the private retrospective. Put local restrictions and model choices in `envelope.local.md` and `agent-lead.json`. Share general principles and script fixes in this repository and run `bash scripts/check_public.sh` before committing.

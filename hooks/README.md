@@ -1,46 +1,38 @@
-# Claude Code / Antigravity hook
+# Antigravity and Claude Code Hooks
 
-- `pretool_guard.py`：PreToolUse 命令守卫（Claude Code `Bash` / Antigravity `run_command`），命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
-- `posttool_delegate_nudge.py`：委派提醒，只注入提示、不拦截（Claude Code 用 `PostToolUse` 注入；Antigravity 用 `PostToolUse` 计数 + `PreInvocation` 注入 `systemMessage`）。
-- `install_hooks.py`：幂等地把两者合并进 `~/.claude/settings.json` 与 Antigravity 的 `hooks.json`（支持 `--claude` / `--agy`），不动已有的其他 hook，改之前自动备份。
-- `guard_rules.example.json`：守卫规则格式示例。
+English | [中文](../docs/zh/hooks/README.md)
 
-目录约定：`$RSTACK_HOME` 默认 `~/.rstack`。规则、日志都在这里，不进仓库。
+- [`pretool_guard.py`](pretool_guard.py) is the PreToolUse command guard for Antigravity `run_command` and Claude Code `Bash`. It blocks known high-cost mistakes or asks for confirmation and explains how to fix them.
+- [`posttool_delegate_nudge.py`](posttool_delegate_nudge.py) injects a delegation reminder without blocking. Antigravity counts in `PostToolUse` and injects a `systemMessage` in `PreInvocation`. Claude Code uses `PostToolUse`.
+- [`install_hooks.py`](install_hooks.py) idempotently merges both hooks into Antigravity's `hooks.json` and Claude Code's `~/.claude/settings.json` (`--agy` or `--claude`). It preserves existing hooks and backs up settings before editing.
+- [`guard_rules.example.json`](guard_rules.example.json) shows the rule format.
 
-Claude Code 与 Antigravity（agy）实时执行 hook；Codex 等其他宿主靠全局约定、前置检查脚本，以及事后由 `timing.py` 和 `agent-retro` 复算漏派。能做成脚本的优先做脚本。
+`$RSTACK_HOME` defaults to `~/.rstack`. Keep rules and logs there, outside the repository.
 
-## 守卫规则怎么写
+Antigravity (agy) and Claude Code run hooks live. Codex and other harnesses rely on global rules and preflight scripts. `timing.py` and `agent-retro` detect missed delegations after the fact. Prefer scripts where feasible.
 
-- **规则放私有文件**：`$RSTACK_RULES` 指定的 JSON，否则 `$RSTACK_HOME/config/guard_rules.json`（复制 `guard_rules.example.json` 再改）；
-  都没有或读不了时用 `pretool_guard.py` 里的内置示例。有私有文件就只用私有规则，示例不叠加；正则写坏的单条规则会被跳过。
-  从复盘里长出来的规则都和环境有关，只写进私有文件；仓库里只改匹配机制本身。
+## Writing Guard Rules
 
-- **默认 ask，确定会失败才 deny。** deny 的提示里写清怎么做才对（修复提示），并说明豁免方式。
-- **豁免**：命令末尾加 `# confirmed-by-user` 视为用户已确认，直接放行并记日志。agent 只能在用户明确同意后加。
-- **匹配写窄**：只在命令执行位置匹配（行首、`;` `&&` `|` 之后，可带 `timeout` / `env` 前缀），heredoc 正文不参与匹配。
-- **出错放行**：脚本任何异常都 exit 0；settings 里 timeout 5 秒。
-- **上线前回放**：新增或修改规则后，拿最近一周 transcript 里的全部 Bash 命令回放一遍，确认只命中该拦的。
-- **只放用户级**：不改仓库或插件的 hook；个人 hook 不抢别人的拒绝权。
-- **记日志**：每次命中写 `$RSTACK_HOME/state/hooks/hits.jsonl`（rule / decision / session / selftest，不保存命令原文和工作目录）。agent-retro 统计命中次数、
-  豁免比例（≈误拦率）、连续零命中；误拦高就改，长期零命中就删。
-- **自测**：每条规则带一个 `selftest` 命令（用 `false &&` 短路、带 `# retro-selftest` 标记），`python3 -I pretool_guard.py --selftests`
-  列出当前生效规则的自测命令；agent-retro 每期用 Bash 工具逐条跑一次，期望被拦并写日志；扫描时记为 `<rule>:selftest`，不算真实命中。
-- **来源**：每条规则记一行来源（哪一期复盘、什么问题），方便以后判断还要不要留。私有规则的来源记在私有台账（`$RSTACK_HOME/agent-retro/ledger/changes.md`），
-  下表只列内置示例。
+- **Store rules privately.** Set `$RSTACK_RULES` to a JSON file or copy `guard_rules.example.json` to `$RSTACK_HOME/config/guard_rules.json` and edit it there. If the file is missing or unreadable, `pretool_guard.py` uses its built-in examples. A readable private file replaces those examples. Rules with invalid regexes are skipped individually. Keep rules from your own retrospectives private and change the repository only for improvements to the matching mechanism.
+- **Default to `ask`.** Use `deny` when the operation will fail. Explain the correct action and the override in the message.
+- **User confirmation.** A command ending with `# confirmed-by-user` is allowed and logged. Agents may add it only after explicit user approval.
+- **Match narrowly.** Match only in command positions: at the start of a line or after `;`, `&&`, or `|`, with optional `timeout` or `env` prefixes. Heredoc bodies are excluded.
+- **Allow on error.** The script exits 0 on exceptions. Settings specify a five-second timeout.
+- **Replay before activation.** After adding or changing a rule, replay the previous week's Bash commands from transcripts and check that only intended commands match.
+- **Install at user level.** Leave repository and plugin hooks in place. Other hooks retain the right to deny.
+- **Log matches.** Each match writes rule, decision, session, and selftest to `$RSTACK_HOME/state/hooks/hits.jsonl`. Command text and working directories are excluded. agent-retro tracks matches, overrides as a proxy for false positives, and runs of zero hits. Fix excessive false positives and remove rules with persistently zero matches.
+- **Self-test each rule.** Include a `selftest` command that short-circuits with `false &&` and carries `# retro-selftest`. Run `python3 -I pretool_guard.py --selftests` to list active self-tests. agent-retro runs them individually with the Bash tool each cycle and expects a block and a log entry. Scans record them as `<rule>:selftest` and exclude them from real matches.
+- **Record the source.** Note which retrospective and problem produced each rule so its value can be reevaluated. Store provenance for private rules in `$RSTACK_HOME/agent-retro/ledger/changes.md`. The table lists the built-in examples.
 
-| id | 决策 | 拦什么 | 来源 |
+| ID | Decision | Matches | Source |
 |---|---|---|---|
-| force-push-main | ask | `git push --force` 到 main / master（示例） | 示例 |
-| prod-config-cli | deny | 用 CLI 改 prod 配置（示例，一定被管控拒绝） | 示例 |
+| force-push-main | ask | `git push --force` to main or master | Example |
+| prod-config-cli | deny | Production config changes via CLI, which approval controls reject | Example |
 
-## 委派提醒（delegate-nudge）
+## Delegation Nudge
 
-主会话从上次派发（Bash 里真正执行 `dispatch.sh`；`cat`、`sed`、`grep` 它不算）或写操作（改文件、git commit/push）起连续 N 次只读调用（默认 25，`NUDGE_THRESHOLD` 可调），注入一次「委派提醒」，
-之后每满 N 次再提醒；提醒只指向全局委派约定，不点名执行方；子代理不提醒。
+A main session gets a nudge after N consecutive read-only calls since the last real Bash invocation of `dispatch.sh` or write (such as a file edit, commit, or push). Calls such as `cat`, `sed`, and `grep` on `dispatch.sh` are reads. The default threshold is 25, configurable with `NUDGE_THRESHOLD`. The nudge repeats every N calls, points to global delegation rules, and leaves executor selection open. It skips subagents.
 
-- 为什么需要它：委派判断写在技能里，但模型经常只加载了某个专项技能（比如排查类），委派判断根本没被读到；用 hook 在「已经读了很多」
-  的那一刻兜底。
-- 阈值怎么调：`posttool_delegate_nudge.py` 同时维护了 Claude / Codex / agy 三端工具的只读与派发清零判定（`kind()`），
-  `skills/agent-lead/scripts/timing.py` 和 `agent-retro` 的 `scan.py` 直接复用它对三端历史主会话复算提醒点，看不同阈值能覆盖多少「读了很多却没派」的会话、
-  提醒后有没有派、派出去的结果如何。
-- 计数存 `$RSTACK_HOME/state/hooks/nudge/<session>`（`NUDGE_STATE` 可改）。自测：`--selftest` 加 `NUDGE_STATE=<临时目录>`，喂 N 次 Read 期望第 N 次输出提醒。
+- **Why it exists.** A model that loads only a specialized skill may miss the delegation rules. The hook gives it a reminder after a long read sequence.
+- **Tuning the threshold.** The `kind()` function in `posttool_delegate_nudge.py` classifies read-only calls and dispatch resets across Antigravity (agy), Codex, and Claude Code. [`timing.py`](../skills/agent-lead/scripts/timing.py) and [`scan.py`](../skills/agent-retro/scripts/scan.py) reuse it to replay hypothetical nudge thresholds against historical main sessions and measure coverage, subsequent delegation, and outcomes.
+- **State and self-test.** The counter is in `$RSTACK_HOME/state/hooks/nudge/<session>`, configurable via `NUDGE_STATE`. To test, use `--selftest` and `NUDGE_STATE=<temporary directory>`, feed N Read calls, and check that the Nth call emits a nudge.

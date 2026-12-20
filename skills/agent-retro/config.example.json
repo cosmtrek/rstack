@@ -1,5 +1,5 @@
 {
-  "_comment": "复制到 $RSTACK_HOME/config/agent-retro.json（默认 ~/.rstack，私有不进仓库），或用 AGENT_RETRO_CONFIG 指定副本。domains 每项是 [匹配命令原文的正则, 领域名, 该领域专用工具的正则或 null]，按顺序匹配。user_corr / user_obs（部分匹配）、empty_ok / flow_skip（整句 / 整个程序名匹配）是补充正则，和内置的按「或」合并，写字符串或列表都行。skill_dirs 是技能盘点额外扫描的技能目录（目录下每个 <名字>/SKILL.md 算一个技能，支持 ~ 和通配符），skill_aliases 把改名前的技能名归到新名字。agy_brain_dirs 是 scan.py / turn.py 额外扫描的 Antigravity（agy）brain 目录（默认已扫 ${GEMINI_HOME:-~/.gemini}/*/brain），支持 ~ 和通配符；宿主按安装生成的 hash 目录用 * 代替，别写真实 hash。",
+  "_comment": "Copy to $RSTACK_HOME/config/agent-retro.json (default ~/.rstack, private and outside Git), or set AGENT_RETRO_CONFIG to the copy. Each domains entry is [command regex, domain label, dedicated-tool regex or null], matched in order. The built-in user_corr, user_obs, and empty_ok patterns recognize common Chinese expressions. Add regular expressions in these fields for the languages you use. The scanner combines the configured and built-in patterns with OR. user_corr and user_obs match substrings, while empty_ok matches whole messages and flow_skip matches entire program names. Each accepts a string or list. skill_dirs adds directories to the skill inventory, where each <name>/SKILL.md counts as one skill. It supports ~ and globs. skill_aliases maps old skill names to new names. agy_brain_dirs adds Antigravity brain directories for scan.py and turn.py, alongside the default ${GEMINI_HOME:-~/.gemini}/*/brain scan. It supports ~ and globs. Use * in place of installation-generated directory hashes.",
   "agy_brain_dirs": ["~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain"],
   "skill_dirs": ["~/my-skills"],
   "skill_aliases": {"old-skill-name": "new-skill-name"},
@@ -8,14 +8,14 @@
   "domains": [
     ["\\bgh\\s+(?:pr|run|issue)\\b", "GitHub PR / CI", null],
     ["\\bkubectl\\b|\\bhelm\\b", "Kubernetes", null],
-    ["\\bmycli\\s+deploy\\b|wait_deploy\\.py", "部署/流水线", "wait_deploy\\.py"],
-    ["\\bcurl\\b[^|;&\\n]*(?:Authorization|Bearer)|\\bapi_call\\b", "带鉴权调接口", "\\bapi_call\\b"],
-    ["\\bpsql\\b|\\bmysql\\b", "查库", null]
+    ["\\bmycli\\s+deploy\\b|wait_deploy\\.py", "Deploy / Pipeline", "wait_deploy\\.py"],
+    ["\\bcurl\\b[^|;&\\n]*(?:Authorization|Bearer)|\\bapi_call\\b", "Authenticated API", "\\bapi_call\\b"],
+    ["\\bpsql\\b|\\bmysql\\b", "DB Query", null]
   ],
   "entity_regex": "\\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|env_[a-z0-9_]{3,}|--(?:task|run|job)[_-]id[ =]\\S{4,})",
   "wrapper_regex": "Authorization:|Bearer |-Token:",
-  "user_corr": ["不是这个意思", "回滚掉"],
-  "user_obs": ["跑到哪了"],
-  "empty_ok": ["(?:收到|OK)[。！ ]*"],
+  "user_corr": ["(?i:that['’]s not what I meant)", "(?i:roll (?:it |that )?back)"],
+  "user_obs": ["(?i:how far along)", "(?i:any progress)"],
+  "empty_ok": ["(?i:(?:okay|sounds good|go ahead)[.! ]*)"],
   "flow_skip": ["just", "mytool"]
 }

@@ -1,133 +1,90 @@
-# agent-lead 设计笔记
+# agent-lead Design Notes
 
-这份笔记解释 `SKILL.md` 里每条规则从哪来。技能早期叫 `claude-lead`（当时主会话固定用 Claude），后来解耦为通用的 `agent-lead`：
-主会话（Lead）可以是 Claude Code、Antigravity（agy）或 Codex 里的任意主力模型，配置放在 `$RSTACK_HOME/config/agent-lead.json`，
-但底层分工、契约栏位、异构评审和台账闭环不变。规则都是从真实派发台账里复盘出来的，下面只保留结论和依据的形状，
-具体事例、会话 id、业务名都去掉了。你在自己的环境里跑一段时间后，数字会不一样，但大概率会碰到同样的几类问题。
+English | [中文](../../docs/zh/skills/agent-lead/DESIGN.md)
 
-## 1. 为什么要分「主管」和「执行者」
+These notes explain the rules in `SKILL.md`. Originally called `claude-lead`, the skill was generalized so any main model in Antigravity (agy), Codex, or Claude Code can be the Lead. Configuration lives in `$RSTACK_HOME/config/agent-lead.json`. The division of responsibilities, contract fields, cross-family reviews, and ledger feedback loop carry across hosts. The conclusions come from actual delegation records with case details, IDs, and business names removed. Other environments will yield different counts.
 
-- 主会话的开销大头不是输出，是**缓存读**：上下文越大、轮数越多越贵。统计过几个「主会话自己从头做到尾」的实现会话，
-  缓存读占等效开销约 80%。委派省钱的机制是把读文件、调试的轮次移出主会话，而不是少写几行代码。
-- 按工作类型拆开看，读代码约 40%、只读查询约 15%、构建测试和端到端约 20%，改文件只有个位数。所以真正该外移的是「看清楚」，
-  不只是「写代码」。
-- 由此定下分工：**执行者负责看清楚，主管负责想清楚；实现只在想清楚之后才派。**
+The current day-to-day setup uses Antigravity (`agy`, for example `gemini-4-neon-high`) as Lead, Codex `sol` for implementation, and Codex `astra` for code review and cross-family design review. All three harnesses remain supported.
 
-## 2. 触发：按「做什么」触发，而不是按「工作量」触发
+## 1. Separate the Lead and Executor
 
-- 早期技能写的是「工作量大就派」。结果几乎不触发：模型是逐步决策的，事先估不出工作量；「上下文超过 N」它也感知不到。
-- 稳定触发的是按**任务类型**写的描述（排查、盘点、读长方案、对比分支、跨模块找调用方）和**时机**（接到任务时、方案拍板那一刻、
-  讨论方案开头）。所以技能描述里写的是这三个时机，而不是阈值。
-- 还剩一类漏派：请求的字面更贴某个专项技能（比如「排查下这个问题」更像一个排查技能），模型只加载那个技能，委派判断根本没被读到。
-  一开始的修法是在每个专项技能里都写一遍派发分支，很快变成强依赖。最终的做法是：
-  - 派发判断只在**全局约定**写一处（见仓库 `global/AGENTS.example.md`），专项技能只写怎么做、不点名执行方；
-  - 用 hook 与复盘双兜底：Claude Code 下主会话连续 N 次只读调用就实时注入一次提醒（`hooks/posttool_delegate_nudge.py`，提醒只指向全局约定）；
-    所有三端（Claude / Codex / agy）主会话事后统一由 `scripts/timing.py` 和每周 `agent-retro` 复算只读连读与「≥60 次只读且 0 次派发」的漏派会话。
-- 阈值怎么定：用 `scripts/timing.py` 回放历史会话，看不同阈值能覆盖多少「≥60 次调用却没派」的会话、会多触发多少次。
-  当时 25 次覆盖了 26/27，30 次覆盖 24/27；侦察派早了没有观察到返工代价，于是取 25。
+- Cache reads dominated Lead costs in sampled end-to-end implementation sessions, at roughly 80% of equivalent cost. Larger contexts and more turns make those reads expensive. Offload investigation and debugging turns.
+- Reading code used roughly 40% of the work, read-only queries another 15%, and builds, tests, and end-to-end verification another 20%. Edits were a single-digit percentage. Have the executor establish facts and the Lead decide what to do before implementation.
 
-## 3. 契约：大多数返工是契约的锅，不是执行者的锅
+## 2. Trigger by Work Type and Timing
 
-台账里每次非通过都标 `cause`（brief / env / capability / right_stop）。几轮下来，施工返工的原因压倒性地是 **brief**。细分后：
+- Early instructions to delegate on large workloads seldom fired. Models decide incrementally and have no reliable way to predict workload or count their current context against a threshold.
+- Task types such as investigation, inventory, long proposals, branch comparisons, and caller discovery give more reliable triggers. Check on receipt, when an implementation decision is made, and when design discussion starts.
+- Specialized skills can trigger before delegation is considered. Adding dispatch rules to each creates tight coupling. Put the decision in `global/AGENTS.example.md` once and let specialized skills focus on how to do the work.
+- Use runtime nudges on Antigravity (agy) and Claude Code from `hooks/posttool_delegate_nudge.py` and retrospective coverage across all three harnesses via `scripts/timing.py` and agent-retro. They look for sessions with at least 60 read-only calls and zero dispatches. Historical replay showed a threshold of 25 reached 26 of 27 missed sessions, compared with 24 of 27 at 30, with no observed cost from earlier recon.
 
-| 缺口 | 典型表现 | 对策 |
+## 3. Most Rework Came from the Brief
+
+Ledger causes are `brief`, `env`, `capability`, and `right_stop`. Implementation rework concentrated in `brief`:
+
+| Gap | Example | Approach |
 |---|---|---|
-| 范围画窄（scope） | 只改了契约点名的文件，漏了同一行为的其他入口、组合根接线、生成物、另一端校验；最贵，常常跑完整轮才发现 | 模板从「允许改：文件清单」改成「行为范围」：写行为 + 起点，其他入口默认在范围内 |
-| 口径未定（undecided） | 遇到取舍停下 | 便宜，停下是对的；派前先列「未决口径」，能问的先问 |
-| 事实写错（fact） | 迁移编号凭印象猜错、要求更新不存在的文件、契约里的工作区状态已过期 | 机械事实交给执行者「现场自决」；工作区快照由 dispatch 在派发瞬间自动采集 |
-| 外部行为不清（external） | 离线测试全过，真实调用一跑就出问题 | 涉及外部系统的验收必须含一条真实冒烟 |
-| 约束冲突（conflict） | 两条约束互相打架，执行者只能停 | dispatch 拒收和固定约束冲突的 brief（例如指定写 /tmp） |
+| `scope` | Explicit file lists missed callers, wiring, generated outputs, or corresponding validation | Define behavioral scope and a starting point. Include other entry points by default |
+| `undecided` | Work rightly stopped when it encountered a trade-off | Identify decisions and settle what you can before dispatch |
+| `fact` | Guessed migration number, nonexistent file, or stale snapshot | Let the executor resolve mechanical details. Capture the snapshot at dispatch |
+| `external` | Offline checks passed but the real integration failed | Include a real smoke check |
+| `conflict` | The brief contradicted fixed constraints | Reject conflicting briefs at dispatch, such as instructions to write artifacts in /tmp |
 
-另外两条来自「执行者按字面执行」这个特性：
+Avoid turning unverified environment assumptions into hard invariants. Have the executor verify them against comparable interfaces before editing. Ask for a preflight contract-gap check that stops on acceptance conflicts and follows existing conventions for other gaps. Verify this part of the report first.
 
-- 写进**硬不变量**的东西它不会质疑。有一次把一条没核实的环境规则写成了硬不变量，结果错得很整齐。所以没经侦察或用户拍板的规则
-  一律写成**待核假设**，让它先对照同模块现有接口核实。
-- 施工前让它**先查契约缺口**：对照同类接口列出契约没提的规则，影响验收的停下，其余按现有做法补上并在汇报里列出。
-  复核时先读这一栏，补得对就接受，太离谱说明它在乱补。
+## 4. End-to-End Recon and Same-Turn Fan-Out
 
-## 4. 侦察：停止条件写到「要回答的层级」，多切面默认同回合扇出
+A “stop when you find evidence” rule can yield the first error without its cause. A fixed lookback can make the executor search an arbitrary period exhaustively. Define the question that needs answering and let the executor determine the necessary range.
 
-- 「找到证据即停」会诱导早收尾：执行者看到一条直接报错就交差，没追到具体缺什么。另一个极端是「尽量往前搜、至少 14 天」，
-  它会按字面翻满。停止条件写成要回答的问题本身，范围交给它判断。
-- 复盘跨宿主派发会话发现，即使主会话模型具备强并行工具调用能力，面对 `run_command("dispatch.sh ...")` 时仍极易退化为单轨串行——把多个独立问题、多端或多层排查塞进同一份大侦察 brief，不仅墙钟耗时成倍拉长，还容易顾此失彼漏挖关键根因、诱发二次串行返工。
-- 因此侦察阶段默认**按正交切面拆成 2～4 路并在同一回合并发扇出**（不同 `<主题>-<切面>` 标签），同时守住单路力度底线：每路必须是端到端可独立回答的完整问题或完整切面（能独立追到根因与证据），不按单文件/单函数机械切碎，也不硬拆强串联因果链。
+Cross-harness records showed that even Leads with parallel tools tended to put unrelated questions or investigations across platforms or layers into one serial brief. That increased elapsed time and caused shallow investigations and repeated recon. Split independent aspects into 2–4 calls in the same turn with different topic-aspect labels. Each assignment needs enough context to identify a root cause and evidence on its own. Keep serial chains together and avoid splits by file or function.
 
-## 5. 不能派的两类
+## 5. Boundaries on Delegation
 
-- **状态正在变**：用户正在授权、改配置。派出去的执行者拿到的是旧状态，查完的结论我同时段已经自己核实过一遍，等于付两次钱。
-- **决定性验证是一次只有我能做的写操作**。
+Changing state such as authorization or configuration quickly makes an executor's snapshot stale and can duplicate work. Keep such tasks with the Lead, along with decisive writes that only the Lead can perform. If explicitly asked to delegate one, briefly propose a split or handle it directly.
 
-用户点名派这类任务时，先一句话提议拆分或自己做。
+## 6. Dispatch Lessons
 
-## 6. 脚本层面踩过的坑
+- The brief is copied into the run directory. Review the copy the executor actually received.
+- A manual `pgrep -f <run-directory>` wait loop matched itself. Use background calls and completion notifications.
+- Bash reading a modified `dispatch.sh` mid-run caused failures and missing records. The script body sits in `main`.
+- Passing a run directory as a session ID silently opened a fresh context. `RESUME` accepts a task ID or run directory, checks the ID format, and warns if it fails to resume the original session.
+- `codex exec resume` does not accept `-s / -C / --add-dir` or inherit initial writable permissions. Specify `-c sandbox_mode` and `writable_roots` explicitly.
+- Read-only home directories prevented credential refreshes, worktree index locks, writes to shared Git objects, and fnm symlink updates. Use `DELEGATE_WRITABLE` for necessary paths and scope Git access to the relevant worktree Git directory and shared `objects/`.
+- Fast capacity errors can yield no output. Retry once automatically.
+- Artifacts in /tmp escaped verification. Use the assigned run directory. Dispatch rejects briefs requiring writes to /tmp.
 
-都已在 `scripts/dispatch.sh` 里处理，换执行者时值得逐条检查：
+## 7. Ledger Definitions
 
-- 派发后又改 brief：dispatch 已经拷走旧版。→ brief 拷进 run 目录，以 run 目录里的为准。
-- 用前台 `&` 启动再自写 `while pgrep -f <run目录>` 等待：`pgrep -f` 匹配到等待脚本自己，空等一小时。→ 一律后台调用、等通知。
-- 派发运行中改了 dispatch.sh 本身，bash 边读边执行导致崩溃、没记账。→ 整个脚本包在 `main` 函数里。
-- 续派时把 run 目录当会话 id 传，执行者静默开了新会话，上下文全丢。→ `RESUME` 同时接受 task_id 和 run 目录，校验会话 id 格式，没接上原会话就告警。
-- `codex exec resume` 不接受 `-s / -C / --add-dir`，也不沿用首派的放行。→ resume 时用 `-c sandbox_mode` + `writable_roots` 显式给。
-- 沙箱只读家目录：CLI 登录态刷新回写失败、git worktree 的 gitdir 在主仓 `.git/worktrees/` 下写不了 index.lock、写树对象时共享 `.git/objects` 只读、
-  fnm 的 node 软链目录只读。→ 按需放行（`DELEGATE_WRITABLE`），只放本 worktree 自己的 gitdir 与共享 `objects/`，不放整个主仓 `.git`。
-- 模型容量报错很快退出、无产出。→ 自动重试一次。
-- 执行者把中间产物写到 /tmp，复核时漏看。→ 固定写 run 目录，brief 指定 /tmp 写入会被拒收。
+- Group rounds by task. Rework keeps the original ID through `RESUME` or `TASK=`, so multiple attempts do not count as multiple first passes. Dispatch rejects a same-day label collision because it could also resume or review the wrong session.
+- Attribute tasks to the window of their first round and count only rounds before the end of that window. Report prior tasks reopened this period under `reopened` or first-pass rates will be inflated.
+- Refuse resumption when the previous round lacks a score. Quickly stopped attempts, often the most important contract-gap evidence, easily go unscored. Use explicit `--gap` enums and `--gap-detail` for free text. Redirecting ledger errors previously hid missed notes.
+- Share a file lock between `auto` append and `note` rewrite. Replace the rewritten ledger atomically to avoid overwriting concurrent entries.
+- A first pass is one successful round without substantial Lead repairs. Use `--hand-fixed` for substantive repairs. Smoke labels beginning with `smoke` are omitted from efficiency measures.
+- Compare token usage between the three main hosts and executors after excluding subagents, bots, and headless dispatches. The comparison measures workload distribution, with pricing treated separately. Low delegated share warrants checking for missed dispatches.
 
-## 7. 记账口径
+## 8. Independent Code Review
 
-- **按任务聚合**，不按派发轮次：返工沿用原 task_id（`RESUME` 或 `TASK=`），否则一个需求返工三次会被记成三个「一次通过」。
-  反过来，新派撞上已有 task_id（同一天同标签）会被拒绝：不相干的两个任务并成一个，台账会混，`RESUME` / `REVIEW` 也可能接错会话。
-- **周报窗口**：任务按首轮落在哪期归哪期，只看期末之前的轮次，同一窗口重算结果不变。往期首派、本期又返工的任务单列 `reopened`；
-  不单列的话，跨期返工哪一期都不计，一次通过率会系统性偏高。
-- **评定漏记要拦在续派前**：首轮很快停下的轮次最容易漏记（Lead 补完契约就直接续派），而它们正是契约缺口的主要样本。
-  所以上一轮没记评定时 `RESUME` / `TASK=` 拒绝；`--gap` 枚举之外另收 `--gap-detail` 自由文本，
-  因为实测 Lead 反复把具体缺口写进 `--cause` / `--gap` 被拒，且曾用 `>/dev/null 2>&1` 吞掉报错，台账静默缺条。
-- 台账写入共用一把文件锁：并行派发结束时的 `auto` 追加和 `note` 的整表改写交错，会把刚追加的记录覆盖掉；整表改写走临时文件加原子替换。
-- 一次通过 = 只派一轮、pass、复核后没手修。复核后自己补改过要老实记 `--hand-fixed`。
-- 冒烟任务（标签以 smoke 开头）不进效率统计。
-- 三端主会话（排除子代理、自动化 bot 与无头派发）和执行者的 **token 比例**只看工作量分布，不看钱（单价不同）。比例长期很低说明工作量没真的移出去，回到「漏派」找原因。
+First-pass implementation was below 20% in the ledger sample. Nearly half of tasks had Lead fixes, but only around 30% of those were issues static review could catch: logic bugs, missing work on another side, or deleting still-needed material. The rest were incomplete checks after environment failures, 1–3 line adjustments, and device or eval regressions. Review risky work with complete logs and mark only substantive hand fixes.
 
-## 8. 审查：另一个模型审，主管裁决，原会话修
+- Use a separate model family for independent perspective. The Lead checks consistency with intent, scope, affected surfaces, and complexity.
+- Adjudicate before giving feedback to the executor, which otherwise tends to implement false findings literally. Give the reviewer the actual contract and accepted gaps, without the Lead's reasoning, to avoid bias and spurious objections.
+- Start with a clean context each time, including re-review. Reuse the same diff across reviewers for paired comparisons, since isolated tasks are hard to compare.
+- Read-only sandboxes can block Node or Go cache writes. Keep tests with implementation. Code review stays static and refuses writes.
+- Score review adoption, rejection, and misses separately. Compare hand-fix rates for reviewed and unreviewed work without counting review as implementation rework.
 
-- 台账里施工一次通过不到两成，手修占了近一半任务。但按备注拆开，手修里只有约三成是只读审查拦得住的（逻辑错、漏改另一端、
-  误删仍有效的内容）；其余是环境中断后收尾检查没跑完、1~3 行微调、真机或 eval 回归。所以审查只在有风险的改动上派，
-  前提是验收日志完整；`hand_fixed` 只记实质性补改，否则这个指标被收尾噪音淹没，看不出审查的效果。
-- 审查交给另一个模型族，避开执行者自己的盲区；主管终审只看意图（偏没偏契约、漏没漏端、有没有过度设计）。
-- 报告**先经主管裁决再交执行者**：执行者按字面执行，误报和与已拍板取舍冲突的意见它也会照改。裁决只读问题清单和对应几行，比读整份 diff 便宜。
-- 审查者拿契约原文，不拿主管的思考过程：没有契约，它会把有意为之的行为当 bug；给了思考过程，它会被带着走。
-  主管已接受的契约缺口要告诉它，否则这些有意的补全会被当成问题报出来。
-- 审查无状态：不续派审查会话，二审不带上一轮报告。追问一个 codex 会话不如主管自己读那几行；无状态才能拿同一份 diff
-  给两个模型各审一次做配对比较，日常零散的换模型样本少、任务难度不一，比不出结论。
-- 审查是纯静态只读（只读沙箱 + 拒绝越界请求）：只读沙箱里 node / go 的缓存目录不可写，跑测试必然失败还会算成环境失败；测试归施工。
-- 审查轮单独记账（采纳、驳回、漏报），不计入施工轮次，否则每个审查过的任务都会被算成返工；施工任务按审查过与否分行，直接对比手修率。
+## 9. Design Review Across Hosts
 
-## 9. 方案评审与多宿主 Lead 的异构路由
+Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. A Claude or Codex Lead generally gets agy Gemini (`gemini-4-carbon-medium`). When the Lead is agy (for example `gemini-4-neon-high` or `gemini-4-carbon-medium`), route away from Gemini using `alt_when_same_cli_as_lead`, normally Codex `astra` at medium effort. Dispatch detects `lead_cli` and `lead_model`, falls back to private config, and logs both for `ledger.py stats --by-lead` and weekly quality comparisons.
 
-- 审查只能拦实现错误；方案错了，施工和审查做得再好也是白做。而方案是主管写、主管拍板、主管复核，全程没有外部视角。
-  所以复杂方案拍板前加一轮评审，交给**与当前 Lead 不同的模型族**，盲区重叠最少：
-  - 当 Lead 是 Claude 或 Codex 时，方案评审默认派给 agy（Gemini，如 `gemini-4-carbon-medium`）；
-  - 当 Lead 切到 agy（例如用 `gemini-4-neon-high` 或 `gemini-4-carbon-medium` 做主线程）时，若方案评审仍走 agy 就会变成 Gemini 自评。
-    `dispatch.sh` 自动识别当前会话的 `lead_cli` / `lead_model`（或读取私有配置 `agent-lead.json`），一旦发现方案评审后端与 Lead 同属一个 CLI，
-    默认自动切到 `alt_when_same_cli_as_lead`（`codex` 的 `astra` `medium`）；同时把 `lead_cli` 和 `lead_model` 记进台账，
-    便于用 `ledger.py stats --by-lead` 和每周 `agent-retro` 直接对比不同 Lead 模型的契约质量与一次通过率。
-- 施工（有状态写代码 + `RESUME` 续派）默认仍固定走 `codex`，因为 `codex` 的 `workspace-write` 沙箱与 `writable_roots` 边界最稳；
-  `agy` 与 `claude` 在 `dispatch.sh` 里承担无状态只读阶段（方案评审、代码审查、单轮侦察），并设 `RSTACK_DISPATCHED=1` 阻止子会话递归派发。
-- 评审沿用审查的几条原则：拿方案和已拍板约束，不拿主管的推导；无状态不续派，才能配对比较；报告先经主管裁决。
-- 多加一条：**驳回要摆给用户看**。审查批评的是执行者的代码，评审批评的是主管自己的方案，主管裁决时天然倾向驳回；
-  只记在台账里等于没有制衡。
-- 评审是只读的，但 agy 拿不到 codex 那种只读沙箱。实测过几种做法：
-  - `--mode plan` 不保证只读（照样写文件），headless 下还会停在「写计划、等确认」，不能用；
-  - allow / deny 列表能硬拦写文件，但维护成本高，被拒的命令还可能让整轮没有输出；
-  - 最后用 agy 默认的自动审核，只读靠评审约束，派发后照常比对工作区，有改动就告警。
-- agy 的几个脚本坑：`-p` 会吞掉紧跟的下一个参数当 prompt，prompt 要放最后；单个参数有长度上限，长材料改为让它读文件；
-  它的系统提示倾向把长报告写成 artifact、回复里只留链接，所以约束里明确要求报告写在回复正文；
-  结果解析用 `\x1f` 分隔，`\t` 是 IFS 空白，会话 id 为空时告警会错位。
-- 这一节的不少脚本问题，是让 carbon 评审这个方案本身时抓出来的（10 条意见采纳或部分采纳 9 条）。
+- Keep stateful implementation with Codex because its `workspace-write` and `writable_roots` provide clear boundaries. agy and Claude handle stateless read-only phases. `RSTACK_DISPATCHED=1` blocks recursive dispatch.
+- Review the proposal and settled constraints without the Lead's derivation. Start fresh each time and adjudicate findings before updating the design. Explain rejected findings to the user because the Lead is deciding on feedback about their own proposal.
+- agy plan mode allowed file writes and could stop for confirmation in headless mode. Allow and deny lists were brittle and could suppress output. Current agy dispatch uses the default automatic approval behavior, read-only instructions, and a post-run workspace comparison with warnings.
+- For agy, `-p` consumes the next argument as the prompt. Put the prompt last and use a file for long material. Require the final reply to include the report because the host tends to create artifacts and return only links. Parse with `\x1f` because `\t` is IFS whitespace and can shift fields when the session ID is empty.
+- A Carbon review of this design identified several script issues. Nine of ten findings were adopted fully or partially.
 
-## 10. 对照过、但没采用的模式
+## 10. Approaches Considered
 
-- 严格的「主管只规划、不碰代码」：返工瓶颈在契约，不在执行；完全不下场只会让契约更差，小修冷启动也不划算。
-  采用的是反过来的默认值——施工默认派，例外只有三种。
-- 派完由脚本自动重跑验收再续派：执行者已经跑过验收，重复跑测试。
-- 多执行者冗余路由：执行者只有一个时，路由没有意义；对**同一个单点问题**派双模型冗余侦察只在高风险根因排查时临时用（区别于第 4 节按正交切面拆分的并发侦察）。
-- 返工时自动升推理档（级联回退）：只对 `cause=capability` 的返工有意义，先攒数据。
+- A strictly planning-only Lead would worsen contracts when hands-on details are needed and impose cold starts on tiny fixes. Implementation normally goes to the executor with three explicit exceptions.
+- Automatic post-dispatch acceptance reruns would duplicate the executor's checks.
+- Redundant routing is useful for high-risk root-cause work with paired models on the same question. Routine recon splits independent aspects.
+- Automatically escalating reasoning during rework may help `cause=capability`. Gather evidence first.
