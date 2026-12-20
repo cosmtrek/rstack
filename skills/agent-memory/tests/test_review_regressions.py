@@ -75,7 +75,7 @@ class ReviewRegressions(Fixture):
             "{'id':ids[1],'disposition':'conflict','operation':1},"
             "{'id':ids[3],'disposition':'add','operation':2},"
             "{'id':'note:unknown','disposition':'skip','operation':0}]\n"
-            "    print(json.dumps({'operations':ops,'note_dispositions':replies}))\n")
+            "    print(json.dumps({'operations':ops,'note_dispositions':replies,'candidate_dispositions':[]}))\n")
         self.cli("run")
         ids.sort()
         consumed = set(self.batches()[0]["notes"])
@@ -88,7 +88,7 @@ class ReviewRegressions(Fixture):
         self.override_consolidate(
             "    note = sorted(data['notes'])[0]\n"
             "    print(json.dumps({'operations':[{'op':'skip','reason':'already known'}],"
-            "'note_dispositions':[{'id':note,'disposition':'skip','operation':0}]}))\n")
+            "'note_dispositions':[{'id':note,'disposition':'skip','operation':0}],'candidate_dispositions':[]}))\n")
         self.cli("run")
         self.assertEqual(self.batches()[0]["notes"], [ids[0]])
         self.assertEqual(set(dict(self.store.notes())), {ids[1]})
@@ -426,7 +426,8 @@ with store.locked():
             "'description':'When reviewing code','claim':'Keep it concise.','why':'Easier to scan.',"
             "'sources':[key]}\n"
             "    bad = dict(op, scope='topic:bot-team', name='Invalid topic')\n"
-            "    print(json.dumps({'operations':[bad,op],'note_dispositions':[]}))\n")
+            "    print(json.dumps({'operations':[bad,op],'note_dispositions':[],"
+            "'candidate_dispositions':[{'id':data['candidates'][0]['candidate_id'],'disposition':'add','operation':1}]}))\n")
         outcome = self.cli("run")
         files = self.store.snapshot()
         self.assertIn("global/review-format.md", files)
@@ -443,7 +444,7 @@ with store.locked():
         rows[0]["cwd"] = "/"
         write_rows(self.claude, rows)
         self.stub("""import json, sys
-data = json.loads(sys.argv[-1].splitlines()[-1])
+data = json.loads(sys.stdin.read().splitlines()[-1])
 if "turns" in data:
     assert data["topic"] == "" and data["known_topics"] == ["known-project"], data
     candidate = {"type": "feedback", "scope": "global", "claim": "Use brief reviews.",
@@ -460,7 +461,9 @@ else:
                  "how": candidate["how"],
                  "sources": [candidate["evidence"]["key"]]}
     print(json.dumps({"operations": [operation, dict(operation, scope="topic:invented", name="Other"),
-                                     dict(operation, scope="global")]}))
+                                     dict(operation, scope="global")],
+                      "candidate_dispositions": [{"id": c["candidate_id"], "disposition": "add", "operation": i}
+                                                 for c, i in zip(data["candidates"], [0, 2])]}))
 """)
         outcome = self.summary(self.cli("run"))
         self.assertEqual(outcome["skips"], {"invalid-candidate": 1, "invalid-operation": 1})

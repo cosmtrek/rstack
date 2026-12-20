@@ -66,17 +66,53 @@ def note(store, config, now, words):
     print(filename)
 
 
-def find(store, words):
-    query = " ".join(words).casefold()
+def find(store, words, *, here=False, topic=None, include_global=False):
+    terms = set(" ".join(words).casefold().split())
+    if not terms:
+        raise MemoryError("find 需要至少一个关键词")
     head = store.head()
     if head:
         applied = store.safe(".state/applied")
         if not applied.is_file() or applied.read_text().strip() != head:
             raise MemoryError("当前记忆批次等待发布器完成对账")
-    for name, (fields, body) in sorted(entry_items(store.snapshot(head)).items()):
-        values = (fields["name"], fields["description"], body, name)
-        if any(query in value.casefold() for value in values):
-            print(f"{fields['name']}\t{fields['description']}\t{store.root / name}")
+    files = store.snapshot(head)
+    aliases = json.loads(files.get(".state/aliases.json", "{}"))
+    if here:
+        topic, _ = topic_for(os.getcwd(), aliases, options(store.home))
+        include_global = True
+    topic = aliases.get("topics", {}).get(topic, topic)
+    review_path = store.safe(".state/review-state.json")
+    review = json.loads(review_path.read_text()) if review_path.is_file() else {}
+    if not isinstance(review, dict):
+        raise MemoryError("记忆复核状态必须为 JSON 对象")
+    review = review.get("entries", review)
+    if not isinstance(review, dict):
+        raise MemoryError("记忆复核条目必须为 JSON 对象")
+    ranked = []
+    for name, (fields, body) in entry_items(files).items():
+        project = entry_project(name)
+        if (topic is not None or include_global) and not (
+                (project and project == topic) or (not project and include_global)):
+            continue
+        state = review.get(name)
+        state = state if isinstance(state, dict) else {}
+        entry_aliases = state.get("aliases")
+        entry_aliases = entry_aliases if isinstance(entry_aliases, list) else []
+        layers = [(fields["name"],), (fields["description"],), entry_aliases, (Path(name).stem,), (body,)]
+        layers = [tuple(value.casefold() for value in layer if isinstance(value, str)) for layer in layers]
+        hits = [0] * len(layers)
+        for term in terms:
+            for index, layer in enumerate(layers):
+                if any(term in value for value in layer):
+                    hits[index] += 1
+                    break
+        if any(hits):
+            rank = (-sum(hits), here and project != topic, *(-count for count in hits), name)
+            verify = " [待核实]" if state.get("status") == "needs-verify" else ""
+            line = f"{fields['name']}\t{fields['confirmed']}{verify}\t{fields['description']}\t{store.root / name}"
+            ranked.append((rank, line))
+    for _, line in sorted(ranked):
+        print(line)
 
 
 def revert(store, target, now):
@@ -174,7 +210,20 @@ def rescan(store, target, now):
     if not BATCH.fullmatch(target) or f".state/batches/{target}.json" not in files:
         raise MemoryError("找不到指定批次")
     record = json.loads(files[f".state/batches/{target}.json"])
-    published = {":".join(key.split(":")[:2]) for op in record.get("operations", []) for key in op.get("sources", [])}
+    # Git order also handles two batches created in the same second, when
+    # their filenames differ only by the random suffix.
+    history = store.git("log", "--first-parent", "--format=%(trailers:key=Memory-Batch,valueonly)", head).split()
+    later = history[:history.index(target)] if target in history else [
+        path.removeprefix(".state/batches/").removesuffix(".json")
+        for path in files if path.startswith(".state/batches/") and path > f".state/batches/{target}.json"
+    ]
+    published = set()
+    for batch_id in [target, *later]:
+        manifest = f".state/batches/{batch_id}.json"
+        if manifest in files:
+            published.update(":".join(key.split(":")[:2])
+                             for op in json.loads(files[manifest]).get("operations", [])
+                             for key in op.get("sources", []))
     sessions = [key for key in record.get("sessions", []) if key not in published]
     sources = {row["source"] + ":" + row["id"]: row for row in read_rows(files, ".state/sources.jsonl")}
     dropped = [key for key in sessions if sources.pop(key, None) is not None]
@@ -214,7 +263,12 @@ def main():
     batch.add_argument("--since", help="ISO 日期或时间，默认最近 24 小时")
     batch.add_argument("--until", help="只处理这个时间之前的对话，用于按时间顺序回放历史")
     commands.add_parser("note").add_argument("text", nargs="*")
-    commands.add_parser("find").add_argument("query", nargs="+")
+    search = commands.add_parser("find")
+    scope = search.add_mutually_exclusive_group()
+    scope.add_argument("--here", action="store_true", help="搜索当前项目和全局条目")
+    scope.add_argument("--topic", help="搜索指定项目")
+    search.add_argument("--global", dest="include_global", action="store_true", help="搜索全局条目")
+    search.add_argument("query", nargs="+")
     commands.add_parser("revert").add_argument("target")
     commands.add_parser("rescan", help="重新读取某批次里没有发布条目的会话").add_argument("batch")
     commands.add_parser("status")
@@ -228,7 +282,7 @@ def main():
         note(store, options(home), now, args.text)
         return
     if args.command == "find":
-        find(store, args.query)
+        find(store, args.query, here=args.here, topic=args.topic, include_global=args.include_global)
         return
     if args.command == "run":
         try:

@@ -1,6 +1,7 @@
 """Validate model operations and publish a recoverable private Git batch."""
 from contextlib import contextmanager
 from datetime import date
+import difflib
 import errno
 import fcntl
 from hashlib import sha256
@@ -27,6 +28,12 @@ NOTE = re.compile(BATCH_PATTERN + r"\.md")
 BATCH = re.compile(BATCH_PATTERN)
 # Keep every source an updated entry merges, so reverting a batch can withdraw all of them.
 MAX_SOURCES = 20
+ENTRY_BODY_BYTES = 8192
+PENDING_CANDIDATES = ".state/pending-candidates.jsonl"
+CANDIDATE_ID = re.compile(r"cand:[0-9a-f]{16}")
+CANDIDATE_FIELDS = {"candidate_id", "type", "scope", "claim", "why", "how", "evidence", "topic", "said_at"}
+CANDIDATE_REQUIRED = {"candidate_id", "type", "scope", "claim", "evidence", "topic"}
+MAX_CANDIDATE_RETRIES = 3
 FIELDS = {"name", "description", "type", "sources", "confirmed"}
 WHY = "\n\n**Why:** "
 HOW = "\n\n**How to apply:** "
@@ -125,7 +132,7 @@ def validate_entry(name, fields, body):
         raise MemoryError("条目需要命题")
     if fields["type"] in ("feedback", "project") and not why.strip():
         raise MemoryError("条目需要理由")
-    if len(body.splitlines()) > 80 or len(body.encode()) > 8192:
+    if len(body.splitlines()) > 80 or len(body.encode()) > ENTRY_BODY_BYTES:
         raise MemoryError("条目超过行数或大小上限")
 
 
@@ -348,6 +355,65 @@ def validate_index_limits(files):
                 raise MemoryError("索引复扫发现凭证")
 
 
+def validate_candidate_body(candidate, original=""):
+    claim, why, how = (candidate.get(key, "") for key in ("claim", "why", "how"))
+    if not all(isinstance(value, str) for value in (claim, why, how)) or not claim.strip():
+        raise MemoryError("候选正文无效")
+    body = claim + (WHY + why if why else "") + (HOW + how if how else "")
+    try:
+        size = len(body.encode())
+    except UnicodeError:
+        raise MemoryError("候选正文包含无效的 Unicode 字符") from None
+    if size > ENTRY_BODY_BYTES:
+        raise MemoryError("候选正文超过大小上限")
+    if len(original) >= 400 and any(
+            len(value) >= 400 and (
+                original in value or value in original
+                or difflib.SequenceMatcher(None, original, value, autojunk=False).find_longest_match(
+                    0, len(original), 0, len(value)
+                ).size >= 400
+            ) for value in (claim, why, how)):
+        raise MemoryError("候选正文照抄长段用户消息")
+
+
+def validate_pending_candidate(row, original=""):
+    if not isinstance(row, dict) or set(row) != {"candidate", "retries"}:
+        raise MemoryError("待重试候选结构无效")
+    retries = row["retries"]
+    if type(retries) is not int or not 0 <= retries < MAX_CANDIDATE_RETRIES:
+        raise MemoryError("待重试候选重试次数无效")
+    candidate = row["candidate"]
+    if (not isinstance(candidate, dict) or not CANDIDATE_REQUIRED <= set(candidate)
+            or set(candidate) - CANDIDATE_FIELDS):
+        raise MemoryError("待重试候选字段无效")
+    cid = candidate["candidate_id"]
+    if not isinstance(cid, str) or not CANDIDATE_ID.fullmatch(cid):
+        raise MemoryError("待重试候选 ID 无效")
+    kind = candidate["type"]
+    if not isinstance(kind, str) or kind not in TYPES:
+        raise MemoryError("待重试候选类型无效")
+    scope = candidate["scope"]
+    if not isinstance(scope, str) or (
+            scope != "global" and not (scope.startswith("topic:") and re.fullmatch(KEY, scope.removeprefix("topic:")))):
+        raise MemoryError("待重试候选范围无效")
+    topic = candidate["topic"]
+    if not isinstance(topic, str) or (topic and not re.fullmatch(KEY, topic)):
+        raise MemoryError("待重试候选项目无效")
+    said = candidate.get("said_at")
+    if said is not None and not single(said, 64):
+        raise MemoryError("待重试候选时间无效")
+    for field in ("why", "how"):
+        if field in candidate and (not isinstance(candidate[field], str) or not candidate[field].strip()):
+            raise MemoryError("待重试候选理由或应用方式无效")
+    if kind in ("feedback", "project") and "why" not in candidate:
+        raise MemoryError("待重试候选缺少理由")
+    evidence = candidate["evidence"]
+    if (not isinstance(evidence, dict) or evidence.keys() != {"key"}
+            or not single(evidence["key"], 256)):
+        raise MemoryError("待重试候选来源只能保存证据键")
+    validate_candidate_body(candidate, original)
+
+
 def validate_files(files):
     validate_index_limits(files)
     for name, value in files.items():
@@ -358,6 +424,9 @@ def validate_files(files):
         # JSON stores escaped line breaks, so inspect the decoded scalar values.
         if name.endswith(".jsonl"):
             data = parse_jsonl(value)
+            if name == PENDING_CANDIDATES:
+                for row in data:
+                    validate_pending_candidate(row)
         elif name.endswith(".json"):
             data = json.loads(value)
             if name.startswith(".state/batches/"):
@@ -383,7 +452,7 @@ def validate_files(files):
 def managed(name):
     return (bool(INDEX.fullmatch(name)) or bool(ENTRY.fullmatch(name)) or bool(SOURCE_SHARD.fullmatch(name)) or bool(re.fullmatch(
         r"(?:log|retro-candidates)/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md|"
-        r"\.state/(?:sources|pending|runs|tombstones)\.jsonl|\.state/(?:aliases|directions|note-cursor)\.json",
+        r"\.state/(?:sources|pending|pending-candidates|runs|tombstones)\.jsonl|\.state/(?:aliases|directions|note-cursor)\.json",
         name)) or (name.startswith(".state/batches/") and name.endswith(".json")
                    and bool(BATCH.fullmatch(name.removeprefix(".state/batches/")[:-5]))))
 

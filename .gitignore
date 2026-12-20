@@ -34,6 +34,8 @@ skills/agent-memory/config.json
 **/.state/
 **/sources.jsonl
 **/pending.jsonl
+**/pending-candidates.jsonl
+**/review-state.json
 **/tombstones.jsonl
 **/runs.jsonl
 **/aliases.json

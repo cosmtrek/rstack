@@ -102,7 +102,7 @@ class SecondReview(Fixture):
         (self.store.root / "inbox" / first).write_text("Always omit this note.\n")
         (self.store.root / "inbox" / second).write_text("Process this later note.\n")
         stub = STUB.replace('    sources =', '''    if any("Always omit" in item for item in data["notes"].values()):
-        print(json.dumps({"operations": [], "note_dispositions": []}))
+        print(json.dumps({"operations": [], "note_dispositions": [], "candidate_dispositions": []}))
         sys.exit(0)
     sources =''')
         (self.root / "model-stub.py").write_text(stub)
@@ -197,7 +197,7 @@ class SecondReview(Fixture):
         self.configure(known_repos=[str(repo)])
         marker = self.root / "consolidate-checked"
         (self.root / "model-stub.py").write_text(f"""import json, pathlib, sys
-data = json.loads(sys.argv[-1].splitlines()[-1])
+data = json.loads(sys.stdin.read().splitlines()[-1])
 if "turns" in data:
     assert data["known_topics"] == ["current-repo", "otherrepo"], data["known_topics"]
     assert data["topic"] == "current-repo"
@@ -211,7 +211,9 @@ else:
     assert "ship review stage" in context["recent_commits"]
     assert data["candidates"][0]["scope"] == "topic:" + key
     pathlib.Path({str(marker)!r}).touch()
-    print(json.dumps({{"operations": [{{"op": "skip", "reason": "already shipped"}}], "note_dispositions": []}}))
+    print(json.dumps({{"operations": [{{"op": "skip", "reason": "already shipped"}}], "note_dispositions": [],
+                      "candidate_dispositions": [{{"id": c["candidate_id"], "disposition": "skip", "operation": 0}}
+                                                 for c in data["candidates"]]}}))
 """)
         rows = claude_rows()
         rows[0]["cwd"] = str(current)

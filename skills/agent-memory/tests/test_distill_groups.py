@@ -10,7 +10,7 @@ from publish import read_rows
 
 
 STUB = """import json, os, pathlib, sys
-prompt = sys.argv[-1]
+prompt = sys.stdin.read()
 instructions, hint, raw = prompt.rsplit("\\n", 2)
 data = json.loads(raw)
 prepared_bytes = len((instructions + "\\n" + raw).encode())
@@ -18,7 +18,9 @@ with (pathlib.Path(os.environ["RSTACK_HOME"]) / "calls").open("a") as log:
     print(json.dumps([prepared_bytes, data]), file=log)
 
 if "turns" not in data and "sessions" not in data:
-    print(json.dumps({"operations": []}))
+    print(json.dumps({"operations": [{"op": "skip", "reason": "already known"}],
+                      "candidate_dispositions": [{"id": c["candidate_id"], "disposition": "skip", "operation": 0}
+                                                 for c in data["candidates"]]}))
     sys.exit(0)
 
 grouped = "sessions" in data

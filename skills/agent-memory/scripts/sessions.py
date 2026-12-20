@@ -33,6 +33,7 @@ AGY_DISPATCH = re.compile(
 )
 BOT_PREFIX = '<bot_context readonly="true">'
 SKIP_USER = ("<environment_context>", "<turn_aborted>", "<local-command-", "# AGENTS.md instructions",
+             "<command-name>/dream</command-name>",
              "This session is being continued from a previous conversation", "Context handoff",
              # Another agent wrote this message through T3 (delegated tasks, thread messages), not the user.
              "[T3 Code: the agent in T3 thread ")

@@ -29,10 +29,10 @@ NOW = datetime.now(timezone.utc)
 TIME = (NOW - timedelta(minutes=1)).isoformat()
 ENTRY = "global/review-format.md"
 STUB = """import json, pathlib, sys
-prompt = sys.argv[-1]
+prompt = sys.stdin.read()
 assert prompt.startswith("[RSTACK AGENT MEMORY INTERNAL v1]\\n")
 assert not any(pathlib.Path.cwd().iterdir())
-assert sys.stdin.read() == ""
+assert sys.argv[-1] == "-" and prompt not in sys.argv
 assert sys.argv[1:4] == ["-a", "never", "exec"]
 for flag in ("--ephemeral", "read-only", "mcp_servers={}", 'web_search="disabled"'):
     assert flag in sys.argv
@@ -57,7 +57,10 @@ else:
     }]
     dispositions = [{"id":note,"disposition":"add","operation":0}
                     for note in data["notes"] if note in sources[:5]]
-    print(json.dumps({"operations":operations,"note_dispositions":dispositions}))
+    candidate_dispositions = [{"id": c["candidate_id"], "disposition": "add", "operation": 0}
+                              for c in data["candidates"] if c["evidence"]["key"] in sources[:5]]
+    print(json.dumps({"operations":operations,"note_dispositions":dispositions,
+                      "candidate_dispositions":candidate_dispositions}))
 """
 
 
@@ -330,7 +333,7 @@ class PipelineTests(Fixture):
 import json
 from pathlib import Path
 import sys
-data = json.loads(sys.argv[-1].splitlines()[-1])
+data = json.loads(sys.stdin.read().splitlines()[-1])
 if "turns" in data:
     print(json.dumps({"candidates": [{"type": "reference", "scope": "topic:demo",
         "claim": "Observatory", "how": "Nebula", "evidence": {
@@ -339,7 +342,9 @@ else:
     native = {Path(name).name: body for name, body in data["contexts"]["demo"]["native"].items()}
     assert set(native) == {"MEMORY.md", "z-nebula.md"} | {f"observatory-{i}.md" for i in range(4)}, native
     assert native["MEMORY.md"] == "Directory\n" + "x" * 1790
-    print(json.dumps({"operations": []}))
+    print(json.dumps({"operations": [{"op": "skip", "reason": "already known"}],
+                      "candidate_dispositions": [{"id": c["candidate_id"], "disposition": "skip", "operation": 0}
+                                                 for c in data["candidates"]]}))
 """)
         result = self.cli("run")
         summary = json.loads(result.stdout.splitlines()[-1].removeprefix("summary "))
@@ -444,7 +449,7 @@ with store.locked():
         note = self.cli("note",input=text).stdout.strip()
         self.assertEqual((self.store.root/"inbox"/note).read_text().strip(),filtered)
         stub = self.root/"model-stub.py"
-        checks = "\n".join(f"assert {secret!r} not in sys.argv[-1]" for secret in secrets)
+        checks = "\n".join(f"assert {secret!r} not in prompt and {secret!r} not in repr(sys.argv)" for secret in secrets)
         stub.write_text(stub.read_text()+checks+"\n")
         result = self.cli("run")
         self.assertIn(ENTRY,self.store.snapshot())

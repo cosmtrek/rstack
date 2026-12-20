@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 import difflib
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -14,11 +15,13 @@ import subprocess
 import tempfile
 from uuid import uuid4
 
-from collect import collect, live_repo, path, topic_for
+from collect import (BOT_WORKSPACES, collect, dispatch_ids, excluded_cwd, has_no_memory_marker, live_repo, path,
+                     topic_for)
 from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path
 from filter import clean, scrub
-from publish import (TYPES, apply_operations, append_report, entry_items, entry_project, migrate_aliases,
-                     read_rows, scope_project, set_state, validate_files)
+from publish import (PENDING_CANDIDATES, TYPES, apply_operations, append_report, entry_items, entry_project, migrate_aliases,
+                     read_rows, scope_project, set_state, validate_candidate_body, validate_files,
+                     validate_pending_candidate)
 
 
 def identifier(now):
@@ -80,7 +83,12 @@ def latest_model():
 
 MODEL_INPUT_BYTES = 120000
 HINT_BYTES = 128
+CONSOLIDATE_SAFETY_BYTES = 256
 OMISSION = "[... omitted ...]"
+
+
+def prepare_prompt(stage, payload):
+    return MARKER + "\n" + (SKILL / "prompts" / (stage + ".md")).read_text() + "\n" + dump(clean(payload))
 
 
 class Budget:
@@ -152,7 +160,7 @@ class Model:
             raise MemoryError("模型命令为空")
 
     def prepare(self, stage, payload):
-        return MARKER + "\n" + (SKILL / "prompts" / (stage + ".md")).read_text() + "\n" + dump(clean(payload))
+        return prepare_prompt(stage, payload)
 
     def input_size(self, prompt):
         size = len(prompt.encode()) + HINT_BYTES
@@ -204,11 +212,11 @@ class Model:
             "--skip-git-repo-check", "--json",
         ]
         args.extend(["-m", self.name])
-        args.extend(["--", prompt])
+        args.extend(["--", "-"])
         self.store.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             with tempfile.TemporaryDirectory(prefix=".memory-model-", dir=self.store.home) as cwd:
-                result = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                result = subprocess.run(args, cwd=cwd, input=prompt, capture_output=True,
                                         text=True, encoding="utf-8", errors="replace",
                                         timeout=self.config.get("model_timeout", 240))
         except subprocess.TimeoutExpired as error:
@@ -282,6 +290,7 @@ def inferred_candidates(answer, turns, context):
         if (turn is None or not isinstance(quote, str) or not quote.strip()
                 or quote not in turn["user"] or (turn.get("excerpted") and OMISSION in quote)):
             raise MemoryError("distill 来源无法定位到本批用户消息")
+        validate_candidate_body(row, turn["user"])
         confirmation = evidence.get("confirmed_statement")
         earlier = ([context] if context else []) + [item for item in turns if item["offset"] < turn["offset"]]
         if confirmation is not None and (not isinstance(confirmation, str) or not confirmation.strip()
@@ -315,6 +324,8 @@ def distill_results(response, sessions, topic, known_topics, skips):
             if project:
                 referenced_projects.add(project)
             item["topic"] = topic
+            identity = [item["evidence"]["key"], item["type"], item["scope"], item["claim"]]
+            item["candidate_id"] = "cand:" + sha256(dump(identity).encode()).hexdigest()[:16]
             valid_items.append(item)
         validated.append((valid_items, referenced_projects))
     return validated
@@ -453,7 +464,7 @@ def select_native(sources, terms):
     return {**indexes, **dict(bounded_records(ranked, slots, slots * NATIVE_FILE_BYTES))}
 
 
-def consolidation(files, rules, withdrawn, candidates, contexts, notes, known_topics):
+def consolidation(files, rules, withdrawn, candidates, contexts, notes, known_topics, *, prepare=prepare_prompt):
     source_keys = {row["evidence"]["key"] for row in candidates} | {"note:" + key for key in notes}
     scopes = {row["scope"] for row in candidates}
     related = {scope.removeprefix("topic:") for scope in scopes if scope.startswith("topic:")}
@@ -467,12 +478,12 @@ def consolidation(files, rules, withdrawn, candidates, contexts, notes, known_to
     ranks = {"topics": [], "global_entries": []}
     for name, (fields, body) in entry_items(files).items():
         topic = entry_project(name)
-        matched = len(terms & keywords(fields["name"] + " " + fields["description"] + " " + body[:900]))
+        matched = len(terms & keywords(fields["name"] + " " + fields["description"] + " " + body))
         related_topic = topic in related
         if not matched and not related_topic:
             continue
         section = "topics" if topic else "global_entries"
-        rank = (not related_topic, -matched, name)
+        rank = (not matched, not related_topic, -matched, name)
         ranks[section].append((rank, (name, {"name": fields["name"], "description": fields["description"],
                                            "type": fields["type"], "confirmed": fields["confirmed"],
                                            "body": excerpt(body, 1800)})))
@@ -490,64 +501,109 @@ def consolidation(files, rules, withdrawn, candidates, contexts, notes, known_to
         "global_rules": rules,
         "known_topics": sorted(known_topics),
     }
-    # Make space for the full rules and task inputs before loading optional context.
-    remaining = max(0, MODEL_INPUT_BYTES - len(dump(payload).encode()) - 6000)
     topic_indexes = [(key, (key, excerpt(files[f"projects/{key}/MEMORY.md"], 12000)))
-                     for key in related if f"projects/{key}/MEMORY.md" in files]
+                     for key in sorted(related) if f"projects/{key}/MEMORY.md" in files]
     context_rows = [
         (key, (key, {**value, "native": select_native(value["native"], candidate_terms)} if value else value))
         for key, value in contexts.items()
     ]
-    for section, ranked, count, cap, as_map in (
+    sections = (
         ("withdrawn", withdrawals, 15, 6500, False),
-        ("topics", ranks["topics"], 12, 9500, True),
+        ("topics", ranks["topics"], 24, 24000, True),
         ("global_entries", ranks["global_entries"], 10, 7000, True),
         ("topic_indexes", topic_indexes, 4, 16000, True),
         ("contexts", context_rows, 5, 21000, True),
-    ):
+    )
+    for section, _, _, _, as_map in sections:
+        payload[section] = {} if as_map else []
+
+    def prepared_bytes():
+        return len(prepare("consolidate", payload).encode()) + HINT_BYTES
+
+    # Include the actual prompt header, filtered payload, and empty section keys.
+    size = prepared_bytes()
+    if size > MODEL_INPUT_BYTES and payload["index"]:
+        payload["index"] = ""
+        size = prepared_bytes()
+    remaining = max(0, MODEL_INPUT_BYTES - size - CONSOLIDATE_SAFETY_BYTES)
+    for section, ranked, count, cap, as_map in sections:
         selected = bounded_records(ranked, count, min(cap, remaining))
         value = dict(selected) if as_map else selected
         payload[section] = value
-        remaining = max(0, remaining - len(dump({section: value}).encode()))
+        remaining = max(0, remaining - len(dump(clean(value)).encode()) + 2)
+    # Admission and invocation use the same prepared prompt size. Trim lowest
+    # priority records first if serialization differs from the estimates.
+    size = prepared_bytes()
+    for section, _, _, _, as_map in reversed(sections):
+        if size <= MODEL_INPUT_BYTES:
+            break
+        value = payload[section]
+        while value and size > MODEL_INPUT_BYTES:
+            if as_map:
+                value.popitem()
+            else:
+                value.pop()
+            size = prepared_bytes()
     return payload
 
 
-def note_acknowledgements(result, operations, notes, skips):
-    replies = result.get("note_dispositions", [])
-    if not isinstance(replies, list) or len(replies) > 150:
-        skips["invalid-note-disposition"] += 1
+def acknowledgements(replies, operations, sources_by_id, skips, invalid):
+    if not isinstance(replies, list):
+        skips[invalid] += 1
         return {}
     acknowledged, repeated = {}, set()
     for reply in replies:
         if not isinstance(reply, dict) or clean(reply) != reply:
-            skips["invalid-note-disposition"] += 1
+            skips[invalid] += 1
             continue
         identifier = reply.get("id")
         index = reply.get("operation")
-        if not isinstance(identifier, str) or not identifier.startswith("note:") or identifier[5:] not in notes:
-            skips["invalid-note-disposition"] += 1
+        if not isinstance(identifier, str) or identifier not in sources_by_id:
+            skips[invalid] += 1
             continue
         if identifier in repeated:
             acknowledged.pop(identifier, None)
-            skips["invalid-note-disposition"] += 1
+            skips[invalid] += 1
             continue
         repeated.add(identifier)
         if type(index) is not int or not 0 <= index < len(operations):
-            skips["invalid-note-disposition"] += 1
+            skips[invalid] += 1
             continue
         operation = operations[index]
         disposition = reply.get("disposition")
         if (not isinstance(operation, dict) or not isinstance(disposition, str)
                 or operation.get("op") != disposition):
-            skips["invalid-note-disposition"] += 1
+            skips[invalid] += 1
             continue
         sources = operation.get("sources")
         if disposition not in ("skip", "conflict", "to-retro") and (
-                not isinstance(sources, list) or identifier not in sources):
-            skips["invalid-note-disposition"] += 1
+                not isinstance(sources, list) or sources_by_id[identifier] not in sources):
+            skips[invalid] += 1
             continue
         acknowledged[identifier] = index
     return acknowledged
+
+
+CANDIDATE_RETRIES = 3
+
+
+def settle_candidates(pending, distilled, acknowledged, accepted, skips, details):
+    for item in distilled:
+        key = item["candidate_id"]
+        previous = pending.pop(key, None)
+        if acknowledged.get(key) in accepted:
+            continue
+        skips["candidate-unconfirmed"] += 1
+        retries = previous["retries"] + 1 if previous else 0
+        if retries >= CANDIDATE_RETRIES:
+            skips["candidate-retry-limit"] += 1
+            details.append(("skip", f"{key}: candidate retry limit reached"))
+        else:
+            # The distill evidence was already verified. Persist only its locator.
+            candidate = previous["candidate"] if previous else {
+                **item, "evidence": {"key": item["evidence"]["key"]},
+            }
+            pending[key] = {"candidate": candidate, "retries": retries}
 
 
 def note_context(value, config):
@@ -610,14 +666,54 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
     aliases = json.loads(files.get(".state/aliases.json", "{}"))
     tombstones = read_rows(files, ".state/tombstones.jsonl")
     blocked = {row["source_key"] for row in tombstones}
+    pending_candidates = {}
+    pending_rows = read_rows(files, PENDING_CANDIDATES)
+    saved_contexts = {}
+    if pending_rows:
+        for source in sources.values():
+            context = source.get("context")
+            if isinstance(context, dict) and isinstance(context.get("key"), str):
+                original = context.get("user")
+                if isinstance(original, str):
+                    saved_contexts[context["key"]] = original
+    for row in pending_rows:
+        try:
+            validate_pending_candidate(row)
+            item = row["candidate"]
+            validate_candidate_body(item, saved_contexts.get(item["evidence"]["key"], ""))
+        except MemoryError:
+            summary["skips"]["invalid-pending-candidate"] += 1
+            continue
+        if item["evidence"]["key"] not in blocked:
+            pending_candidates[item["candidate_id"]] = row
     dispatch_home = path(config.get("dispatch_home") or str(store.home))
     dispatch_roots = [dispatch_home / "state" / "delegate" / "runs"]
     runs = read_rows(files, ".state/runs.jsonl")
     if runs and not explicit_since:
         since = min(since, datetime.fromisoformat(runs[-1]["time"]).timestamp())
     own_sessions = {session for row in runs for session in row.get("model_sessions", ())}
+    known_cwds = {key: row.get("cwd", "") for key, row in sources.items() if isinstance(row.get("cwd"), str)}
     stats, candidates, pending = collect(config, sources, pending, aliases, since, now.timestamp(), dispatch_roots,
                                          own_sessions)
+    if pending_candidates:
+        exclusion = config.get("exclude_cwd_globs", ["/tmp", os.environ.get("TMPDIR", "")])
+        exclusion = [os.path.normpath(os.path.expanduser(os.path.expandvars(glob))) for glob in exclusion if glob]
+        delegated = dispatch_ids(dispatch_roots)
+        for cid, row in list(pending_candidates.items()):
+            ev_key = row["candidate"]["evidence"]["key"]
+            parts = ev_key.split(":")
+            session_key = ":".join(parts[:2]) if len(parts) >= 2 else ""
+            src, sid = (parts[0], parts[1]) if len(parts) >= 2 else ("", "")
+            cwd = (sources.get(session_key, {}).get("cwd") or known_cwds.get(session_key, "")) if session_key else ""
+            removed_by_collect = session_key in known_cwds and session_key not in sources
+            if (removed_by_collect
+                    or (src, sid) in delegated
+                    or (src == "codex" and sid in own_sessions)
+                    or (cwd and (excluded_cwd(cwd, BOT_WORKSPACES)
+                                 or excluded_cwd(cwd, exclusion)
+                                 or has_no_memory_marker(cwd)))):
+                pending_candidates.pop(cid, None)
+                summary["skips"]["excluded-pending-candidate"] += 1
     summary["collect"] = dict(stats)
     print("collect " + dump(dict(stats)), flush=True)
     print("filter " + dump({"eligible_sessions": stats["eligible"], "complete_turns": stats["complete_turns"]}),
@@ -663,6 +759,7 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             known_topics[topic] = candidate["repo"]
     pick_limit = config.get("max_sessions", 40)
     picks = select_sessions(candidates, pick_limit, ready)
+    distilled = []
     for session in candidates:
         if session["turns"] and not any(map(ready, session["turns"])):
             reasons[session["key"]] = "until"
@@ -672,6 +769,25 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
                 reasons[session["key"]] = rule_status
         picks = []
     else:
+        for row in pending_candidates.values():
+            item = row["candidate"]
+            if until is not None and item["said_at"] and datetime.fromisoformat(item["said_at"]).timestamp() >= until:
+                continue
+            topic = item["topic"]
+            target = item["scope"].removeprefix("topic:") if item["scope"].startswith("topic:") else ""
+            topic = topic_aliases.get(topic, topic)
+            target = topic_aliases.get(target, target)
+            candidate = {**item, "topic": topic, "scope": f"topic:{target}" if target else "global"}
+            augmented_contexts = dict(contexts)
+            for project in (topic, target):
+                if project in known_topics and project not in augmented_contexts:
+                    augmented_contexts[project] = repo_context(known_topics[project], config)
+            payload = consolidation(files, rules, tombstones, distilled + [candidate],
+                                    augmented_contexts, notes, known_topics, prepare=model.prepare)
+            size = model.input_size(model.prepare("consolidate", payload))
+            if size is not None and budget.fits(size):
+                distilled.append(candidate)
+                contexts = augmented_contexts
         for name, (hint, topic, repo, body) in note_inputs.items():
             topic = topic_aliases.get(topic, topic)
             if topic != hint:
@@ -681,7 +797,8 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             repo = repo or known_topics.get(topic)
             if repo and topic not in contexts:
                 augmented_contexts[topic] = repo_context(repo, config)
-            payload = consolidation(files, rules, tombstones, [], augmented_contexts, augmented_notes, known_topics)
+            payload = consolidation(files, rules, tombstones, distilled, augmented_contexts, augmented_notes,
+                                    known_topics, prepare=model.prepare)
             size = model.input_size(model.prepare("consolidate", payload))
             if size is not None and budget.fits(size):
                 notes, contexts = augmented_notes, augmented_contexts
@@ -690,7 +807,8 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         if note_inputs:
             files[cursor_path] = dump({"after": next(reversed(note_inputs)), "through": through}) + "\n"
 
-    distilled, succeeded, contributing, partial = [], set(), set(), {}
+    seen_candidates = set(pending_candidates)
+    succeeded, contributing, partial = set(), set(), {}
     consolidation_reserve = config.get("consolidation_reserve", 32000)
     group_sessions = config.get("distill_group_sessions", 8)
     group_bytes = config.get("distill_group_bytes", 40000)
@@ -714,7 +832,7 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             reasons[key] = "until"
             continue
         topic = candidate["topic"]
-        plan = consolidation(files, rules, tombstones, distilled, contexts, notes, known_topics)
+        plan = consolidation(files, rules, tombstones, distilled, contexts, notes, known_topics, prepare=model.prepare)
         current_size = model.input_size(model.prepare("consolidate", plan)) or 0
         retain = max(consolidation_reserve, current_size + budget.minimum)
         shared = {"topic": topic, "known_topics": sorted(known_topics)}
@@ -774,6 +892,8 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         for (member, full_count), session, (new_items, referenced_projects) in zip(group, sessions, results):
             key = member["key"]
             summary["candidates"] += len(new_items)
+            new_items = list({item["candidate_id"]: item for item in new_items
+                              if item["candidate_id"] not in seen_candidates}.values())
             if new_items:
                 new_contexts = dict(contexts)
                 if member["repo"] and topic and topic not in contexts:
@@ -781,12 +901,14 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
                 # Cross-repository decisions need the target repository's context as well.
                 for item_topic in sorted(referenced_projects - new_contexts.keys()):
                     new_contexts[item_topic] = repo_context(known_topics[item_topic], config)
-                proposed = consolidation(files, rules, tombstones, distilled + new_items, new_contexts, notes, known_topics)
+                proposed = consolidation(files, rules, tombstones, distilled + new_items, new_contexts, notes,
+                                         known_topics, prepare=model.prepare)
                 size = model.input_size(model.prepare("consolidate", proposed))
                 if size is None or not budget.fits(size):
                     reasons[key] = "oversize" if size is None else "budget"
                     continue
                 distilled.extend(new_items)
+                seen_candidates.update(item["candidate_id"] for item in new_items)
                 contexts = new_contexts
                 contributing.add(key)
             succeeded.add(key)
@@ -795,11 +917,12 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
                 partial[key] = partial_checkpoint(member, {turn["key"] for turn in turns}, blocked)
                 reasons[key] = "until" if not all(map(ready, member["turns"])) else "budget"
 
-    acknowledgements, operations = {}, []
+    note_acks, candidate_acks, operations = {}, {}, []
+    consolidated = False
     if distilled or notes:
         try:
             result = model.ask("consolidate", consolidation(files, rules, tombstones, distilled, contexts, notes,
-                                                            known_topics))
+                                                            known_topics, prepare=model.prepare))
             if result is None:
                 reasons.update(dict.fromkeys(contributing, "budget"))
                 skips["consolidate-budget"] += 1
@@ -808,7 +931,15 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
                 operations = result.get("operations")
                 if not isinstance(operations, list) or len(operations) > 150:
                     raise MemoryError("consolidate 操作列表无效")
-                acknowledgements = note_acknowledgements(result, operations, notes, skips)
+                note_replies = result.get("note_dispositions", [])
+                if isinstance(note_replies, list) and len(note_replies) > 150:
+                    note_replies = None
+                note_ids = {"note:" + name: "note:" + name for name in notes}
+                note_acks = acknowledgements(note_replies, operations, note_ids, skips, "invalid-note-disposition")
+                candidate_sources = {item["candidate_id"]: item["evidence"]["key"] for item in distilled}
+                candidate_acks = acknowledgements(result.get("candidate_dispositions", []), operations,
+                                                  candidate_sources, skips, "invalid-candidate-disposition")
+                consolidated = True
         except MemoryError as error:
             failures.append(error)
             reasons.update(dict.fromkeys(contributing, "model-failure"))
@@ -839,8 +970,13 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
     times = {row["evidence"]["key"]: row["said_at"] for row in distilled if row.get("said_at")}
     counts, details, history = apply_operations(files, operations, evidence, tombstones, {}, today, batch,
                                                  known_topics=known_topics,
-                                                 note_operations=acknowledgements, accepted=accepted, times=times)
-    consumed = sorted(key[5:] for key, index in acknowledgements.items() if index in accepted)
+                                                 note_operations=note_acks, accepted=accepted, times=times)
+    if consolidated:
+        settle_candidates(pending_candidates, distilled, candidate_acks, accepted, skips, details)
+    if pending_candidates or PENDING_CANDIDATES in before:
+        files[PENDING_CANDIDATES] = jsonl(pending_candidates.values())
+    summary["pending_candidates"] = len(pending_candidates)
+    consumed = sorted(key[5:] for key, index in note_acks.items() if index in accepted)
     if notes:
         skips["note-unconfirmed"] += len(notes) - len(consumed)
     for operation in history:
