@@ -29,8 +29,8 @@ STYLES = {
 
 
 def tw(s, size):
-    """粗估文字宽度：CJK 按 1em，其余按 0.56em。"""
-    return sum(size if ord(c) > 0x2E80 else size * 0.56 for c in s)
+    """粗估文字宽度：CJK 按 1em，其余按 0.56em（整数累加避免不同 Python 版本浮点尾数差异）。"""
+    return round(sum(100 if ord(c) > 0x2E80 else 56 for c in s) * size / 100, 2)
 
 
 class SVG:
@@ -40,7 +40,8 @@ class SVG:
 
     def x(self, value):
         """Widen the English layout without stretching glyphs or vertical spacing."""
-        return value if self.x_scale == 1 else round(value * self.x_scale, 2)
+        scaled = value if self.x_scale == 1 else value * self.x_scale
+        return round(scaled, 2) if isinstance(scaled, float) else scaled
 
     def label_width(self, label, size):
         width = tw(label, size)
