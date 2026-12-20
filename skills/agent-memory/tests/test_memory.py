@@ -625,6 +625,36 @@ class CollectionTests(Fixture):
         self.assertEqual(topic_for(local, reloaded, {})[0], local_name)
         self.assertEqual(topic_for(second, reloaded, {})[0], "other-my-repo")
 
+    def test_no_memory_marker_excludes_descendants_and_clears_pending(self):
+        workspace = self.root / "work"
+        eval_root = workspace / "eval-suite"
+        eval_sub = eval_root / "case-1"
+        normal = workspace / "real-app"
+        eval_sub.mkdir(parents=True)
+        normal.mkdir(parents=True)
+        (eval_root / ".no-memory").write_text("")
+
+        eval_rows = claude_rows("You are Ops, a bot.", sid="eval-session")
+        eval_rows[0]["cwd"] = str(eval_sub)
+        normal_rows = claude_rows("Prefer concise summaries.", sid="real-session")
+        normal_rows[0]["cwd"] = str(normal)
+        eval_file = Path(self.config["claude_dir"]) / "projects" / "eval" / "eval.jsonl"
+        normal_file = Path(self.config["claude_dir"]) / "projects" / "real" / "real.jsonl"
+        write_rows(eval_file, eval_rows)
+        write_rows(normal_file, normal_rows)
+
+        config = {**self.config, "exclude_cwd_globs": []}
+        pending = {"claude:eval-session": {"key": "claude:eval-session", "path": str(eval_file),
+                                           "first": 0.0, "reason": "session-limit", "since": 0.0}}
+        with patch.dict(os.environ, {"GEMINI_HOME": str(self.root / "gemini"), "AGY_BRAIN_DIRS": "",
+                                     "T3_USERDATA": "", "T3CODE_HOME": str(self.root / "t3")}):
+            counts, sessions, next_pending = collect(
+                config, {}, pending, {}, 0.0, (NOW + timedelta(hours=2)).timestamp(), [],
+            )
+        self.assertEqual(counts["no-memory"], 1)
+        self.assertEqual({s["key"] for s in sessions}, {"claude:real-session"})
+        self.assertNotIn("claude:eval-session", next_pending)
+
 
 if __name__ == "__main__":
     unittest.main()

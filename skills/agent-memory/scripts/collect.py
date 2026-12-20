@@ -298,6 +298,21 @@ def excluded_cwd(cwd, patterns):
                for pattern in patterns)
 
 
+def has_no_memory_marker(cwd):
+    if not cwd or not Path(cwd).is_absolute():
+        return False
+    original = Path(os.path.normpath(cwd))
+    resolved = original.resolve()
+    for directory in {original, resolved}:
+        for ancestor in (directory, *directory.parents):
+            try:
+                if (ancestor / ".no-memory").exists():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 def path_id(raw_path):
     """A stable locator for a transcript; the stored path is scrubbed and may collide."""
     digest = sha256(raw_path.encode()).hexdigest()
@@ -373,6 +388,8 @@ def collect(config, sources, pending, aliases, since, now, dispatch_roots, model
             reason = "bot-workspace"
         if not reason and excluded_cwd(state.get("cwd", session.cwd), exclusion):
             reason = "excluded-cwd"
+        if not reason and has_no_memory_marker(state.get("cwd", session.cwd)):
+            reason = "no-memory"
         if not reason and stat.st_mtime > now - config.get("quiet_seconds", 3600):
             reason = "active"
         if reason:
