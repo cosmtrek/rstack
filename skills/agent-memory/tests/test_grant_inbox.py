@@ -52,6 +52,7 @@ class GrantAgyTests(unittest.TestCase):
         self.assertEqual(updated["model"], "m")
         self.assertEqual(updated["permissions"]["allow"][0], "command(gh pr list)")
         self.assertIn("command(rstack-memory note)", updated["permissions"]["allow"])
+        self.assertIn("command(rstack-memory report)", updated["permissions"]["allow"])
         self.assertIn("read_file(/srv/rstack/memory)", updated["permissions"]["allow"])
 
     def test_second_grant_is_noop(self):

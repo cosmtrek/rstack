@@ -92,21 +92,28 @@ def prepare_prompt(stage, payload):
 
 
 class Budget:
-    def __init__(self, home, config, today):
+    def __init__(self, home, config, today, *, review=False):
         self.max_tokens = config.get("daily_tokens", 750000)
-        self.retry_limit = config.get("model_retries", 1)
+        self.retry_limit = 0 if review else config.get("model_retries", 1)
+        self.review = review
+        self.review_limit = int(self.max_tokens * config.get("review_budget_ratio", 0.10))
+        self.review_spent = 0
         self.reserve = config.get("output_token_reserve", 8192)
         self.minimum = min(self.reserve, 128)
         self.today = today
         self.ledger = private_path(home, home / "memory-budget.json")
         self.lock = private_path(home, home / ".memory-budget.lock")
         self.spent = self.read().get(today, 0)
+        if review:
+            self.review_spent = self.read(reviews=True).get(today, 0)
 
-    def read(self):
+    def read(self, *, reviews=False):
         try:
             ledger = json.loads(self.ledger.read_text())
         except FileNotFoundError:
             return {}
+        if reviews:
+            return ledger.get("review_days", {})
         return {ledger["date"]: ledger["tokens"], **ledger.get("days", {})}
 
     @contextmanager
@@ -120,24 +127,37 @@ class Budget:
                     temp.unlink(missing_ok=True)
             days = self.read()
             self.spent = days.get(self.today, 0)
+            reviews = self.read(reviews=True)
+            self.review_spent = reviews.get(self.today, 0)
             yield
-            if days.get(self.today, 0) != self.spent:
+            if days.get(self.today, 0) != self.spent or reviews.get(self.today, 0) != self.review_spent:
                 days[self.today] = self.spent
                 days = dict(sorted(days.items())[-7:])
                 latest = max(days)
-                atomic_write(self.ledger, dump({"date": latest, "tokens": days[latest], "days": days}) + "\n",
+                if self.review_spent:
+                    reviews[self.today] = self.review_spent
+                ledger = {"date": latest, "tokens": days[latest], "days": days}
+                if reviews:
+                    ledger["review_days"] = {day: reviews[day] for day in days if day in reviews}
+                atomic_write(self.ledger, dump(ledger) + "\n",
                              prefix=".budget-write-")
 
     def fits(self, input_size, retain=0):
-        return self.spent + input_size + self.minimum + retain <= self.max_tokens
+        needed = input_size + self.minimum
+        return (self.spent + needed + retain <= self.max_tokens
+                and (not self.review or self.review_spent + needed <= self.review_limit))
 
     def reserve_call(self, input_size, retain):
         with self.update():
             available = self.max_tokens - self.spent - input_size - retain
+            if self.review:
+                available = min(available, self.review_limit - self.review_spent - input_size)
             if available < self.minimum:
                 return None
             output = min(self.reserve, available)
             self.spent += input_size + output
+            if self.review:
+                self.review_spent += input_size + output
             return output
 
     def reconcile(self, reserved, usage):
@@ -145,6 +165,8 @@ class Budget:
             return
         with self.update():
             self.spent += usage - reserved
+            if self.review:
+                self.review_spent += usage - reserved
 
 
 class Model:
@@ -211,6 +233,9 @@ class Model:
             "-c", "mcp_servers={}", "-c", 'web_search="disabled"',
             "--skip-git-repo-check", "--json",
         ]
+        if stage == "review":
+            args.extend(["--disable", "shell_tool", "--disable", "unified_exec",
+                         "--disable", "multi_agent", "--disable", "multi_agent_v2"])
         args.extend(["-m", self.name])
         args.extend(["--", "-"])
         self.store.home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -245,7 +270,7 @@ class Model:
                 direct = json.loads(result.stdout)
             except ValueError:
                 direct = None
-            if isinstance(direct, dict) and ("candidates" in direct or "operations" in direct):
+            if isinstance(direct, dict) and any(key in direct for key in ("candidates", "operations", "reviews")):
                 answer = direct
             else:
                 for line in result.stdout.splitlines():
@@ -651,6 +676,7 @@ def run(store, config, now, since, dry, explicit_since=False, until=None):
         raise
     finally:
         print("summary " + dump(summary), flush=True)
+    return summary
 
 
 def run_batch(store, config, now, since, dry, explicit_since, summary, until=None):
@@ -749,7 +775,9 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             note_inputs[name] = (hint, topic, repo, body)
     topic_aliases = aliases.get("topics", {})
     if topic_aliases:
-        migrate_aliases(files, topic_aliases)
+        moves = migrate_aliases(files, topic_aliases)
+        if moves:
+            aliases.setdefault("entry_moves", {}).update(moves)
     known_topics = {key: repo for repo, key in aliases.get("keys", {}).items() if "[REDACTED]" not in repo}
     for candidate in candidates:
         topic = candidate["topic"]
@@ -788,6 +816,8 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             if size is not None and budget.fits(size):
                 distilled.append(candidate)
                 contexts = augmented_contexts
+            else:
+                skips["candidate-oversize" if size is None else "candidate-budget"] += 1
         for name, (hint, topic, repo, body) in note_inputs.items():
             topic = topic_aliases.get(topic, topic)
             if topic != hint:

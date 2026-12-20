@@ -1,5 +1,9 @@
 {
   "daily_tokens": 750000,
+  "review_budget_ratio": 0.10,
+  "review_cooldown_days": 7,
+  "review_rotation_limit": 4,
+  "review_max_entries": 8,
   "output_token_reserve": 8192,
   "consolidation_reserve": 32000,
   "max_sessions": 40,

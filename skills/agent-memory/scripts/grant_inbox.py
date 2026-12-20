@@ -4,7 +4,7 @@
 Usage: grant_inbox.py <inbox dir> [codex config.toml]
        grant_inbox.py --agy <memory dir> [agy settings.json]
 Codex gets the inbox as an extra sandbox writable root; agy gets allow rules for
-`rstack-memory note` / `find` and read access to the memory dir. The memory tree itself
+`rstack-memory note` / `find` / `report` and read access to the memory dir. The memory tree itself
 stays read-only to agents. Configs are backed up before the first change and left alone
 when the entries already exist.
 """
@@ -45,7 +45,8 @@ def grant(text, inbox):
 
 
 def agy_rules(memory):
-    return ["command(rstack-memory note)", "command(rstack-memory find)", f"read_file({memory})"]
+    return ["command(rstack-memory note)", "command(rstack-memory find)", "command(rstack-memory report)",
+            f"read_file({memory})"]
 
 
 def grant_agy(settings, memory):
@@ -80,7 +81,7 @@ def main_agy(args):
         if not backup.exists():
             shutil.copy2(settings_file, backup)
     settings_file.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n")
-    print(f"agy 放行 rstack-memory note/find 并可读：{memory}（{settings_file}）")
+    print(f"agy 放行 rstack-memory note/find/report 并可读：{memory}（{settings_file}）")
 
 
 def main():

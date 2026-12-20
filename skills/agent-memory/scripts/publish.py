@@ -26,6 +26,10 @@ INDEX = re.compile(rf"(?:projects/{KEY}/)?MEMORY\.md")
 BATCH_PATTERN = r"[0-9]{8}T[0-9]{6}\.[0-9a-f]{8}\.[0-9a-f]{8}"
 NOTE = re.compile(BATCH_PATTERN + r"\.md")
 BATCH = re.compile(BATCH_PATTERN)
+REVIEW_STATE = ".state/review-state.json"
+REVIEW_VERDICTS = {"ok", "needs-verify", "suggest-update", "suggest-archive", "suggest-supersede"}
+OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+REVIEW_HASH = re.compile(r"[0-9a-f]{64}")
 # Keep every source an updated entry merges, so reverting a batch can withdraw all of them.
 MAX_SOURCES = 20
 ENTRY_BODY_BYTES = 8192
@@ -148,6 +152,7 @@ def slug(label):
 
 def migrate_aliases(files, aliases):
     directions = json.loads(files.get(".state/directions.json", "{}"))
+    moves = {}
     for old, new in aliases.items():
         visited = {old}
         while new in aliases and new not in visited:
@@ -161,17 +166,32 @@ def migrate_aliases(files, aliases):
                 if renamed in files:
                     if files[renamed] == files[name]:
                         del files[name]
+                        moves[name] = renamed
                         continue
                     stem = Path(name).stem[:48]
                     renamed = f"projects/{new}/{stem}-{slug(old)[:16]}.md"
                     if renamed in files:
                         raise MemoryError("topic 别名归并遇到条目路径冲突")
                 files[renamed] = files.pop(name)
+                moves[name] = renamed
         if old in directions and old != new:
             directions.setdefault(new, directions.pop(old))
 
     files[".state/directions.json"] = dump(directions) + "\n"
     rebuild_indexes(files, directions)
+    if moves and REVIEW_STATE in files:
+        state = review_entries(json.loads(files[REVIEW_STATE]))
+        for old, new in moves.items():
+            if old not in state:
+                continue
+            prior = state.pop(old)
+            current = state.get(new, {})
+            if (prior.get("last_reviewed") or "") > (current.get("last_reviewed") or ""):
+                prior, current = current, prior
+            state[new] = {**prior, **current, "aliases": normalize_review_aliases(
+                [*current.get("aliases", []), *prior.get("aliases", [])])}
+        files[REVIEW_STATE] = dump(state) + "\n"
+    return moves
 
 
 def scope_project(scope, known_topics):
@@ -414,6 +434,48 @@ def validate_pending_candidate(row, original=""):
     validate_candidate_body(candidate, original)
 
 
+def review_entries(data):
+    if isinstance(data, dict):
+        data = data.get("entries", data)
+    if not isinstance(data, dict):
+        raise MemoryError("记忆复核条目必须为 JSON 对象")
+    return data
+
+
+def normalize_review_aliases(aliases):
+    labels = {}
+    for alias in aliases:
+        label = " ".join(alias.split())
+        labels.setdefault(label.casefold(), label)
+    return list(labels.values())[:32]
+
+
+def validate_review_state(data):
+    allowed = {"last_reviewed", "repo_head", "status", "note", "suggestion", "aliases"}
+    for target, row in review_entries(data).items():
+        if not ENTRY.fullmatch(target) or not isinstance(row, dict) or row.keys() - allowed:
+            raise MemoryError("复核状态条目无效")
+        if "last_reviewed" in row:
+            try:
+                if date.fromisoformat(row["last_reviewed"]).isoformat() != row["last_reviewed"]:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise MemoryError("复核日期无效") from None
+        if row.get("repo_head") is not None and (not isinstance(row["repo_head"], str)
+                                                or not OID.fullmatch(row["repo_head"])):
+            raise MemoryError("复核仓库版本无效")
+        if row.get("status") not in ("ok", "needs-verify"):
+            raise MemoryError("复核状态无效")
+        if "note" in row and not single(row["note"], 1000):
+            raise MemoryError("复核备注无效")
+        if "suggestion" in row and row["suggestion"] not in ("suggest-update", "suggest-archive", "suggest-supersede"):
+            raise MemoryError("复核建议无效")
+        aliases = row.get("aliases", [])
+        if (not isinstance(aliases, list) or len(aliases) > 32
+                or not all(single(alias, 160) for alias in aliases)):
+            raise MemoryError("复核别名无效")
+
+
 def validate_files(files):
     validate_index_limits(files)
     for name, value in files.items():
@@ -429,10 +491,17 @@ def validate_files(files):
                     validate_pending_candidate(row)
         elif name.endswith(".json"):
             data = json.loads(value)
+            if name == REVIEW_STATE:
+                validate_review_state(data)
             if name.startswith(".state/batches/"):
                 notes = data.get("notes") if isinstance(data, dict) else None
                 if not isinstance(notes, list) or not all(isinstance(note, str) and NOTE.fullmatch(note) for note in notes):
                     raise MemoryError("批次包含无效 note ID")
+                if data.get("kind") == "review":
+                    reports = data.get("reports")
+                    if not isinstance(reports, list) or not all(
+                            isinstance(report, str) and BATCH.fullmatch(report) for report in reports):
+                        raise MemoryError("批次包含无效 report ID")
         elif ENTRY.fullmatch(name):
             fields, body = parse_entry(value)
             data = [fields, body]
@@ -450,7 +519,7 @@ def validate_files(files):
 
 
 def managed(name):
-    return (bool(INDEX.fullmatch(name)) or bool(ENTRY.fullmatch(name)) or bool(SOURCE_SHARD.fullmatch(name)) or bool(re.fullmatch(
+    return (name == REVIEW_STATE or bool(INDEX.fullmatch(name)) or bool(ENTRY.fullmatch(name)) or bool(SOURCE_SHARD.fullmatch(name)) or bool(re.fullmatch(
         r"(?:log|retro-candidates)/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md|"
         r"\.state/(?:sources|pending|pending-candidates|runs|tombstones)\.jsonl|\.state/(?:aliases|directions|note-cursor)\.json",
         name)) or (name.startswith(".state/batches/") and name.endswith(".json")
@@ -638,6 +707,13 @@ class Store:
                 if note_path.exists():
                     note_path.unlink()
                     sync_dir(note_path.parent)
+            if batch.get("kind") == "review":
+                for report in batch["reports"]:
+                    self.checkpoint("consume-report")
+                    report_path = self.safe(f"inbox/reports/{report}.json")
+                    if report_path.exists():
+                        report_path.unlink()
+                        sync_dir(report_path.parent)
         self.git("read-tree", head)
         atomic_write(applied_file, head + "\n")
 
@@ -659,6 +735,13 @@ class Store:
             index = stage / "index"
             self.git("read-tree", expected or "--empty", index=index, repository=repository)
             before = self.snapshot(expected) if expected else {}
+            manifest_path = f".state/batches/{batch}.json"
+            manifest = json.loads(files.get(manifest_path, "{}"))
+            if manifest.get("kind") == "review":
+                allowed = {manifest_path, REVIEW_STATE, f"log/{manifest['time'][:10]}.md"}
+                if any(before.get(name) != files.get(name) for name in before.keys() | files.keys()
+                       if name not in allowed):
+                    raise MemoryError("复核批次尝试修改范围外的文件")
             entries = []
             for name, value in sorted(files.items()):
                 if before.get(name) == value:

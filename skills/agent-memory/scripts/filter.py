@@ -122,12 +122,22 @@ def scrub(text):
     return "".join(parts)
 
 
+# Preserve only exact hexadecimal identifiers in these structured fields.
+def clean_field(key, value):
+    lengths = {"old_hash": {64}, "repo_head": {40, 64}}
+    if key in lengths and isinstance(value, str) and len(value) in lengths[key] and re.fullmatch(r"[0-9a-f]+", value):
+        return value
+    if key.lower() not in GENERIC_FIELDS and SENSITIVE.fullmatch(key) and value:
+        return REDACTED
+    return clean(value)
+
+
 def clean(value):
     if isinstance(value, str):
         return scrub(value)
     if isinstance(value, list):
         return [clean(item) for item in value]
     if isinstance(value, dict):
-        return {scrub(key): REDACTED if key.lower() not in GENERIC_FIELDS and SENSITIVE.fullmatch(key) and item else clean(item)
+        return {scrub(key): clean_field(key, item)
                 for key, item in value.items()}
     return value

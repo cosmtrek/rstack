@@ -15,8 +15,9 @@ from collect import live_repo, path, topic_for
 from common import MemoryError, atomic_write, dump, jsonl, private_path
 from filter import scrub
 from pipeline import identifier, run
-from publish import (BATCH, ENTRY, Store, append_report, entry_items, entry_project, parse_entry, read_rows,
-                     rebuild_indexes, set_state, split_body)
+from review import applied_head, report, resolve_entry, review
+from publish import (BATCH, ENTRY, Store, REVIEW_STATE, append_report, entry_items, entry_project, parse_entry, read_rows,
+                     rebuild_indexes, review_entries, set_state, split_body)
 
 
 def options(home):
@@ -28,10 +29,13 @@ def options(home):
         raise MemoryError("私有配置必须为 JSON 对象")
     for key in ("daily_tokens", "output_token_reserve", "max_sessions", "max_notes",
                 "model_timeout", "consolidation_reserve", "rules_bytes",
-                "distill_group_sessions", "distill_group_bytes"):
+                "distill_group_sessions", "distill_group_bytes", "review_rotation_limit", "review_max_entries"):
         if key in data and (type(data[key]) is not int or data[key] <= 0):
             raise MemoryError("私有配置的预算和上限必须为正整数")
-    for key in ("quiet_seconds", "model_retries"):
+    ratio = data.get("review_budget_ratio", 0.10)
+    if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
+        raise MemoryError("review_budget_ratio 必须为 0 到 1 之间的数字")
+    for key in ("quiet_seconds", "model_retries", "review_cooldown_days"):
         if key in data and (type(data[key]) is not int or data[key] < 0):
             raise MemoryError("等待时长和重试次数必须为非负整数")
     for key in ("known_repos", "t3_bot_prefixes", "agy_brain_dirs", "exclude_cwd_globs"):
@@ -70,31 +74,27 @@ def find(store, words, *, here=False, topic=None, include_global=False):
     terms = set(" ".join(words).casefold().split())
     if not terms:
         raise MemoryError("find 需要至少一个关键词")
-    head = store.head()
-    if head:
-        applied = store.safe(".state/applied")
-        if not applied.is_file() or applied.read_text().strip() != head:
-            raise MemoryError("当前记忆批次等待发布器完成对账")
+    head = applied_head(store)
     files = store.snapshot(head)
     aliases = json.loads(files.get(".state/aliases.json", "{}"))
     if here:
         topic, _ = topic_for(os.getcwd(), aliases, options(store.home))
         include_global = True
     topic = aliases.get("topics", {}).get(topic, topic)
-    review_path = store.safe(".state/review-state.json")
-    review = json.loads(review_path.read_text()) if review_path.is_file() else {}
-    if not isinstance(review, dict):
-        raise MemoryError("记忆复核状态必须为 JSON 对象")
-    review = review.get("entries", review)
-    if not isinstance(review, dict):
-        raise MemoryError("记忆复核条目必须为 JSON 对象")
+    raw_review = files.get(REVIEW_STATE)
+    if raw_review is None:
+        review_path = store.safe(REVIEW_STATE)
+        raw_review = review_path.read_text() if review_path.is_file() else "{}"
+        if store.head() != head:
+            raise MemoryError("记忆 Git HEAD 已变化")
+    review_state = review_entries(json.loads(raw_review))
     ranked = []
     for name, (fields, body) in entry_items(files).items():
         project = entry_project(name)
         if (topic is not None or include_global) and not (
                 (project and project == topic) or (not project and include_global)):
             continue
-        state = review.get(name)
+        state = review_state.get(name)
         state = state if isinstance(state, dict) else {}
         entry_aliases = state.get("aliases")
         entry_aliases = entry_aliases if isinstance(entry_aliases, list) else []
@@ -113,6 +113,25 @@ def find(store, words, *, here=False, topic=None, include_global=False):
             ranked.append((rank, line))
     for _, line in sorted(ranked):
         print(line)
+
+
+def revert_review(store, files, before, after, target, batch, head, now):
+    changed = {name for name in before.keys() | after.keys()
+               if not name.startswith(".state/batches/") and before.get(name) != after.get(name)}
+    for name in changed:
+        if files.get(name) != after.get(name):
+            raise MemoryError("复核批次文件已有后续改动")
+    for name in changed:
+        if name in before:
+            files[name] = before[name]
+        else:
+            files.pop(name, None)
+    files[f".state/batches/{batch}.json"] = dump({
+        "sources": [], "notes": [], "operations": [{"op": "revert", "target": target}],
+        "counts": {"revert": len(changed)}, "time": now.isoformat(),
+    }) + "\n"
+    store.commit(files, batch, head)
+    print("reverted " + batch)
 
 
 def revert(store, target, now):
@@ -138,6 +157,10 @@ def revert(store, target, now):
         after = store.snapshot(revision)
         parent = store.git("rev-parse", "--verify", revision + "^", optional=True).strip()
         before = store.snapshot(parent)
+        manifest = json.loads(after[f".state/batches/{target}.json"])
+        if manifest.get("kind") == "review":
+            revert_review(store, files, before, after, target, batch, head, now)
+            return
         earlier_directions = json.loads(before.get(".state/directions.json", "{}"))
         batch_directions = json.loads(after.get(".state/directions.json", "{}"))
         changed_directions = {key for key in earlier_directions.keys() | batch_directions.keys()
@@ -160,14 +183,25 @@ def revert(store, target, now):
                 restored[name] = before[name]
             else:
                 files.pop(name, None)
+        if before.get(REVIEW_STATE) != after.get(REVIEW_STATE):
+            current_review = review_entries(json.loads(files[REVIEW_STATE])) if REVIEW_STATE in files else {}
+            before_review = review_entries(json.loads(before[REVIEW_STATE])) if REVIEW_STATE in before else {}
+            after_review = review_entries(json.loads(after[REVIEW_STATE])) if REVIEW_STATE in after else {}
+            changed_review = {key for key in before_review.keys() | after_review.keys()
+                              if before_review.get(key) != after_review.get(key)}
+            for key in changed_review:
+                if current_review.get(key) != after_review.get(key):
+                    raise MemoryError("批次复核状态已有后续改动")
+                if key in before_review:
+                    current_review[key] = before_review[key]
+                else:
+                    current_review.pop(key, None)
+            if current_review or REVIEW_STATE in before:
+                files[REVIEW_STATE] = dump(current_review) + "\n"
+            else:
+                files.pop(REVIEW_STATE, None)
     else:
-        if not ENTRY.fullmatch(target):
-            matches = [name for name in entry_items(files) if Path(name).stem == target]
-            if len(matches) != 1:
-                raise MemoryError("找不到唯一条目，请用相对路径")
-            target = matches[0]
-        if target not in files:
-            raise MemoryError("找不到指定条目")
+        target = resolve_entry(store, files, target)
         removals[target] = files.pop(target)
     if not removals and not restored and not changed_directions:
         raise MemoryError("批次中没有可撤回的条目")
@@ -262,7 +296,16 @@ def main():
     batch.add_argument("--dry-run", action="store_true")
     batch.add_argument("--since", help="ISO 日期或时间，默认最近 24 小时")
     batch.add_argument("--until", help="只处理这个时间之前的对话，用于按时间顺序回放历史")
+    batch.add_argument("--no-review", action="store_true")
     commands.add_parser("note").add_argument("text", nargs="*")
+    correction = commands.add_parser("report")
+    correction.add_argument("entry")
+    correction.add_argument("--reason", required=True)
+    correction.add_argument("--evidence", default="")
+    inspection = commands.add_parser("review")
+    inspection.add_argument("--dry-run", action="store_true")
+    inspection.add_argument("--topic")
+    inspection.add_argument("--force", action="store_true")
     search = commands.add_parser("find")
     scope = search.add_mutually_exclusive_group()
     scope.add_argument("--here", action="store_true", help="搜索当前项目和全局条目")
@@ -294,10 +337,27 @@ def main():
         if args.dry_run:
             run(store, config, now, since.timestamp(), True, explicit_since=args.since is not None, until=until)
             return
+    if args.command == "review" and args.dry_run:
+        review(store, options(home), now, dry=True, topic=args.topic, force=args.force)
+        return
     with store.locked():
+        if args.command == "report":
+            report(store, options(home), now, args.entry, args.reason, args.evidence)
+            return
         store.recover()
         if args.command == "run":
-            run(store, config, now, since.timestamp(), False, explicit_since=args.since is not None, until=until)
+            summary = run(store, config, now, since.timestamp(), False,
+                          explicit_since=args.since is not None, until=until)
+            if (until is None and not args.no_review and not summary["deferred"].get("budget")
+                    and not any(key.endswith("-budget") for key in summary["skips"])
+                    and not summary.get("global_rules", "").startswith("rules-")):
+                try:
+                    review(store, config, now, automatic=True)
+                except (MemoryError, UnicodeError) as error:
+                    diagnostic = scrub(str(error)) if isinstance(error, MemoryError) else type(error).__name__
+                    print("review " + dump({"failed": diagnostic}), file=sys.stderr, flush=True)
+        elif args.command == "review":
+            review(store, options(home), now, topic=args.topic, force=args.force)
         elif args.command == "revert":
             revert(store, args.target, now)
         elif args.command == "rescan":
