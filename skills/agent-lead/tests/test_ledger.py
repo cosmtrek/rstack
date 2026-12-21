@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -428,6 +429,37 @@ class DispatchGuards(Home):
                if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "STAGE", "CLI", "MODEL", "AGENT_LEAD_CONFIG")}
         env.update(RSTACK_HOME=str(self.home), **extra)
         return env
+
+    def test_code_resume_appends_constraints_and_preserves_dispatch_header(self):
+        task_id = "20261201-repair"
+        previous = self.run_dir(
+            "20261201-100000-codex-repair", task=task_id, stage="施工", deliver="代码",
+            backend="codex", thread=THREAD, label="repair", model="default",
+        )
+        ledger.cmd_auto(SimpleNamespace(run=str(previous)))
+        ledger.cmd_note(note_args(previous))
+
+        brief = self.home / "increment.md"
+        increment = "# Repair\nPreserve the existing input boundary.\n"
+        brief.write_text(increment, encoding="utf-8")
+        stub = self.home / "codex"
+        stub.write_text(f'#!/bin/bash\necho \'{{"type":"thread.started","thread_id":"{THREAD}"}}\'\n',
+                        encoding="utf-8")
+        stub.chmod(0o755)
+        p = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), "-", str(brief)],
+            env=self._clean_env(RESUME=task_id, PATH=f"{self.home}:{os.environ.get('PATH', '')}"),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        resumed, = set(self.runs.iterdir()) - {previous}
+        prompt = (resumed / "prompt.md").read_text(encoding="utf-8")
+        self.assertIn(f"{increment}\n---\n\n## Fixed Resumption Constraints (Appended by the Script)\n", prompt)
+
+        memory_scripts = SCRIPTS.parents[1] / "agent-memory" / "scripts"
+        with patch.object(sys, "path", [str(memory_scripts), *sys.path]):
+            sessions = runpy.run_path(str(memory_scripts / "sessions.py"))
+        self.assertRegex(prompt, sessions["DISPATCH"])
 
     def test_tmp_write_guard_allows_readonly_and_blocks_code_deliver(self):
         brief = self.home / "brief.md"

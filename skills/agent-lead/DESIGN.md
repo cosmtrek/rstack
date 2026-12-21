@@ -68,6 +68,7 @@ First-pass implementation was below 20% in the ledger sample. Nearly half of tas
 
 - Use a separate model family for independent perspective. The Lead checks consistency with intent, scope, affected surfaces, and complexity.
 - Adjudicate before giving feedback to the executor, which otherwise tends to implement false findings literally. Give the reviewer the actual contract and accepted gaps, without the Lead's reasoning, to avoid bias and spurious objections.
+- Findings explain the failure's impact and the constraint to preserve so a reviewer's suggested fix cannot anchor the repair. The Lead filters out low-impact edge cases whose repair complexity outweighs their impact and chooses repairs separately from accepting findings, favoring deletion or reuse over new state or locks. `RESUME=` code prompts repeat the stop rule so a repair that would expand the contract's commitments returns to the Lead for a design decision.
 - Start with a clean context each time, including re-review. Reuse the same diff across reviewers for paired comparisons, since isolated tasks are hard to compare.
 - Read-only sandboxes can block Node or Go cache writes. Keep tests with implementation. Code review stays static and refuses writes.
 - Score review adoption, rejection, and misses separately. Compare hand-fix rates for reviewed and unreviewed work without counting review as implementation rework.

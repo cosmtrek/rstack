@@ -528,6 +528,10 @@ main() {
       [[ -f $LOCAL_ENVELOPE ]] && { echo; cat "$LOCAL_ENVELOPE"; }
       echo
       if [[ $deliver == 代码 ]]; then cat "$DG/../references/report-code.md"; else cat "$DG/../references/report-result.md"; fi
+    elif [[ -n $prev && $deliver == 代码 ]]; then
+      echo; echo "---"; echo
+      echo "## Fixed Resumption Constraints (Appended by the Script)"; echo
+      echo "- Prefer reusing existing boundaries or deleting redundant paths. If the fix requires introducing persistent state, concurrency locks, version fields, or compatibility layers that expand behavioral, persistence, or compatibility commitments beyond the incremental contract, stop and report the design trade-off first."
     fi
   } > "$run/prompt.md"
 
