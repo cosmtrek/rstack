@@ -27,7 +27,7 @@ Delegation, memory processing, and replays send relevant task context or session
 
 | Skill | Role in the loop | State kept outside context |
 |---|---|---|
-| [`agent-lead`](skills/agent-lead/SKILL.md) | Contract-based delegation from any Lead session + cross-family design/code review | Atomic run dirs, workspace snapshots, `records.jsonl` ledger by Lead & executor model |
+| [`agent-lead`](skills/agent-lead/SKILL.md) | Contract-based delegation, design and code review, and cross-family independent evaluation | Atomic run dirs, workspace snapshots, `records.jsonl` ledger by Lead & executor model |
 | [`agent-memory`](skills/agent-memory/SKILL.md) | Nightly distillation of confirmed facts/decisions + gated drift review | Private Git repo, `.state/` watermarks, retry queues, tombstones, review state |
 | [`agent-retro`](skills/agent-retro/SKILL.md) | Weekly session & ledger retrospective turning human interventions into dynamic patches | `metrics.jsonl`, `turns.tsv`, evaluation due-date gate, read-only counterfactual replays |
 
@@ -39,7 +39,7 @@ Together they form a feedback loop: `agent-lead` logs every delegation and revie
 
 - **Any main session can lead.** Antigravity (agy), Codex, or Claude Code can run the workflow. Private `agent-lead.json` sets model references and routing per stage.
 - **Delegate to reduce cache reads.** Cache reads get more expensive as context and turn count grow. Offload file reading and debugging.
-- **The Lead owns decisions.** Recon precedes decisions, then implementation and review. Complex designs get cross-model review before approval. The default design-review route uses `lead_cli` and `alt_when_same_cli_as_lead` to switch backends when the review CLI matches the Lead CLI. Verify model-family independence when customizing routes. The Lead rules on each finding.
+- **The Lead owns decisions.** Recon precedes decisions, then implementation and review. Complex designs get cross-model review before approval. For a blind second opinion, send raw inputs via independent evaluation (`STAGE=评估`). The Lead adjudicates findings. See the [setup guide](docs/setup.md#supported-harnesses) for routing.
 - **Brief gaps drive most rework.** Use seven sections with fixed meanings. Record unverified rules as assumptions to check. Each round goes in the ledger for comparisons by Lead and executor model.
 
 See [DESIGN.md](skills/agent-lead/DESIGN.md) for design trade-offs.
@@ -73,7 +73,7 @@ See [DESIGN.md](skills/agent-retro/DESIGN.md) for the method and lessons learned
 
 | Skill or component | Antigravity (agy) | Codex | Claude Code |
 |---|---|---|---|
-| `agent-lead` | Lead and read-only design review, code review, and recon backend | Lead and default implementation and review backend | Lead and read-only backend |
+| `agent-lead` | Lead and read-only recon, design review, code review, and independent evaluation | Lead and all execution stages | Lead and read-only recon, design review, code review, and independent evaluation |
 | `agent-retro` | Yes | Yes | Yes |
 | `agent-memory` / `rstack-memory` | Yes | Yes | Yes |
 | Session scanning and token metrics | Excludes subagents when nesting metadata is available and filters headless dispatch | Separates interactive sessions and headless dispatch | Yes |

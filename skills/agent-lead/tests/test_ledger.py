@@ -1,8 +1,12 @@
 """agent-lead 台账与派发的回归测试：python3 -I -m unittest discover -s skills/agent-lead/tests"""
+from contextlib import redirect_stdout
+from datetime import datetime
+import io
 import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -123,6 +127,29 @@ class RetroWindow(unittest.TestCase):
         r = self.report([rec("20261202-100000-a", "t-a", verdict=None)], self.W1)
         self.assertEqual((r["scored_tasks"], r["one_pass"], r["unscored"]), (0, 0, ["t-a"]))
 
+    def test_eval_rounds_are_scored_separately_from_shared_tasks(self):
+        rows = [rec("20261202-100000-build", "build", origin="me"),
+                rec("20261202-110000-recon", "recon", stage="侦察", origin="me"),
+                rec("20261202-120000-build-eval", "build", "partial", stage="评估", origin="me"),
+                rec("20261209-120000-recon-eval", "recon", stage="评估", origin="me"),
+                rec("20261202-130000-build-review", "build", stage="审查")]
+        report = self.report(rows, self.W1)
+        for stage in ("施工·审查过", "侦察", "评估"):
+            stats = report["by_stage"][stage]
+            self.assertEqual((stats["tasks"], stats["rounds"], stats["mean_rounds"]), (1, 1, 1.0))
+            self.assertEqual(stats["one_pass"], int(stage != "评估"))
+        self.assertEqual(report["tasks_total"], 3)
+        later = self.report(rows, self.W2)
+        self.assertEqual(later["reopened"]["tasks"], 0)
+        self.assertEqual(later["by_stage"]["评估"]["one_pass"], 1)
+
+        out = io.StringIO()
+        with patch.object(ledger, "load", return_value=rows), redirect_stdout(out):
+            ledger.cmd_stats(SimpleNamespace(since=self.W1[0], by_model=False))
+        for stage in ("施工 · 审查过", "侦察"):
+            self.assertIn(f"me · {stage}：任务 1，一次通过 1/1，最终通过 1/1，平均轮次 1.0", out.getvalue())
+        self.assertIn("me · 评估：任务 2，一次通过 1/2，最终通过 1/2，平均轮次 1.0", out.getvalue())
+
     def test_cross_window_rework_is_reported_as_reopened(self):
         rows = [rec("20261202-100000-a", "t-a"),
                 rec("20261209-100000-a2", "t-a", "fail", cause="brief", gap="scope"),
@@ -155,7 +182,7 @@ class RetroWindow(unittest.TestCase):
             rec("20261202-100016-review", "c", stage="评审", secs=5),
             rec("20261202-100017-invalid", "d", stage="侦察", secs=0),
             rec("20261202-100018-smoke", "e", stage="侦察", secs=700, label="smoke-check"),
-            rec("20261202-100018-decision", "f", stage="侦察", secs=700, decision="skip"),
+            rec(None, "f", stage="侦察", secs=700, date="2026-12-02"),
         ]
         p = self.report(rows, self.W1)["efficiency"]["parallelism"]
         self.assertEqual(p["by_stage"]["侦察"], dict(
@@ -272,7 +299,7 @@ class TimingFanout(Home):
         ledger.cmd_auto(SimpleNamespace(run=str(ev_run)))
         ledger.cmd_note(note_args(ev_run))
 
-        evaluate = 'STAGE=评估 "$DG/dispatch.sh" . brief.md 结论 second-opinion'
+        evaluate = 'STAGE="评估" "$DG/dispatch.sh" "work dir" "brief file.md" 结论 second-opinion'
         step = dict(type="PLANNER_RESPONSE", step_index=1, created_at="2026-12-02T10:00:00Z",
                     model="example-model", tool_calls=[call(evaluate), call(evaluate + "-b")])
         self.write_transcript(self.home / "brain/example/.system_generated/logs/transcript_full.jsonl", [step])
@@ -282,6 +309,30 @@ class TimingFanout(Home):
         self.assertEqual(f["exec"], dict(turns=0, parallel_turns=0, fanout_rate=None, max_fanout=0))
         self.assertEqual(f["all"], dict(turns=1, parallel_turns=1, fanout_rate=1.0, max_fanout=2))
         self.assertEqual(res["dispatches"], [])
+
+    def test_timing_uses_quoted_args_and_resume_stage_for_fanout_and_matching(self):
+        timestamp = "2026-12-02T10:00:00Z"
+        local_time = datetime.fromtimestamp(timing._iso_ts(timestamp)).strftime("%Y%m%d-%H%M%S")
+        for label in ("recon label", "build label", "eval label", "resume label"):
+            stage, deliver = ("施工", "代码") if label == "build label" else ("侦察", "结论")
+            run = self.run_dir(f"{local_time}-codex-{label}", task=label, stage=stage, deliver=deliver)
+            ledger.cmd_auto(SimpleNamespace(run=str(run)))
+            ledger.cmd_note(note_args(run))
+        commands = [
+            'STAGE="评估" "$DG/dispatch.sh" "work dir" "brief file.md" 结论 "eval label"',
+            'env STAGE="侦察" "$DG/dispatch.sh" "work dir" "brief TASK=file.md" 结论 "recon label"',
+            'STAGE=侦察 RESUME="task path" "$DG/dispatch.sh" - "resume label"',
+            'dispatch.sh "work dir" "brief file.md" 代码 "build label"',
+        ]
+        step = dict(type="PLANNER_RESPONSE", step_index=1, created_at=timestamp, model="example-model",
+                    tool_calls=[dict(name="run_command", args={"CommandLine": cmd}) for cmd in commands])
+        self.write_transcript(self.home / "brain/example/.system_generated/logs/transcript_full.jsonl", [step])
+        res = self.analyze()
+        self.assertEqual(res["fanout"]["recon"]["max_fanout"], 2)
+        self.assertEqual(res["fanout"]["exec"]["max_fanout"], 1)
+        self.assertEqual(res["fanout"]["all"]["max_fanout"], 4)
+        self.assertEqual([(d["kind"], d["tid"]) for d in res["dispatches"]],
+                         [("结论", "recon label"), ("代码", "build label")])
 
     def test_agy_fanout_uses_model_at_each_planning_step(self):
         recon = {"name": "run_command", "args": {"CommandLine": "dispatch.sh . brief.md 结论 sample"}}
@@ -423,10 +474,46 @@ class NoteScoring(Home):
             self.assertIn("brief 不存在", self.dispatch(**extra).stderr, extra)
 
 
+class LedgerCommands(Home):
+    def test_eval_note_template_quotes_run_path(self):
+        run = str(self.runs / "someone's eval")
+        args = shlex.split(ledger.note_template(run, "评估"))
+        self.assertEqual(args[1:5], ["note", run, "--verdict", "<pass|partial|fail|stop>"])
+        self.assertNotIn("--accepted", args)
+        self.assertNotIn("--rejected", args)
+
+    def test_list_nonpositive_limit_prints_nothing(self):
+        row = rec("build", "task")
+        ledger.save([row])
+        for limit in (0, -1, 1):
+            with self.subTest(limit=limit):
+                out = io.StringIO()
+                with patch.object(sys, "argv", ["ledger.py", "list", "--last", str(limit)]), redirect_stdout(out):
+                    ledger.main()
+                expected = [row] if limit == 1 else []
+                self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], expected)
+
+    def test_active_historical_defaults_and_event_session_ids(self):
+        run = self.run_dir("old-codex", task="old", stage="施工", thread=THREAD)
+        event_thread = "event-thread"
+        (run / "events.jsonl").write_text(json.dumps({"type": "thread.started", "thread_id": event_thread}))
+        agy = self.run_dir("old-agy", backend="agy")
+        (agy / "events.jsonl").write_text(json.dumps({"conversation_id": "agy-event"}, indent=2))
+        claude = self.run_dir("old-claude", backend="claude")
+        (claude / "events.jsonl").write_text(json.dumps({"session_id": "claude-event"}, indent=2))
+        ledger.cmd_auto(SimpleNamespace(run=str(run)))
+        row = ledger.find(str(run))
+        self.assertEqual((row["cli"], row["model_src"], ledger.lead_of([row])),
+                         ("codex", "default", "claude（旧）"))
+        self.assertEqual(ledger.delegated_ids(),
+                         {"codex": {THREAD, event_thread}, "agy": {"agy-event"}, "claude": {"claude-event"}})
+
+
 class DispatchGuards(Home):
     def _clean_env(self, **extra):
         env = {k: v for k, v in os.environ.items()
-               if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "STAGE", "CLI", "MODEL", "AGENT_LEAD_CONFIG")}
+               if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "STAGE", "CLI", "MODEL", "AGENT_LEAD_CONFIG",
+                            "DELEGATE_MODEL_FAMILY", "REVIEW_MODEL_FAMILY", "DESIGN_REVIEW_MODEL", "EVAL_MODEL", "BACKEND")}
         env.update(RSTACK_HOME=str(self.home), **extra)
         return env
 
@@ -546,16 +633,23 @@ class DispatchGuards(Home):
         # Lead=agy 时异构切到 codex，采用类侦察 workspace-write 允许在 run 目录保存中间产物
         p_ok = subprocess.run(
             ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "结论", "eval-ok"],
-            env=self._clean_env(STAGE="评估", LEAD_CLI="agy", PATH=path_env),
+            env=self._clean_env(STAGE="评估", LEAD_CLI="agy", PATH=path_env,
+                                EVAL_MODEL="gemini-obsolete", BACKEND="agy", CODEX_HOME=str(self.home)),
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(p_ok.returncode, 0, p_ok.stderr + p_ok.stdout)
         logged = args_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(logged[logged.index("-m") + 1], "astra")
         self.assertIn("workspace-write", logged)
         self.assertIn(str(self.runs), logged)
         eval_runs = [d for d in self.runs.iterdir() if d.name.endswith("-eval")]
         self.assertEqual(len(eval_runs), 1)
         task_id = ledger.read_meta(str(eval_runs[0]))["task"]
+        prompt = (eval_runs[0] / "prompt.md").read_text(encoding="utf-8")
+        self.assertIn("## Fixed Independent Evaluation Constraints (Appended by the Script)", prompt)
+        for label in ("observed", "inferred", "speculative"):
+            self.assertIn(f"**{label}**", prompt)
+        self.assertNotIn("Executor Supplement", prompt)
 
         # 评估不续派
         p_resume = subprocess.run(
@@ -583,6 +677,62 @@ class DispatchGuards(Home):
         )
         self.assertEqual(p_design_task.returncode, 2)
         self.assertIn("评审须独立派发", p_design_task.stderr)
+
+    def test_eval_non_codex_prompt_includes_harness_supplement(self):
+        for cli, result, instructions in (
+            ("claude", {"result": "report", "session_id": "claude-test"}, "File-editing tools are disabled"),
+            ("agy", {"response": "report", "conversation_id": "agy-test", "status": "SUCCESS"},
+             "Save intermediate files only in the run artifact directory"),
+        ):
+            with self.subTest(cli=cli):
+                stub = self.home / cli
+                stub.write_text(f"#!/bin/bash\nprintf '%s\\n' {shlex.quote(json.dumps(result))}\n")
+                stub.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), "/dev/null", "结论", cli],
+                    env=self._clean_env(STAGE="评估", CLI=cli, MODEL="default",
+                                        PATH=f"{self.home}:{os.environ.get('PATH', '')}"),
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                run, = self.runs.glob(f"*-{cli}-{cli}-eval")
+                prompt = (run / "prompt.md").read_text()
+                self.assertEqual(prompt.count("Fixed Independent Evaluation Constraints"), 1)
+                self.assertIn(f"Executor Supplement ({cli})", prompt)
+                self.assertIn(instructions, prompt)
+                self.assertIn("Put the complete report in your final reply", prompt)
+                self.assertEqual((run / "final.md").read_text(), "report")
+
+    def test_retired_routing_vars_do_not_override_stage_config(self):
+        config = self.home / "agent-lead.json"
+        config.write_text(json.dumps({"stages": {"recon": {"cli": "codex", "model": "configured-model"}}}))
+        stub = self.home / "codex"
+        stub.write_text("#!/bin/bash\nexit 0\n")
+        stub.chmod(0o755)
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), "/dev/null", "结论", "routing"],
+            env=self._clean_env(AGENT_LEAD_CONFIG=str(config), CODEX_HOME=str(self.home),
+                                DELEGATE_MODEL_FAMILY="obsolete-model", BACKEND="invalid",
+                                PATH=f"{self.home}:{os.environ.get('PATH', '')}"),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        run, = self.runs.iterdir()
+        meta = ledger.read_meta(str(run))
+        self.assertEqual((meta["backend"], meta["model"], meta["model_src"]),
+                         ("codex", "configured-model", "default"))
+
+    def test_explicit_stage_and_deliverable_must_match(self):
+        for stage, deliver, expected in (("施工", "结论", "代码"), ("侦察", "代码", "结论")):
+            with self.subTest(stage=stage, deliver=deliver):
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), "/dev/null", deliver, stage],
+                    env=self._clean_env(STAGE=stage),
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"{stage}的交付物只能是 {expected}", result.stderr)
+        self.assertEqual(list(self.runs.iterdir()), [])
 
 
 if __name__ == "__main__":

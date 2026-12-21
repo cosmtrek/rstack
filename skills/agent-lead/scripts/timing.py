@@ -262,30 +262,48 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None, *, w
                     yield src, "agy", model, first_user, ev
 
 
-def _dispatch_stages(cmd):
-    """沿用 hook 的派发识别；按实际派发命令分类，保留未能分类的派发总数。"""
+DISPATCH_DELIVER = {"侦察": "结论", "施工": "代码"}
+FANOUT_STAGE = {"结论": "recon", "代码": "exec"}
+
+
+def _dispatch_invocations(cmd):
+    """Parse dispatches recognized by the hook, without evaluating shell expansions."""
     cmd = nudge.HEREDOC.sub("<<HEREDOC", cmd)
     for match in nudge.DISPATCH.finditer(cmd):
-        prefix = match.group().lstrip(";&|(")
-        if re.search(r"(?:^|\s)REVIEW=", prefix):
-            yield None
-            continue
-        stage_match = re.search(r"""(?:^|\s)STAGE=["']?([^\s"']+)""", prefix)
-        stage = stage_match.group(1) if stage_match else None
-        if stage == "施工":
-            yield "exec"
-            continue
-        if stage in ("审查", "评审", "评估"):
-            yield None
-            continue
-        lexer = shlex.shlex(cmd[match.end():], posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
+        env, args = {}, []
         try:
-            args = [next(lexer, "") for _ in range(3)]
+            prefix = shlex.split(match.group().lstrip(";&|("))[:-1]
+            if prefix[:1] == ["env"]:
+                prefix = prefix[1:]
+            for word in prefix:
+                if not re.match(r"^[A-Za-z_]\w*=", word):
+                    break
+                key, value = word.split("=", 1)
+                env[key] = value
+
+            tail = cmd[match.end():].partition("\n")[0]
+            lexer = shlex.shlex(tail, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            for word in lexer:
+                if word and all(c in ";&|()<>" for c in word):
+                    break
+                args.append(word)
+                if len(args) == 4:
+                    break
         except ValueError:
             args = []
-        deliver = args[2] if len(args) == 3 and all(a and a[0] not in ";&|()<>" for a in args) else None
-        yield {"结论": "recon", "代码": "exec"}.get(deliver)
+
+        stage = env.get("STAGE")
+        deliver = args[2] if len(args) >= 3 else None
+        if env.get("REVIEW"):
+            kind = None
+        elif stage:
+            kind = DISPATCH_DELIVER.get(stage)
+            if not env.get("RESUME") and kind != deliver:
+                kind = None
+        else:
+            kind = deliver if deliver in FANOUT_STAGE else None
+        yield kind, env, args
 
 
 def _fanout_summary(counts):
@@ -317,20 +335,24 @@ def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
             cmds = nudge.extract_commands(name, inp)
             disp_cmds = [c for c in cmds if nudge.is_dispatch(c)]
             if k == "reset" and disp_cmds:
-                stages = {stage for cmd in disp_cmds for stage in _dispatch_stages(cmd) if stage}
+                invocations = [call for cmd in disp_cmds for call in _dispatch_invocations(cmd)]
+                stages = {FANOUT_STAGE[kind] for kind, _, _ in invocations if kind}
                 batches[turn].update(stages)
                 batches[turn]["all"] += 1
                 lead_batches[step_model, turn].update(stages)
                 disp_cnt += 1
-                cmd = disp_cmds[0]
-                m = re.search(r"dispatch\.sh[\"']?\s+\S+\s+\S+\s+(\S+)\s+(\S+)", cmd)
                 o = None
-                if m and "RESUME=" not in cmd and "TASK=" not in cmd and "REVIEW=" not in cmd and "STAGE=评审" not in cmd and "STAGE=评估" not in cmd:
-                    when = dt.datetime.fromtimestamp(x)
-                    o = outcome(idx, bytask, m.group(2).strip("\"'"), when)
-                    if o and o["tid"] not in seen:
-                        seen.add(o["tid"])
-                        dispatches.append(dict(o, kind=m.group(1).strip("\"'"), since=n, sess=sess, host=host, src=src))
+                for kind, env, args in invocations:
+                    if not kind or len(args) != 4 or any(env.get(k) for k in ("RESUME", "TASK", "REVIEW")):
+                        continue
+                    result = outcome(idx, bytask, args[3], dt.datetime.fromtimestamp(x))
+                    if result is None:
+                        continue
+                    if o is None:
+                        o = result
+                    if result["tid"] not in seen:
+                        seen.add(result["tid"])
+                        dispatches.append(dict(result, kind=kind, since=n, sess=sess, host=host, src=src))
                 for p in pend:
                     if i - p["at"] <= FOLLOW and p["result"] is None:
                         p["result"] = "dispatch"; p["o"] = o

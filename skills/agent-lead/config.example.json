@@ -1,9 +1,8 @@
 {
-  "_comment": "Copy to $RSTACK_HOME/config/agent-lead.json (default ~/.rstack, private and outside Git), or set AGENT_LEAD_CONFIG to the copy. dispatch.sh first detects the current host and model for ledger entries and cross-family routing. If it cannot detect the host, it falls back to lead.cli. If it cannot detect the model, it uses lead.model when the configured host matches. Set lead to match your main harness (agy, codex, or claude), with an optional model and alternate models in candidates. The stages object sets default cli, model, and effort by phase. Only Codex supports exec. A Codex family name such as sol or astra selects the latest cached model. When a stage would use the same CLI as the Lead, alt_when_same_cli_as_lead switches model families (e.g., design review goes to Codex astra at medium effort for an agy Lead). CLI=, MODEL=, EFFORT=, LEAD_CLI=, and LEAD_MODEL= override settings for a single call.",
+  "_comment": "Copy to $RSTACK_HOME/config/agent-lead.json (default ~/.rstack, private and outside Git), or set AGENT_LEAD_CONFIG to the copy. dispatch.sh first detects the current host and model for ledger entries and cross-family routing. If it cannot detect the host, it falls back to lead.cli. If it cannot detect the model, it uses lead.model when the configured host matches. Set lead to match your main harness (agy, codex, or claude), with an optional model. The stages object sets default cli, model, and effort by phase. Only Codex supports exec. A Codex family name such as sol or astra selects the latest cached model. When a stage would use the same CLI as the Lead, alt_when_same_cli_as_lead switches model families (e.g., design review goes to Codex astra at medium effort for an agy Lead). CLI=, MODEL=, EFFORT=, LEAD_CLI=, and LEAD_MODEL= override settings for a single call.",
   "lead": {
     "cli": "agy",
-    "model": "gemini-4-neon-high",
-    "candidates": ["gemini-4-neon-high", "gemini-4-carbon-medium"]
+    "model": "gemini-4-neon-high"
   },
   "stages": {
     "recon": { "cli": "codex", "model": "sol", "effort": "medium" },

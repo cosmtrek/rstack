@@ -17,7 +17,6 @@ skills/agent-retro/config.json
 **/chains.tsv
 **/retro.md
 **/mechanism/
-!skills/*/ledger/retro.md
 **/samples.md
 **/summary.json
 **/hits.jsonl

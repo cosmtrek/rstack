@@ -153,21 +153,8 @@ user_stages = cfg.get("stages") if isinstance(cfg.get("stages"), dict) else {}
 if isinstance(user_stages.get(stage_key), dict):
     sc.update(user_stages[stage_key])
 
-# 兼容旧环境变量覆盖默认模型族
-legacy_forced = False
-if stage_key in ("recon", "exec") and os.environ.get("DELEGATE_MODEL_FAMILY"):
-    sc["cli"], sc["model"], legacy_forced = "codex", os.environ["DELEGATE_MODEL_FAMILY"], True
-elif stage_key == "review" and os.environ.get("REVIEW_MODEL_FAMILY"):
-    sc["cli"], sc["model"], legacy_forced = "codex", os.environ["REVIEW_MODEL_FAMILY"], True
-elif stage_key in ("design", "eval") and os.environ.get("DESIGN_REVIEW_MODEL" if stage_key == "design" else "EVAL_MODEL"):
-    dm = os.environ["DESIGN_REVIEW_MODEL" if stage_key == "design" else "EVAL_MODEL"]
-    slug = latest_codex(dm)
-    sc["cli"] = "codex" if (slug or dm.startswith(("gpt-", "o1-", "o3-", "o4-"))) else "agy"
-    sc["model"] = slug or dm
-    legacy_forced = True
-
 alt = sc.get("alt_when_same_cli_as_lead")
-if not legacy_forced and isinstance(alt, dict) and lead_cli and lead_cli == sc.get("cli"):
+if isinstance(alt, dict) and lead_cli and lead_cli == sc.get("cli"):
     for k in ("cli", "model", "effort"):
         if k in alt:
             sc[k] = alt[k]
@@ -194,7 +181,7 @@ default_cli = (sc.get("cli") or "codex").strip()
 default_model = resolve_model(default_cli, (sc.get("model") or "default").strip())
 default_effort = (sc.get("effort") or "").strip()
 
-env_cli = (os.environ.get("CLI") or os.environ.get("BACKEND") or "").strip()
+env_cli = (os.environ.get("CLI") or "").strip()
 env_model = (os.environ.get("MODEL") or "").strip()
 if env_cli and env_cli not in ("codex", "agy", "claude"):
     sys.exit(f"CLI 只能是 codex / agy / claude，收到「{env_cli}」")
@@ -414,7 +401,11 @@ main() {
     审查) [[ -n $review_base ]] || { echo "审查只能经 REVIEW=<task_id> 派发，不能手写 STAGE=审查" >&2; exit 2; } ;;
     *) echo "STAGE 只能是 侦察 / 施工 / 评审 / 评估（审查经 REVIEW= 派发），收到「${stage}」" >&2; exit 2 ;;
   esac
-  if [[ $stage == 评审 ]]; then
+  if [[ $stage == 施工 && $deliver != 代码 ]]; then
+    echo "施工的交付物只能是 代码" >&2; exit 2
+  elif [[ $stage == 侦察 && $deliver != 结论 ]]; then
+    echo "侦察的交付物只能是 结论" >&2; exit 2
+  elif [[ $stage == 评审 ]]; then
     [[ -n $prev || -n ${TASK:-} ]] && { echo "评审须独立派发，方案改了就重新派 STAGE=评审" >&2; exit 2; }
     [[ $deliver == 结论 ]] || { echo "评审的交付物只能是 结论" >&2; exit 2; }
   elif [[ $stage == 评估 ]]; then
@@ -511,14 +502,22 @@ main() {
     else
       cat "$brief"
     fi
-    if [[ $stage == 评估 && $backend != codex ]]; then
+    if [[ $stage == 评估 ]]; then
       echo; echo "---"; echo
-      echo "## Executor Supplement (${backend})"; echo
-      echo "- You do not inherit the Lead's private instructions: follow this brief and the fixed constraints below strictly (no repository edits or external writes)."
-      if [[ $backend == claude ]]; then
-        echo "- File-editing tools are disabled in this session; put the complete report in your final reply (saved verbatim as final.md)."
-      else
-        echo "- Save any intermediate files only in the run artifact directory listed above, and still put the complete report in your final reply (saved verbatim as final.md)."
+      cat <<'EVAL'
+## Fixed Independent Evaluation Constraints (Appended by the Script)
+
+- Build your own assessment strictly from the raw request, verified facts in this brief, and read-only repository inspection. Draw your own conclusions independently of any prior draft and make assumptions explicit.
+- Label each substantive claim as **observed** (cite file:line or command evidence), **inferred** (identify the observations it follows from), or **speculative** (state how to verify the hypothesis).
+EVAL
+      if [[ $backend != codex ]]; then
+        echo; echo "### Executor Supplement (${backend})"; echo
+        echo "- Follow this brief and the fixed constraints below. Keep the repository read-only and perform no external writes."
+        if [[ $backend == claude ]]; then
+          echo "- File-editing tools are disabled in this session. Put the complete report in your final reply (saved verbatim as final.md)."
+        else
+          echo "- Save intermediate files only in the run artifact directory listed above. Put the complete report in your final reply (saved verbatim as final.md)."
+        fi
       fi
     fi
     if [[ -z $prev && -z $review_base && $stage != 评审 ]]; then

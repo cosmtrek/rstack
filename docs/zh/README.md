@@ -27,7 +27,7 @@
 
 | 技能 | 在闭环里的角色 | 抽离到上下文之外的状态 |
 |---|---|---|
-| [`agent-lead`](../../skills/agent-lead/SKILL.md) | 主会话按契约派发 + 跨模型族方案评审与代码审查 | 原子 run 目录、工作区快照、按 Lead 与执行模型记录的 `records.jsonl` 台账 |
+| [`agent-lead`](../../skills/agent-lead/SKILL.md) | 主会话按契约派发、方案评审、代码审查与跨模型族独立评估 | 原子 run 目录、工作区快照、按 Lead 与执行模型记录的 `records.jsonl` 台账 |
 | [`agent-memory`](../../skills/agent-memory/SKILL.md) | 每晚增量提炼已确认事实与决定 + 门控存量漂移复核 | 私有 Git 记忆库、`.state/` 水位线、候选重试队列、撤回墓碑与复核状态 |
 | [`agent-retro`](../../skills/agent-retro/SKILL.md) | 每周扫描三端会话与委派台账，把人工介入沉淀成动态补丁 | `metrics.jsonl`、`turns.tsv`、复盘周期到期门控、只读反事实回放题 |
 
@@ -41,7 +41,7 @@
 
 - **任一主会话都能当 Lead**：Antigravity（agy）、Codex 或 Claude Code 都可运行这套流程，私有配置 `agent-lead.json` 提供模型参考与各环节路由。
 - **委派省的是缓存读**：开销大头是上下文越大、轮数越多就越贵的缓存读，所以要移出去的是读文件和调试的轮次。
-- **执行者看清楚，主管想清楚**：「侦察 → 拍板（复杂方案先异构评审）→ 施工 → 审查」，默认方案评审路由根据 `lead_cli` 和 `alt_when_same_cli_as_lead` 在评审 CLI 与 Lead CLI 相同时切换后端。自定义路由时请确认模型族独立性，主管逐条裁决。
+- **执行者看清楚，主管想清楚**：「侦察 → 拍板（复杂方案先异构评审）→ 施工 → 审查」。需要不受已有结论影响的第二视角时，用原始材料派发独立评估（`STAGE=评估`），由主管裁决发现。路由见[安装与配置](setup.md#支持的-harness)。
 - **返工几乎都是契约的锅**：契约按七栏写，每栏语义固定；没核实过的规则写成待核假设；每轮默认记账，支持按 Lead 和执行模型对比。
 
 设计取舍见 [DESIGN.md](skills/agent-lead/DESIGN.md)。
@@ -75,7 +75,7 @@
 
 | 技能 / 组件 | Antigravity（agy） | Codex | Claude Code |
 |---|---|---|---|
-| `agent-lead` | ✅ 主会话 & 只读评审/审查/侦察后端 | ✅ 主会话 & 默认执行/审查后端 | ✅ 主会话 & 只读后端 |
+| `agent-lead` | ✅ 主会话及只读侦察、方案评审、代码审查、独立评估 | ✅ 主会话及全部执行阶段 | ✅ 主会话及只读侦察、方案评审、代码审查、独立评估 |
 | `agent-retro` | ✅ | ✅ | ✅ |
 | `agent-memory` / `rstack-memory` | ✅ | ✅ | ✅ |
 | 会话扫描与 token 统计 | ✅ 有层级元数据时排除子代理，并过滤无头派发 | ✅ 区分交互主会话与无头派发 | ✅ |

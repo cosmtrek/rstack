@@ -27,7 +27,6 @@
 | `AGENT_LEAD_CONFIG` | `agent-lead` 配置文件（配 `lead` 参考项和各环节 `cli`/`model`/`effort`） | `$RSTACK_HOME/config/agent-lead.json` |
 | `CLI` / `MODEL` / `EFFORT` / `SERVICE_TIER` | 单次 `dispatch.sh` 覆盖执行后端（`agy`/`codex`/`claude`）、模型、推理强度、codex 服务档 | 读取 `agent-lead.json` 或内置默认 |
 | `LEAD_CLI` / `LEAD_MODEL` | 覆盖本次记账与异构评审识别的当前主会话宿主与模型 | 从会话环境自动识别，回退 `agent-lead.json` |
-| `DESIGN_REVIEW_MODEL` / `EVAL_MODEL` / `DELEGATE_MODEL_FAMILY` / `REVIEW_MODEL_FAMILY` | 兼容旧版：分别覆盖方案评审、独立评估、侦察与施工、代码审查的默认模型（优先建议改配 `agent-lead.json`） | 未设时使用配置或内置阶段默认值 |
 | `TIMEOUT` | 单次派发超时（秒） | 配置 `timeout` 或 1800 |
 | `DELEGATE_WRITABLE` | 派发时长期放行的可写目录（可改配在 `agent-lead.json` 的 `writable_dirs`） | 无 |
 | `NUDGE_THRESHOLD` | 委派提醒阈值（连续只读次数） | 25 |
@@ -45,7 +44,7 @@
 | 技能 / 组件 | Antigravity（agy） | Codex | Claude Code |
 |---|---|---|---|
 | `agent-lead` 主会话（Lead） | ✅ | ✅ | ✅ |
-| `agent-lead` 执行后端（`dispatch.sh`） | ✅ 只读无状态阶段（评审 / 审查 / 侦察） | ✅ 全阶段（默认施工沙箱 + `RESUME` 续派 + 审查 / 评审） | ✅ 只读无状态阶段（侦察 / 审查 / 评审） |
+| `agent-lead` 执行后端（`dispatch.sh`） | ✅ 只读无状态阶段（侦察 / 方案评审 / 代码审查 / 独立评估） | ✅ 全阶段，含沙箱施工与 `RESUME` 续派 | ✅ 只读无状态阶段（侦察 / 方案评审 / 代码审查 / 独立评估） |
 | [`agent-retro`](../../skills/agent-retro/SKILL.md) 技能 | ✅ 安装到 `~/.gemini/config/skills` | ✅ | ✅ |
 | [`agent-memory`](../../skills/agent-memory/SKILL.md) 技能与 `rstack-memory` | ✅ `settings.json` 放行 `note`/`find`/`report` 和记忆目录读权限 | ✅ 便条目录加入 `writable_roots` | ✅ |
 | 全局约定（手动链到同一份源文件） | ✅ `~/.gemini/GEMINI.md` | ✅ `~/.codex/AGENTS.md` | ✅ `~/.claude/CLAUDE.md` |
@@ -54,9 +53,9 @@
 | `replay.py` 回放 | ✅ | ✅ | ✅ |
 | hooks（守卫、委派提醒） | ✅ `run_command` 守卫、`PostToolUse` 计数 + `PreInvocation` 注入提醒 | ✅ `hooks.json` 实时运行 `PreToolUse` 命令守卫；只读计数口径供 `timing.py`/`scan.py` 共用 | ✅ 实时执行 |
 
-三端发起的回放都由 Codex 执行。Codex 方案评审和代码审查使用只读沙箱并关闭审批。Codex 侦察是工作区可写沙箱里的只读任务，可以写报告产物。Antigravity 的只读任务走默认自动审批，结束后比对工作区。Claude Code 的只读任务禁用编辑工具并拒绝权限请求。
+三端发起的回放都由 Codex 执行。Codex 方案评审和代码审查使用只读沙箱并关闭审批。Codex 侦察与独立评估（`STAGE=评估`）用 `workspace-write` 沙箱将产物写入指定的 run 目录，任务对仓库文件只读。Antigravity 的只读任务走默认自动审批，结束后比对工作区。Claude Code 的只读任务禁用编辑工具并拒绝权限请求。
 
-默认模型取决于本机安装的 CLI 和已登录账号可用的模型。仅安装 Codex 时，可把 `skills/agent-lead/config.example.json` 复制到 `$RSTACK_HOME/config/agent-lead.json`，将 `stages.design.cli` 及其备选路由设为 `codex`，并选择账号可用的模型。核对评审模型与 Lead 的模型族是否独立。
+默认模型取决于本机安装的 CLI 和已登录账号可用的模型。仅安装 Codex 时，可把 `skills/agent-lead/config.example.json` 复制到 `$RSTACK_HOME/config/agent-lead.json`，将 `stages.design` 和 `stages.eval` 及其 `alt_when_same_cli_as_lead` 备选路由的 `cli` 均设为 `codex`。选择账号可用的模型，并核对实际路由的模型族与 Lead 不同。
 
 agy 的会话从 `<brain>/<conversationId>/.system_generated/logs/transcript_full.jsonl`（没有就读 `transcript.jsonl`）读，
 工作区和子代理层级从 brain 上一层的 `conversation_summaries.db` 只读取（缺失时照常扫描，只是覆盖统计里没有工作区、不排除子代理）。

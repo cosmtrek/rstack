@@ -28,7 +28,7 @@ Ledger causes are `brief`, `env`, `capability`, and `right_stop`. Implementation
 | `undecided` | Work rightly stopped when it encountered a trade-off | Identify decisions and settle what you can before dispatch |
 | `fact` | Guessed migration number, nonexistent file, or stale snapshot | Let the executor resolve mechanical details. Capture the snapshot at dispatch |
 | `external` | Offline checks passed but the real integration failed | Include a real smoke check |
-| `conflict` | The brief contradicted fixed constraints | Reject conflicting briefs at dispatch, such as instructions to write artifacts in /tmp |
+| `conflict` | The brief contradicted fixed constraints | Reject conflicting briefs at dispatch, such as a `代码` brief directing artifact writes to `/tmp` |
 
 Avoid turning unverified environment assumptions into hard invariants. Have the executor verify them against comparable interfaces before editing. Ask for a preflight contract-gap check that stops on acceptance conflicts and follows existing conventions for other gaps. Verify this part of the report first.
 
@@ -51,7 +51,7 @@ Changing state such as authorization or configuration quickly makes an executor'
 - `codex exec resume` does not accept `-s / -C / --add-dir` or inherit initial writable permissions. Specify `-c sandbox_mode` and `writable_roots` explicitly.
 - Read-only home directories prevented credential refreshes, worktree index locks, writes to shared Git objects, and fnm symlink updates. Use `DELEGATE_WRITABLE` for necessary paths and scope Git access to the relevant worktree Git directory and shared `objects/`.
 - Fast capacity errors can yield no output. Retry once automatically.
-- Artifacts in /tmp escaped verification. Use the assigned run directory. Dispatch rejects briefs requiring writes to /tmp.
+- Artifacts in /tmp escaped verification. Use the assigned run directory. Dispatch rejects `代码` briefs that direct artifact writes to `/tmp`.
 
 ## 7. Ledger Definitions
 
@@ -81,9 +81,9 @@ First-pass implementation was below 20% in the ledger sample. Nearly half of tas
 
 ## 9. Design Review Across Hosts
 
-Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. A Claude or Codex Lead generally gets agy Gemini (`gemini-4-carbon-medium`). When the Lead is agy (for example `gemini-4-neon-high` or `gemini-4-carbon-medium`), route away from Gemini using `alt_when_same_cli_as_lead`, normally Codex `astra` at medium effort. Dispatch detects `lead_cli` and `lead_model`, falls back to private config, and logs both for `ledger.py stats --by-lead` and weekly quality comparisons.
+Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. Design review and independent evaluation share cross-family routing. See [config.example.json](config.example.json) and the [setup guide](../../docs/setup.md#supported-harnesses) for defaults and overrides. Dispatch logs the detected or configured Lead CLI and model for `ledger.py stats --by-lead` and weekly quality comparisons.
 
-- Keep stateful implementation with Codex because its `workspace-write` and `writable_roots` provide clear boundaries. agy and Claude handle stateless read-only phases. `RSTACK_DISPATCHED=1` blocks recursive dispatch.
+- Keep stateful implementation with Codex because its `workspace-write` and `writable_roots` provide clear boundaries. agy and Claude handle stateless read-only recon, design review, code review, and independent evaluation. `RSTACK_DISPATCHED=1` blocks recursive dispatch.
 - Review the proposal and settled constraints without the Lead's derivation. Start fresh each time and adjudicate findings before updating the design. Explain rejected findings to the user because the Lead is deciding on feedback about their own proposal.
 - agy plan mode allowed file writes and could stop for confirmation in headless mode. Allow and deny lists were brittle and could suppress output. Current agy dispatch uses the default automatic approval behavior, read-only instructions, and a post-run workspace comparison with warnings.
 - For agy, `-p` consumes the next argument as the prompt. Put the prompt last and use a file for long material. Require the final reply to include the report because the host tends to create artifacts and return only links. Parse with `\x1f` because `\t` is IFS whitespace and can shift fields when the session ID is empty.

@@ -11,13 +11,12 @@ skills/
   agent-lead/
     SKILL.md                 Delegation criteria, cross-harness usage, and boundaries
     DESIGN.md                Rationale and cross-model routing design
-    config.example.json      Private config template for Lead, CLI/model/effort, and review routing
+    config.example.json      Private config template for Lead, CLI/model/effort, and cross-family routing
     references/              Brief template, constraints, design review, code review, and reporting
-    scripts/dispatch.sh      Detect Lead, assemble snapshot and brief, run codex/agy/claude, log results
+    scripts/dispatch.sh      Assemble dispatches for recon, implementation, design/code review, and independent evaluation; log results
     scripts/ledger.py        auto / note / stats (including --by-lead) / efficiency (token share) / list
     scripts/timing.py        Delegation timing and outcomes, nudge threshold replay, missed delegations
     tests/                   Unit tests
-    ledger/retro.md          Delegation retrospective template
   agent-retro/
     SKILL.md                 Eight-step process, including delegation effectiveness and efficiency
     DESIGN.md                Method and lessons learned

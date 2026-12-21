@@ -13,11 +13,10 @@ skills/
     DESIGN.md                每条规则的来由与异构路由设计
     config.example.json      私有配置示例（lead 参考项、各环节 cli/model/effort、异构切换）
     references/              契约模板、固定约束信封、方案评审、审查、汇报格式
-    scripts/dispatch.sh      派发：自动识别当前 Lead，拼工作区快照 + 契约 + 固定约束，跑 codex/agy/claude 并自动记账
+    scripts/dispatch.sh      派发侦察、施工、方案评审、代码审查和独立评估，并自动记账
     scripts/ledger.py        台账：auto / note / stats（含 --by-lead）/ efficiency（三端主会话 token 占比）/ list
     scripts/timing.py        三端主会话派发时机与结果、委派提醒阈值回放、长读漏派检测
     tests/                   单元测试
-    ledger/retro.md          委派复盘记录模板
   agent-retro/
     SKILL.md                 八步流程（含委派效果与效率盘点）
     DESIGN.md                方法论和踩过的坑

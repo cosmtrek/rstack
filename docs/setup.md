@@ -26,7 +26,6 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | `AGENT_LEAD_CONFIG` | agent-lead config with Lead references and per-stage CLI, model, and effort | `$RSTACK_HOME/config/agent-lead.json` |
 | `CLI` / `MODEL` / `EFFORT` / `SERVICE_TIER` | Per-dispatch backend (`agy`/`codex`/`claude`), model, reasoning effort, and Codex service tier | `agent-lead.json` or built-in defaults |
 | `LEAD_CLI` / `LEAD_MODEL` | Override the Lead harness and model for logging and cross-model review | Detected from the session, falling back to `agent-lead.json` |
-| `DESIGN_REVIEW_MODEL` / `EVAL_MODEL` / `DELEGATE_MODEL_FAMILY` / `REVIEW_MODEL_FAMILY` | Legacy overrides for design review, independent evaluation, recon and implementation, and code review. Prefer `agent-lead.json`. | Configuration or built-in stage defaults |
 | `TIMEOUT` | Dispatch timeout in seconds | Configured `timeout` or 1800 |
 | `DELEGATE_WRITABLE` | Additional writable directories for delegation (also configurable via `writable_dirs`) | None |
 | `NUDGE_THRESHOLD` | Consecutive read-only calls before a nudge | 25 |
@@ -44,7 +43,7 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | Skill or component | Antigravity (agy) | Codex | Claude Code |
 |---|---|---|---|
 | `agent-lead` Lead session | Yes | Yes | Yes |
-| `agent-lead` execution via `dispatch.sh` | Stateless, read-only reviews and recon | All stages, including sandboxed implementation and `RESUME` | Stateless, read-only recon and reviews |
+| `agent-lead` execution via `dispatch.sh` | Stateless, read-only recon, design review, code review, and independent evaluation | All stages, including sandboxed implementation and `RESUME` | Stateless, read-only recon, design review, code review, and independent evaluation |
 | `agent-retro` skill | Installed at `~/.gemini/config/skills` | Yes | Yes |
 | `agent-memory` skill and `rstack-memory` | `settings.json` permits `note`/`find`/`report` and memory reads | Inbox added to `writable_roots` | Yes |
 | Global instructions (link to a common file manually) | `~/.gemini/GEMINI.md` | `~/.codex/AGENTS.md` | `~/.claude/CLAUDE.md` |
@@ -53,9 +52,9 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | `replay.py` | Yes | Yes | Yes |
 | Guard and delegation nudge hooks | `run_command` guard, `PostToolUse` counting, and `PreInvocation` nudges | `PreToolUse` `Bash` guard via `hooks.json`; shared read-only classification for `timing.py` and `scan.py` | Run live |
 
-Codex executes replays from all three harnesses. For design and code review, Codex enforces a read-only sandbox with approvals disabled. Codex recon is a read-only task in a workspace-write sandbox, where it can save its report artifacts. Antigravity handles read-only tasks through its default automatic approval flow and a post-run workspace comparison. Claude Code disables editing tools and refuses permission prompts for these tasks.
+Codex executes replays from all three harnesses. For design and code review, Codex enforces a read-only sandbox with approvals disabled. Codex recon and independent evaluation (`STAGE=评估`) use a `workspace-write` sandbox to save artifacts in the assigned run directory. The task keeps repository files read-only. Antigravity handles read-only tasks through its default automatic approval flow and a post-run workspace comparison. Claude Code disables editing tools and refuses permission prompts for these tasks.
 
-Default model choices depend on the installed CLIs and the models available to the signed-in accounts. On a Codex-only installation, copy `skills/agent-lead/config.example.json` to `$RSTACK_HOME/config/agent-lead.json` and set `stages.design.cli` and its alternate to `codex`, with models available to your Codex account. Check model-family independence against your Lead model.
+Default model choices depend on the installed CLIs and the models available to the signed-in accounts. On a Codex-only installation, copy `skills/agent-lead/config.example.json` to `$RSTACK_HOME/config/agent-lead.json` and set the `cli` for both `stages.design` and `stages.eval` and their `alt_when_same_cli_as_lead` routes to `codex`. Choose available models and check that the routed model family differs from the Lead’s.
 
 agy sessions come from `<brain>/<conversationId>/.system_generated/logs/transcript_full.jsonl`, with `transcript.jsonl` as a fallback. The scanner reads workspace and nesting metadata from the read-only `conversation_summaries.db` one level above the brain. Without it, scanning continues, workspace coverage is unavailable, and subagents are included.
 

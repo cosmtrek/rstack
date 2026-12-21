@@ -40,7 +40,7 @@
 | 口径未定（undecided） | 遇到取舍停下 | 便宜，停下是对的；派前先列「未决口径」，能问的先问 |
 | 事实写错（fact） | 迁移编号凭印象猜错、要求更新不存在的文件、契约里的工作区状态已过期 | 机械事实交给执行者「现场自决」；工作区快照由 dispatch 在派发瞬间自动采集 |
 | 外部行为不清（external） | 离线测试全过，真实调用一跑就出问题 | 涉及外部系统的验收必须含一条真实冒烟 |
-| 约束冲突（conflict） | 两条约束互相打架，执行者只能停 | dispatch 拒收和固定约束冲突的 brief（例如指定写 /tmp） |
+| 约束冲突（conflict） | 两条约束互相打架，执行者只能停 | dispatch 拒收和固定约束冲突的 brief（例如 `代码` brief 指定将产物写入 `/tmp`） |
 
 另外两条来自「执行者按字面执行」这个特性：
 
@@ -75,7 +75,7 @@
 - 沙箱只读家目录：CLI 登录态刷新回写失败、git worktree 的 gitdir 在主仓 `.git/worktrees/` 下写不了 index.lock、写树对象时共享 `.git/objects` 只读、
   fnm 的 node 软链目录只读。→ 按需放行（`DELEGATE_WRITABLE`），只放本 worktree 自己的 gitdir 与共享 `objects/`，不放整个主仓 `.git`。
 - 模型容量报错很快退出、无产出。→ 自动重试一次。
-- 执行者把中间产物写到 /tmp，复核时漏看。→ 固定写 run 目录，brief 指定 /tmp 写入会被拒收。
+- 执行者把中间产物写到 /tmp，复核时漏看。→ 固定写 run 目录，`代码` brief 指定将产物写入 `/tmp` 会被拒收。
 
 ## 7. 记账口径
 
@@ -114,15 +114,9 @@
 
 ## 9. 方案评审与多宿主 Lead 的异构路由
 
-- 审查只能拦实现错误；方案错了，施工和审查做得再好也是白做。而方案是主管写、主管拍板、主管复核，全程没有外部视角。
-  所以复杂方案拍板前加一轮评审，交给**与当前 Lead 不同的模型族**，盲区重叠最少：
-  - 当 Lead 是 Claude 或 Codex 时，方案评审默认派给 agy（Gemini，如 `gemini-4-carbon-medium`）；
-  - 当 Lead 切到 agy（例如用 `gemini-4-neon-high` 或 `gemini-4-carbon-medium` 做主线程）时，若方案评审仍走 agy 就会变成 Gemini 自评。
-    `dispatch.sh` 自动识别当前会话的 `lead_cli` / `lead_model`（或读取私有配置 `agent-lead.json`），一旦发现方案评审后端与 Lead 同属一个 CLI，
-    默认自动切到 `alt_when_same_cli_as_lead`（`codex` 的 `astra` `medium`）；同时把 `lead_cli` 和 `lead_model` 记进台账，
-    便于用 `ledger.py stats --by-lead` 和每周 `agent-retro` 直接对比不同 Lead 模型的契约质量与一次通过率。
+- 复杂方案在拍板前交由不同模型族评审，以减少与 Lead 重叠的盲区。方案评审与独立评估共用异构路由，默认配置和覆盖方式见 [config.example.json](../../../../skills/agent-lead/config.example.json) 与[安装与配置](../../setup.md#支持的-harness)。派发会记录识别到或配置的 Lead 宿主和模型，供 `ledger.py stats --by-lead` 和每周 `agent-retro` 对比契约质量与一次通过率。
 - 施工（有状态写代码 + `RESUME` 续派）默认仍固定走 `codex`，因为 `codex` 的 `workspace-write` 沙箱与 `writable_roots` 边界最稳；
-  `agy` 与 `claude` 在 `dispatch.sh` 里承担无状态只读阶段（方案评审、代码审查、单轮侦察），并设 `RSTACK_DISPATCHED=1` 阻止子会话递归派发。
+  `agy` 与 `claude` 在 `dispatch.sh` 里承担无状态只读阶段（方案评审、代码审查、单轮侦察、独立评估），并设 `RSTACK_DISPATCHED=1` 阻止子会话递归派发。
 - 评审沿用审查的几条原则：拿方案和已拍板约束，不拿主管的推导；无状态不续派，才能配对比较；报告先经主管裁决。
 - 多加一条：**驳回要摆给用户看**。审查批评的是执行者的代码，评审批评的是主管自己的方案，主管裁决时天然倾向驳回；
   只记在台账里等于没有制衡。

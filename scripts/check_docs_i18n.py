@@ -32,7 +32,6 @@ REQUIRED_PAIRS = {
 MONOLINGUAL = {
     Path("AGENTS.md"),
     Path("skills/agent-lead/SKILL.md"),
-    Path("skills/agent-lead/ledger/retro.md"),
     Path("skills/agent-lead/references/brief-template.md"),
     Path("skills/agent-lead/references/design-review.md"),
     Path("skills/agent-lead/references/envelope.md"),

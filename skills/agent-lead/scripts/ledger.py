@@ -127,6 +127,11 @@ def task_of(r):
     return f"{r.get('date', '')[5:].replace('-', '')}-" + re.sub(r"-(r\d+|resume\d*)$", "", label)
 
 
+def task_bucket(r):
+    """Independent evaluations keep their own rounds under a shared task ID."""
+    return task_of(r), r.get("stage") == "评估"
+
+
 def rec_ts(r):
     """记录的本地时间戳：优先按 run 目录名前缀 YYYYMMDD-HHMMSS，否则按 date。"""
     m = RUN_TS.match(os.path.basename((r.get("run") or "").rstrip("/")))
@@ -220,7 +225,7 @@ def _note(a):
 
 def note_template(run, stage):
     """填好 run 路径的 note 命令模板，尖括号处由 Lead 替换。"""
-    head = f'"{os.path.realpath(__file__)}" note {run}'
+    head = f'{shlex.quote(os.path.realpath(__file__))} note {shlex.quote(run)}'
     if stage in REVIEW_STAGES:
         return (head + " --verdict <pass|partial|fail> --accepted <N> --rejected <N> --level <低|中|高>"
                 ' --task "…" --comment "…"')
@@ -263,7 +268,7 @@ class LedgerParser(argparse.ArgumentParser):
 def cmd_stats(a):
     # 先按任务聚合全部记录，再按任务首轮时间过滤：否则跨天任务只剩后几轮，会被误算成一次通过。
     since_ts = parse_since_ts(a.since)
-    recs = [r for r in load() if r.get("run") and "decision" not in r]
+    recs = [r for r in load() if r.get("run")]
     tasks = collections.OrderedDict()
     reviews = []
     for r in recs:
@@ -271,15 +276,15 @@ def cmd_stats(a):
             if rec_ts(r) >= since_ts:
                 reviews.append(r)
         else:
-            tasks.setdefault(task_of(r), []).append(r)
+            tasks.setdefault(task_bucket(r), []).append(r)
     tasks = {t: rs for t, rs in tasks.items() if rec_ts(rs[0]) >= since_ts}
     reviewed = {task_of(r) for r in reviews if r.get("stage") == "审查"}
 
     def group(tid, rs):
         # 侦察续派成施工的任务算施工。
-        stage = "施工" if any(r.get("stage") == "施工" for r in rs) else rs[0].get("stage") or rs[0].get("mode") or "?"
+        stage = "施工" if any(r.get("stage") == "施工" for r in rs) else rs[0].get("stage") or "?"
         g = f"{rs[0].get('origin') or '?'} · {stage}"
-        if tid in reviewed:
+        if tid in reviewed and stage != "评估":
             g += " · 审查过"
         if getattr(a, "by_lead", False):
             g += f" · Lead={lead_of(rs)}"
@@ -293,7 +298,7 @@ def cmd_stats(a):
     lead_causes = collections.defaultdict(collections.Counter)
     gaps = collections.Counter()
     unscored = []
-    for tid, rs in tasks.items():
+    for (tid, _), rs in tasks.items():
         last = rs[-1]
         if not last.get("verdict"):
             unscored.append(tid)
@@ -320,7 +325,7 @@ def cmd_stats(a):
             if r.get("gap"):
                 gaps[r["gap"]] += 1
 
-    print(f"口径：按任务聚合（同一 task 的多轮派发算一个任务，按首轮时间过滤）；一次通过 = 只派一轮、pass 且没手修。since={a.since}")
+    print(f"口径：同一 task 的多轮派发按首轮时间聚合，评估轮单独聚合；一次通过 = 只派一轮、pass 且没手修。since={a.since}")
     for g, c in sorted(rows.items()):
         n = c["任务"]
         extra = f"（剔除 env 后 {c['非env一次通过']}/{c['非env任务']}）" if (a.by_model or getattr(a, "by_lead", False)) else ""
@@ -359,8 +364,6 @@ def run_events(run):
     """读一次派发的事件（codex 的 jsonl、agy 的 json 或 claude 的 json）：token 用量、命令数、失败命令、环境类失败样例。"""
     out = {"in": 0, "cached": 0, "out": 0, "cmds": 0, "fail": 0, "env": 0, "env_samples": []}
     path = os.path.join(RUNS, run, "events.jsonl")
-    if not os.path.exists(path):
-        path = os.path.join(RUNS, run, "agy.json")
     if not os.path.exists(path):
         return None
     text = open(path, encoding="utf-8", errors="replace").read().strip()
@@ -741,7 +744,7 @@ def _changed_areas(run):
 
 def parallelism_report(window_runs):
     records = sorted(
-        (r for r in window_runs if r.get("run") and "decision" not in r
+        (r for r in window_runs if r.get("run")
          and not (r.get("label") or "").startswith("smoke")
          and isinstance(r.get("secs"), (int, float)) and not isinstance(r["secs"], bool)
          and 0 < r["secs"] and math.isfinite(r["secs"])),
@@ -874,7 +877,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     任务按首轮落在本期归入本期，只看期末之前的轮次：下期的返工不回写本期，同一窗口重算结果不变。
     往期首派、本期又有轮次的任务单列为 reopened，否则跨期返工哪一期都不计，一次通过率会偏高。
     """
-    recs = [r for r in load() if r.get("run") and "decision" not in r
+    recs = [r for r in load() if r.get("run")
             and not (r.get("label") or "").startswith("smoke") and rec_ts(r) < until_ts]
     tasks_all = collections.OrderedDict()
     reviews = []
@@ -887,7 +890,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
             if since_ts <= x:
                 reviews.append(r)
         else:
-            tasks_all.setdefault(task_of(r), []).append(r)
+            tasks_all.setdefault(task_bucket(r), []).append(r)
     for rs in tasks_all.values():
         rs.sort(key=rec_ts)  # 台账按结束顺序追加；按开始时间排，首轮和末轮才稳定
     tasks = {t: rs for t, rs in tasks_all.items() if since_ts <= rec_ts(rs[0])}
@@ -919,7 +922,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     all_scored = []
     unscored = []
     gaps = collections.Counter()
-    for tid, rs in tasks.items():
+    for (tid, _), rs in tasks.items():
         if not rs[-1].get("verdict"):
             unscored.append(tid)
             continue
@@ -936,7 +939,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     reopened_items = []
     reopened_causes = collections.Counter()
     reopened_gaps = collections.Counter()
-    for tid, rs in reopened.items():
+    for (tid, _), rs in reopened.items():
         cur = [r for r in rs if since_ts <= rec_ts(r)]
         if not rs[-1].get("verdict"):
             unscored.append(tid)
@@ -952,7 +955,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
         })
     # 契约缺口明细：本期内各轮的 --gap-detail，复盘按它归纳「契约总在哪类地方缺」。
     gap_details = [{"task": tid, "run": r["run"], "gap": r.get("gap"), "detail": r["gap_detail"]}
-                   for tid, rs in list(tasks.items()) + list(reopened.items())
+                   for (tid, _), rs in list(tasks.items()) + list(reopened.items())
                    for r in rs if since_ts <= rec_ts(r) and r.get("gap_detail")]
 
     rev_buckets = collections.defaultdict(list)
@@ -1044,6 +1047,8 @@ def retro_report(since_ts, until_ts, agy_extra=None):
 
 
 def cmd_list(a):
+    if a.last <= 0:
+        return
     for r in load()[-a.last:]:
         print(json.dumps(r, ensure_ascii=False))
 
