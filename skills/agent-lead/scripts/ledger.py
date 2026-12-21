@@ -175,7 +175,7 @@ def cmd_auto(a):
         "task_id": m.get("task"), "stage": m.get("stage"), "deliver": m.get("deliver"),
         "origin": m.get("origin"),
         "lead_cli": m.get("lead_cli") or None, "lead_model": m.get("lead_model") or None,
-        "cli": m.get("backend") or "codex", "model": m.get("model"),
+        "cli": m.get("backend") or m.get("cli") or "codex", "model": m.get("model"),
         "model_src": m.get("model_src") or "default", "effort": m.get("effort"),
         "label": m.get("label"), "req": branch_of(m.get("workdir", ".")),
         "secs": int(m.get("secs") or 0), "exit": int(m.get("exit") or 0),
@@ -359,6 +359,8 @@ def run_events(run):
     """读一次派发的事件（codex 的 jsonl、agy 的 json 或 claude 的 json）：token 用量、命令数、失败命令、环境类失败样例。"""
     out = {"in": 0, "cached": 0, "out": 0, "cmds": 0, "fail": 0, "env": 0, "env_samples": []}
     path = os.path.join(RUNS, run, "events.jsonl")
+    if not os.path.exists(path):
+        path = os.path.join(RUNS, run, "agy.json")
     if not os.path.exists(path):
         return None
     text = open(path, encoding="utf-8", errors="replace").read().strip()

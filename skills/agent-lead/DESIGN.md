@@ -72,6 +72,12 @@ First-pass implementation was below 20% in the ledger sample. Nearly half of tas
 - Read-only sandboxes can block Node or Go cache writes. Keep tests with implementation. Code review stays static and refuses writes.
 - Score review adoption, rejection, and misses separately. Compare hand-fix rates for reviewed and unreviewed work without counting review as implementation rework.
 
+## 8.1 Independent Evaluation: Blind Second Opinion
+
+- Design and code review check an existing proposal or diff within the author's framing. In paired trials, a blind evaluation given only raw requirements and the repository built its own mental model and surfaced facts missed by both the Lead and a reviewer reading the Lead's draft.
+- Because the two stages address different failure modes—review calibrates a draft while independent evaluation uncovers blind spots—`STAGE=评估` is dispatched separately with the same cross-family routing and stateless isolation, while retaining a recon-like run artifact directory for intermediate outputs.
+- Independent evaluation reports tend to be longer and contain more speculation, so the Lead spot-checks unique claims before merging them rather than forwarding the report verbatim.
+
 ## 9. Design Review Across Hosts
 
 Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. A Claude or Codex Lead generally gets agy Gemini (`gemini-4-carbon-medium`). When the Lead is agy (for example `gemini-4-neon-high` or `gemini-4-carbon-medium`), route away from Gemini using `alt_when_same_cli_as_lead`, normally Codex `astra` at medium effort. Dispatch detects `lead_cli` and `lead_model`, falls back to private config, and logs both for `ledger.py stats --by-lead` and weekly quality comparisons.

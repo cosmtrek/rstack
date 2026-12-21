@@ -66,7 +66,7 @@ def load_records():
     recs = ledger.load()
     idx, bytask = [], collections.defaultdict(list)
     for r in recs:
-        if r.get("stage") in ("审查", "评审"):  # 审查 / 评审轮单独统计，不算施工返工
+        if r.get("stage") in ("审查", "评审", "评估"):  # 审查 / 评审 / 评估轮单独统计，不混入侦察或施工返工
             continue
         tid = ledger.task_of(r)
         bytask[tid].append(r)
@@ -275,7 +275,7 @@ def _dispatch_stages(cmd):
         if stage == "施工":
             yield "exec"
             continue
-        if stage in ("审查", "评审"):
+        if stage in ("审查", "评审", "评估"):
             yield None
             continue
         lexer = shlex.shlex(cmd[match.end():], posix=True, punctuation_chars=True)
@@ -325,7 +325,7 @@ def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
                 cmd = disp_cmds[0]
                 m = re.search(r"dispatch\.sh[\"']?\s+\S+\s+\S+\s+(\S+)\s+(\S+)", cmd)
                 o = None
-                if m and "RESUME=" not in cmd and "TASK=" not in cmd and "REVIEW=" not in cmd and "STAGE=评审" not in cmd:
+                if m and "RESUME=" not in cmd and "TASK=" not in cmd and "REVIEW=" not in cmd and "STAGE=评审" not in cmd and "STAGE=评估" not in cmd:
                     when = dt.datetime.fromtimestamp(x)
                     o = outcome(idx, bytask, m.group(2).strip("\"'"), when)
                     if o and o["tid"] not in seen:

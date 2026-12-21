@@ -262,6 +262,26 @@ class TimingFanout(Home):
         self.assertEqual(f["by_lead"]["agy/example-model"], {"recon": f["recon"], "exec": f["exec"]})
         self.assertEqual(result["dispatched_sessions"], 1)
 
+    def test_eval_stage_excluded_from_recon_and_exec_fanout(self):
+        def call(cmd):
+            return {"name": "run_command", "args": {"CommandLine": cmd}}
+
+        ev_run = self.run_dir("20261202-100000-agy-second-opinion-eval", task="20261202-second-opinion",
+                              stage="评估", deliver="结论", label="second-opinion")
+        ledger.cmd_auto(SimpleNamespace(run=str(ev_run)))
+        ledger.cmd_note(note_args(ev_run))
+
+        evaluate = 'STAGE=评估 "$DG/dispatch.sh" . brief.md 结论 second-opinion'
+        step = dict(type="PLANNER_RESPONSE", step_index=1, created_at="2026-12-02T10:00:00Z",
+                    model="example-model", tool_calls=[call(evaluate), call(evaluate + "-b")])
+        self.write_transcript(self.home / "brain/example/.system_generated/logs/transcript_full.jsonl", [step])
+        res = self.analyze()
+        f = res["fanout"]
+        self.assertEqual(f["recon"], dict(turns=0, parallel_turns=0, fanout_rate=None, max_fanout=0))
+        self.assertEqual(f["exec"], dict(turns=0, parallel_turns=0, fanout_rate=None, max_fanout=0))
+        self.assertEqual(f["all"], dict(turns=1, parallel_turns=1, fanout_rate=1.0, max_fanout=2))
+        self.assertEqual(res["dispatches"], [])
+
     def test_agy_fanout_uses_model_at_each_planning_step(self):
         recon = {"name": "run_command", "args": {"CommandLine": "dispatch.sh . brief.md 结论 sample"}}
         rows = [dict(type="PLANNER_RESPONSE", step_index=i, created_at=f"2026-12-02T10:00:0{i}Z",
@@ -466,6 +486,71 @@ class DispatchGuards(Home):
         self.assertIn(wt_gitdir, add_dirs)
         self.assertIn(str((repo / ".git" / "objects").resolve()), add_dirs)
         self.assertNotIn(common_git, add_dirs)
+
+    def test_eval_stage_recon_like_dispatch_and_guards(self):
+        brief = self.home / "eval-brief.md"
+        brief.write_text("# 独立评估\n只读分析原始需求。\n", encoding="utf-8")
+        stub_bin = self.home / "bin"
+        stub_bin.mkdir()
+        args_log = self.home / "codex_eval_args.txt"
+        stub = stub_bin / "codex"
+        stub.write_text(
+            f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {args_log}\n"
+            f"echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        path_env = f"{stub_bin}:{os.environ.get('PATH', '')}"
+
+        # 交付物为代码时被拒
+        p_bad_deliver = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "代码", "eval-bad"],
+            env=self._clean_env(STAGE="评估", LEAD_CLI="agy", PATH=path_env),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p_bad_deliver.returncode, 2)
+        self.assertIn("评估的交付物只能是 结论", p_bad_deliver.stderr)
+
+        # Lead=agy 时异构切到 codex，采用类侦察 workspace-write 允许在 run 目录保存中间产物
+        p_ok = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "结论", "eval-ok"],
+            env=self._clean_env(STAGE="评估", LEAD_CLI="agy", PATH=path_env),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p_ok.returncode, 0, p_ok.stderr + p_ok.stdout)
+        logged = args_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("workspace-write", logged)
+        self.assertIn(str(self.runs), logged)
+        eval_runs = [d for d in self.runs.iterdir() if d.name.endswith("-eval")]
+        self.assertEqual(len(eval_runs), 1)
+        task_id = ledger.read_meta(str(eval_runs[0]))["task"]
+
+        # 评估不续派
+        p_resume = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), "-", str(brief)],
+            env=self._clean_env(RESUME=str(eval_runs[0]), PATH=path_env),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p_resume.returncode, 2)
+        self.assertIn("评估会话不续派", p_resume.stderr)
+
+        # 同一任务补材料新派 STAGE=评估 时，未评定会被拦截；记评定后放行
+        p_unscored = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "结论", "eval-ok"],
+            env=self._clean_env(TASK=task_id, STAGE="评估", LEAD_CLI="agy", PATH=path_env),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p_unscored.returncode, 2)
+        self.assertIn("还没记评定", p_unscored.stderr)
+
+        # 方案评审不允许附挂 TASK=
+        p_design_task = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "结论", "design-x"],
+            env=self._clean_env(TASK=task_id, STAGE="评审", ALLOW_UNSCORED="1", PATH=path_env),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p_design_task.returncode, 2)
+        self.assertIn("评审须独立派发", p_design_task.stderr)
 
 
 if __name__ == "__main__":

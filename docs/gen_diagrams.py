@@ -128,7 +128,7 @@ def agent_lead(lang):
     # 执行者：默认 codex 侦察施工审查，异构模型族做方案评审
     s.group(200, 188, 760, 104, tr('执行与独立视角 · 看清楚', 'Execution and independent review'), GRAY)
     s.box(404, 212, 322, 62, tr('侦察 · 施工 · 审查', 'Recon · Implementation · Review'), [tr('dispatch.sh 后台派发（默认 codex）；审查只读', 'dispatch.sh · default: codex · read-only review')], num="03")
-    s.box(764, 212, 182, 62, tr('方案评审', 'Design review'), [tr('自动选与 Lead 异构的模型族', "Pick another model family")])
+    s.box(764, 212, 182, 62, tr('方案评审 · 独立评估', 'Design review · Eval'), [tr('自动选与 Lead 异构的模型族', "Pick another model family")], tsize=14)
     # 自迭代
     s.group(200, 324, 760, 112, tr('自迭代 · 越用越准', 'Iteration · Improve with use'), GRAY,
             label_offset=144 if lang == "en" else 12)
@@ -143,7 +143,7 @@ def agent_lead(lang):
     s.arrow([(487, 134), (487, 210)], label=tr('契约', 'Brief'), lpos=(487, 172))
     s.arrow([(680, 212), (680, 136)], label=tr('结论 / 代码', 'Findings / code'), lpos=(680, 172))
     s.arrow([(330, 350), (330, 136)], GRAY, dashed=True, label=tr('改进', 'Improve'), lpos=(330, 306))
-    s.arrow([(800, 134), (800, 210)], label=tr('方案', 'Design'), lpos=(800, 172))
+    s.arrow([(800, 134), (800, 210)], label=tr('方案 / 输入', 'Design / input'), lpos=(800, 172))
     s.arrow([(900, 212), (900, 136)], label=tr('意见 · 我裁决', 'Feedback'), lpos=(900, 172))
     s.arrow([(744, 134), (744, 348)], GRAY, label=tr('每轮', 'Each round'), lpos=(744, 306))
     s.arrow([(720, 383), (686, 383)], GRAY)
@@ -385,7 +385,7 @@ def rstack_overview(lang):
             slogan=tr('主会话想清楚，执行者看清楚', 'Lead plans, executor gathers evidence'),
             cards=[
                 (tr('七栏契约 · 后台派发', 'Seven-section brief · Background dispatch'), [tr('主会话定硬不变量与取舍；dispatch.sh', 'Lead sets invariants and trade-offs. dispatch.sh'), tr('采快照、拼信封红线，后台派独立会话执行', 'captures the baseline and rules, then launches a session.')]),
-                (tr('异构评审 · 独立审查', 'Cross-model and independent review'), [tr('拍板前自动切异构模型族评方案，交付前', 'Select another model family before deciding, then run'), tr('只读独立审查；主管逐条裁决并亮出驳回', 'read-only review before delivery. Lead rules on each finding.')]),
+                (tr('异构评审 · 评估 · 审查', 'Cross-model review · Eval'), [tr('拍板前异构评方案或盲评取第二视角，交付前', 'Cross-model design review or blind eval, then'), tr('只读独立审查；主管逐条裁决并亮出驳回', 'read-only code review; Lead rules on each finding.')]),
                 (tr('默认记账 · 按 Lead 归因', 'Default ledger · Results by Lead'), [tr('自动记当前 Lead 与执行模型，复核记一次', 'Log Lead and executor models. At verification, record'), tr('通过、手修与契约缺口（scope / fact…）', 'first pass, manual fixes and gaps (scope, fact, etc.).')]),
             ],
             foot=tr('目标：外移约 80% 取证与执行验证的缓存读开销', 'Target: offload ~80% of evidence and test cache reads'),

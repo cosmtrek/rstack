@@ -275,7 +275,7 @@ def check_protocol(bodies, errors):
 
     required = {
         "agent-lead/SKILL.md": (
-            "结论|代码", "STAGE=侦察|施工|评审", "STAGE=评审", "低|中|高",
+            "结论|代码", "STAGE=侦察|施工|评审|评估", "STAGE=评审", "STAGE=评估", "低|中|高",
             "pass|partial|fail|stop", "brief|env|capability|right_stop",
             "scope|undecided|fact|external|conflict", "RESUME=", "TASK=", "REVIEW=",
             "ALLOW_UNSCORED=1", "ORIGIN=user", "ADD_DIRS", "CLI=", "MODEL=", "EFFORT=",

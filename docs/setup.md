@@ -26,7 +26,7 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | `AGENT_LEAD_CONFIG` | agent-lead config with Lead references and per-stage CLI, model, and effort | `$RSTACK_HOME/config/agent-lead.json` |
 | `CLI` / `MODEL` / `EFFORT` / `SERVICE_TIER` | Per-dispatch backend (`agy`/`codex`/`claude`), model, reasoning effort, and Codex service tier | `agent-lead.json` or built-in defaults |
 | `LEAD_CLI` / `LEAD_MODEL` | Override the Lead harness and model for logging and cross-model review | Detected from the session, falling back to `agent-lead.json` |
-| `DESIGN_REVIEW_MODEL` / `DELEGATE_MODEL_FAMILY` / `REVIEW_MODEL_FAMILY` | Legacy overrides for design review, recon and implementation, and code review. Prefer `agent-lead.json`. | Configuration or built-in stage defaults |
+| `DESIGN_REVIEW_MODEL` / `EVAL_MODEL` / `DELEGATE_MODEL_FAMILY` / `REVIEW_MODEL_FAMILY` | Legacy overrides for design review, independent evaluation, recon and implementation, and code review. Prefer `agent-lead.json`. | Configuration or built-in stage defaults |
 | `TIMEOUT` | Dispatch timeout in seconds | Configured `timeout` or 1800 |
 | `DELEGATE_WRITABLE` | Additional writable directories for delegation (also configurable via `writable_dirs`) | None |
 | `NUDGE_THRESHOLD` | Consecutive read-only calls before a nudge | 25 |

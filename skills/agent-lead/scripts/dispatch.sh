@@ -7,8 +7,9 @@
 # 审查：REVIEW=<task_id | run 目录> dispatch.sh - [补充.md]   # 每次新开只读会话，审这个任务施工轮相对基线的累计改动
 # 侦察续派成施工：STAGE=施工 RESUME=... dispatch.sh - <brief.md>   # 交付物随之改为「代码」
 # 方案评审：STAGE=评审 dispatch.sh <workdir> <评审材料.md> 结论 <标签>   # 施工前评方案；默认选与当前 Lead 异构的模型族，无状态不续派
+# 独立评估：STAGE=评估 dispatch.sh <workdir> <brief.md> 结论 <标签>   # 不给主管结论的第二视角；默认与评审相同的异构路由，无状态不续派
 #
-#   交付物「结论」：侦察、排查、盘点、评审、审查；工作区出现改动会告警。支持 codex / agy / claude 后端。
+#   交付物「结论」：侦察、排查、盘点、评审、评估、审查；工作区出现改动会告警。支持 codex / agy / claude 后端。
 #   交付物「代码」：施工。现阶段固定走 codex（workspace-write 沙箱 + RESUME 续派）。
 #   配置从 $AGENT_LEAD_CONFIG（默认 $RSTACK_HOME/config/agent-lead.json）读取，格式见 config.example.json：
 #     侦察 / 施工默认 codex 最新 sol（medium），审查默认 codex 最新 astra（medium）；
@@ -17,7 +18,7 @@
 #     CLI=codex|agy|claude 指定后端，MODEL 写完整名或 codex 系列名（terra = 该系列最新版），MODEL=default 用后端自身配置；
 #     和该环节默认路由不同的记为 model_src=override。续派、审查后的修复沿用首派的模型。
 #
-# 环境变量：STAGE=侦察|施工|评审（不写按交付物推断：代码 → 施工，结论 → 侦察；审查只能经 REVIEW= 进入）；ORIGIN=user|me（默认 me）；
+# 环境变量：STAGE=侦察|施工|评审|评估（不写按交付物推断：代码 → 施工，结论 → 侦察；审查只能经 REVIEW= 进入）；ORIGIN=user|me（默认 me）；
 #   CLI / MODEL / EFFORT / LEAD_CLI / LEAD_MODEL / TIMEOUT（秒，默认 1800）/ ADD_DIRS="dir1 dir2" 额外可写或可读目录；
 #   SERVICE_TIER（codex 服务档）；APPROVAL=user 关掉 codex auto 审批；DELEGATE_WRITABLE="dir1 dir2" 长期放行的可写目录；
 #   RSTACK_HOME（默认 ~/.rstack）：台账和产物在 $RSTACK_HOME/state/delegate/；$RSTACK_HOME/config/envelope.local.md 自动接在固定约束后。
@@ -128,12 +129,19 @@ elif cfg_lead_model and (not lead_cli or not cfg_lead_cli or lead_cli == cfg_lea
 else:
     lead_model = ""
 
-stage_key = {"侦察": "recon", "施工": "exec", "审查": "review", "评审": "design"}[stage]
+stage_key = {"侦察": "recon", "施工": "exec", "审查": "review", "评审": "design", "评估": "eval"}[stage]
 builtins = {
     "recon": {"cli": "codex", "model": "sol", "effort": "medium"},
     "exec": {"cli": "codex", "model": "sol", "effort": "medium"},
     "review": {"cli": "codex", "model": "astra", "effort": "medium"},
     "design": {
+        "cli": "agy",
+        "model": "gemini-4-carbon-medium",
+        "effort": "",
+        "alt_when_same_cli_as_lead": {"cli": "codex", "model": "astra", "effort": "medium"},
+    },
+    # 独立评估：和方案评审一样默认换模型族，避免同族自评。
+    "eval": {
         "cli": "agy",
         "model": "gemini-4-carbon-medium",
         "effort": "",
@@ -151,8 +159,8 @@ if stage_key in ("recon", "exec") and os.environ.get("DELEGATE_MODEL_FAMILY"):
     sc["cli"], sc["model"], legacy_forced = "codex", os.environ["DELEGATE_MODEL_FAMILY"], True
 elif stage_key == "review" and os.environ.get("REVIEW_MODEL_FAMILY"):
     sc["cli"], sc["model"], legacy_forced = "codex", os.environ["REVIEW_MODEL_FAMILY"], True
-elif stage_key == "design" and os.environ.get("DESIGN_REVIEW_MODEL"):
-    dm = os.environ["DESIGN_REVIEW_MODEL"]
+elif stage_key in ("design", "eval") and os.environ.get("DESIGN_REVIEW_MODEL" if stage_key == "design" else "EVAL_MODEL"):
+    dm = os.environ["DESIGN_REVIEW_MODEL" if stage_key == "design" else "EVAL_MODEL"]
     slug = latest_codex(dm)
     sc["cli"] = "codex" if (slug or dm.startswith(("gpt-", "o1-", "o3-", "o4-"))) else "agy"
     sc["model"] = slug or dm
@@ -284,7 +292,7 @@ task_runs() {
   local m
   # 按目录名排序（先去掉 /meta）：否则「x-r3/meta」会排在「x/meta」前面。
   grep -Flx -- "task=$1" "$RUNS"/*/meta 2>/dev/null | sed 's#/meta$##' | sort | while read -r m; do
-    [[ -n ${2:-} ]] && grep -Fqx -e 'stage=审查' -e 'stage=评审' "$m/meta" && continue
+    [[ -n ${2:-} ]] && grep -Fqx -e 'stage=审查' -e 'stage=评审' -e 'stage=评估' "$m/meta" && continue
     echo "$m"
   done
 }
@@ -334,6 +342,7 @@ main() {
     [[ -n $prev && -f $prev/meta ]] || { echo "续派失败：找不到可续派的 codex 任务或 run「${RESUME}」（无状态后端请用 TASK=<task_id> 新派）" >&2; exit 2; }
     [[ $(meta_get "$prev" stage) == 审查 ]] && { echo "审查会话不续派：拿不准的意见自己读代码核实，要重审就再派 REVIEW" >&2; exit 2; }
     [[ $(meta_get "$prev" stage) == 评审 ]] && { echo "评审会话不续派：拿不准的意见自己核实，方案改了要再评就重新派 STAGE=评审" >&2; exit 2; }
+    [[ $(meta_get "$prev" stage) == 评估 ]] && { echo "评估会话不续派：要补材料就用 TASK=$(meta_get "$prev" task) STAGE=评估 新派" >&2; exit 2; }
     prev_backend=$(meta_get "$prev" backend); prev_backend=${prev_backend:-codex}
     [[ $prev_backend == codex ]] || { echo "续派失败：$prev 的后端是 ${prev_backend}（无状态），仅 codex 会话支持 RESUME，请用 TASK=$(meta_get "$prev" task) 新派" >&2; exit 2; }
     # 上一轮没记评定就不续派：首轮停下的轮次最容易漏记，而它们正是契约缺口的主要样本。
@@ -359,14 +368,16 @@ main() {
     [[ -f $review_base/base.head ]] || { echo "审查失败：${review_base} 没有基线（工作目录不是 git 仓库？）" >&2; exit 2; }
     deliver=结论; STAGE=审查
   else
-    wd=$(cd "${1:?用法: dispatch.sh <workdir> <brief.md> <结论|代码> <标签>}" && pwd) || return 2
+    wd=$(cd "${1:?用法: dispatch.sh <workdir> <brief.md> <结论|代码> <标签>}" && pwd -P) || return 2
     brief=${2:?缺 brief}; deliver=${3:?缺交付物（结论|代码）}; label=${4:?缺标签}
     task=${TASK:-"$(date +%Y%m%d)-$label"}  # 带年份：跨年同一天同标签不撞名
     if [[ -n ${TASK:-} ]] && ! grep -Fqx -- "task=$TASK" "$RUNS"/*/meta 2>/dev/null; then
       echo "TASK=$TASK 没有派发记录，返工要沿用已有任务的 task_id" >&2; exit 2
     fi
     if [[ -n ${TASK:-} && -z ${ALLOW_UNSCORED:-} ]]; then
-      local last; last=$(task_runs "$TASK" skip-review | tail -1)
+      local last
+      if [[ ${STAGE:-} == 评估 ]]; then last=$(task_runs "$TASK" | tail -1)
+      else last=$(task_runs "$TASK" skip-review | tail -1); fi
       [[ -z $last ]] || python3 -I "$DG/ledger.py" scored "$last" || exit 2
     fi
     # 新派撞上已有 task_id（同一天同标签）会把两个任务并成一个：台账混在一起，RESUME / REVIEW 也可能接到另一个任务的会话。
@@ -387,7 +398,7 @@ main() {
   local gcd; gcd=$(git -C "$wd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
   [[ -n $gcd && $gcd != "$gd" && $gcd != "$wd"/* && -d $gcd/objects ]] && caches+=("$gcd/objects")
   # 产物目录由本脚本固定（见下方 prompt「不写 /tmp」）；施工 brief 指定 /tmp 写入位置会与约束冲突；
-  # 只读交付（结论：侦察 / 评审 / 审查）不改文件，常在背景里叙述历史写入 /tmp 的事实，不拦截。
+  # 只读交付（结论：侦察 / 评审 / 审查 / 评估）不改文件，常在背景里叙述历史写入 /tmp 的事实，不拦截。
   local tmpw=""
   [[ $deliver == 代码 ]] && tmpw=$(grep -nE '/tmp/' "$brief" | grep -E '写|放|存|输出|产物|临时' | grep -vE '(取消|不写|不放|不要|别写|别放|只读)[^，。；;,]{0,8}/tmp/' || true)
   [[ -n $tmpw ]] && { printf '派发拒绝：brief 指定了 /tmp 作为写入位置，和固定约束「产物一律写本次 run 目录」冲突：\n%s\n删掉这几行即可，产物目录会自动写进 prompt；只是读取 /tmp 下的输入文件不受影响。\n' "$tmpw" >&2; exit 2; }
@@ -399,13 +410,16 @@ main() {
   local stage=${STAGE:-}; [[ -z $stage ]] && { [[ $deliver == 代码 ]] && stage=施工 || stage=侦察; }
   # 只认这几个值：写错的 STAGE 会被当成新环节照常派出去，既不走对应逻辑，台账也多出一个怪分组。
   case $stage in
-    侦察|施工|评审) ;;
+    侦察|施工|评审|评估) ;;
     审查) [[ -n $review_base ]] || { echo "审查只能经 REVIEW=<task_id> 派发，不能手写 STAGE=审查" >&2; exit 2; } ;;
-    *) echo "STAGE 只能是 侦察 / 施工 / 评审（审查经 REVIEW= 派发），收到「${stage}」" >&2; exit 2 ;;
+    *) echo "STAGE 只能是 侦察 / 施工 / 评审 / 评估（审查经 REVIEW= 派发），收到「${stage}」" >&2; exit 2 ;;
   esac
   if [[ $stage == 评审 ]]; then
-    [[ -n $prev ]] && { echo "评审不续派，方案改了就重新派 STAGE=评审" >&2; exit 2; }
+    [[ -n $prev || -n ${TASK:-} ]] && { echo "评审须独立派发，方案改了就重新派 STAGE=评审" >&2; exit 2; }
     [[ $deliver == 结论 ]] || { echo "评审的交付物只能是 结论" >&2; exit 2; }
+  elif [[ $stage == 评估 ]]; then
+    [[ -n $prev ]] && { echo "评估不续派，补材料用 TASK=<task_id> STAGE=评估 新派" >&2; exit 2; }
+    [[ $deliver == 结论 ]] || { echo "评估的交付物只能是 结论" >&2; exit 2; }
   fi
   local origin=${ORIGIN:-me}
   local resolved backend model model_src effort to lead_cli lead_model cfg_dir
@@ -426,12 +440,12 @@ main() {
   fi
   if ! command -v "$backend" >/dev/null; then
     echo "缺少命令：${backend}，请先安装并登录，确认它在 PATH 里。" >&2
-    [[ $backend == agy ]] && echo "没有 agy 时可用 CLI=codex MODEL=astra（或在 agent-lead.json 配置 stages.design）走 codex 只读会话。" >&2
+    [[ $backend == agy ]] && echo "没有 agy 时可用 CLI=codex MODEL=astra（或在 agent-lead.json 配置 stages.design / stages.eval）走 codex 会话。" >&2
     return 127
   fi
 
   local base="$RUNS/$(date +%Y%m%d-%H%M%S)-$backend-$label"
-  [[ $stage == 审查 ]] && base+=-review; [[ $stage == 评审 ]] && base+=-design
+  [[ $stage == 审查 ]] && base+=-review; [[ $stage == 评审 ]] && base+=-design; [[ $stage == 评估 ]] && base+=-eval
   local rounds; rounds=$(grep -Flx -- "task=$task" "$RUNS"/*/meta 2>/dev/null | wc -l)
   local run="$base"
   while :; do
@@ -497,6 +511,16 @@ main() {
     else
       cat "$brief"
     fi
+    if [[ $stage == 评估 && $backend != codex ]]; then
+      echo; echo "---"; echo
+      echo "## Executor Supplement (${backend})"; echo
+      echo "- You do not inherit the Lead's private instructions: follow this brief and the fixed constraints below strictly (no repository edits or external writes)."
+      if [[ $backend == claude ]]; then
+        echo "- File-editing tools are disabled in this session; put the complete report in your final reply (saved verbatim as final.md)."
+      else
+        echo "- Save any intermediate files only in the run artifact directory listed above, and still put the complete report in your final reply (saved verbatim as final.md)."
+      fi
+    fi
     if [[ -z $prev && -z $review_base && $stage != 评审 ]]; then
       echo; echo "---"; echo
       cat "$DG/../references/envelope.md"
@@ -515,12 +539,12 @@ main() {
     cmd=(agy --output-format json --print-timeout "${to}s")
     [[ -n $model ]] && cmd+=(--model "$model")
     [[ -n $effort && $effort != model ]] && cmd+=(--effort "$effort")
-    [[ $stage == 侦察 ]] && cmd+=(--add-dir "$run")
+    [[ $stage == 侦察 || $stage == 评估 ]] && cmd+=(--add-dir "$run")
     local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
     if (( $(wc -c < "$run/prompt.md") < 100000 )); then
       agy_prompt=$(cat "$run/prompt.md")
     else
-      [[ $stage != 侦察 ]] && cmd+=(--add-dir "$run")
+      [[ $stage != 侦察 && $stage != 评估 ]] && cmd+=(--add-dir "$run")
       if [[ $stage == 评审 ]]; then agy_head="# 方案评审任务 ${task}"
       elif [[ $stage == 审查 ]]; then agy_head="# 审查任务 ${task}"
       else agy_head="# 任务 ${task}（交付物：$deliver · 阶段：${stage}）"; fi
@@ -536,7 +560,7 @@ main() {
          --disallowedTools "Edit Write MultiEdit NotebookEdit")
     [[ -n $model ]] && cmd+=(--model "$model")
     [[ -n $effort && $effort != model ]] && cmd+=(--effort "$effort")
-    [[ $stage == 侦察 ]] && cmd+=(--add-dir "$run")
+    [[ $stage == 侦察 || $stage == 评估 ]] && cmd+=(--add-dir "$run")
     local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
   else
     cmd=(codex exec --skip-git-repo-check -c "model_reasoning_effort=\"$effort\""

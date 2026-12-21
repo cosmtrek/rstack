@@ -14,6 +14,12 @@
       "model": "gemini-4-carbon-medium",
       "effort": "",
       "alt_when_same_cli_as_lead": { "cli": "codex", "model": "astra", "effort": "medium" }
+    },
+    "eval": {
+      "cli": "agy",
+      "model": "gemini-4-carbon-medium",
+      "effort": "",
+      "alt_when_same_cli_as_lead": { "cli": "codex", "model": "astra", "effort": "medium" }
     }
   },
   "timeout": 1800,

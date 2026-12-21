@@ -42,10 +42,10 @@ RESUME=<task_id|run-directory> "$DG/dispatch.sh" - <incremental-brief.md>
 TASK=<original-task_id> "$DG/dispatch.sh" <workdir> <brief.md> 代码 <label>
 ```
 
-The script expects literal `结论` (findings) and `代码` (code), and `STAGE=侦察|施工|评审` (recon, implementation, design review). The `审查` (code review) stage is entered through `REVIEW=`. `RESUME=` continues the same Codex session. Use `TASK=` for rework requiring a different worktree or new execution session.
+The script expects literal `结论` (findings) and `代码` (code), and `STAGE=侦察|施工|评审|评估` (recon, implementation, design review, independent evaluation). The `审查` (code review) stage is entered through `REVIEW=`. `RESUME=` continues the same Codex session. Use `TASK=` for rework requiring a different worktree or new execution session.
 
 - Recon and implementation default to the latest Codex `sol` with medium effort. Stateful implementation and resumption currently require Codex. Code review defaults to the latest Codex `astra` with medium effort, with `CLI=agy` and `CLI=claude` available for stateless read-only reviews.
-- Design review defaults to agy `gemini-4-carbon-medium` when the Lead is not agy. For agy Leads, it switches to Codex `astra` at medium effort. Configure this via `alt_when_same_cli_as_lead`.
+- Design review and independent evaluation default to agy `gemini-4-carbon-medium` when the Lead is not agy. For agy Leads, both switch to Codex `astra` at medium effort. Configure this via `alt_when_same_cli_as_lead`.
 - Dispatch detects the current `lead_cli` and `lead_model` first and falls back to private `lead` settings. Override detection with `LEAD_CLI=` and `LEAD_MODEL=`. Use `CLI=`, `MODEL=`, and `EFFORT=` to override the execution backend. `MODEL=terra` selects the latest Codex model in the family. `MODEL=default` uses the backend default.
 - Use any user-requested stage model for that stage throughout the task. The ledger records `model_src=override`. Treat each stage override separately and acknowledge when several stages change. Resumptions and review repairs use the original model.
 - Rework found during verification, including gaps in the contract, stays under the original task with `RESUME=` or `TASK=`.
@@ -75,6 +75,18 @@ REVIEW=<task_id> "$DG/dispatch.sh" - [supplement.md]
 Dispatch after implementation, completed acceptance logs, and the Lead's first pass. Review cross-module or cross-platform edits, hard-to-reverse changes, external systems, and complex state. Small prose and mechanical edits can go directly to verification. If verification was interrupted, resume implementation first.
 
 Start a fresh read-only session with the full brief including increments, the baseline, and the artifact directory. Include only accepted contract gaps in the supplement. Keep your reasoning and previous review findings out. Review is static. Adjudicate individual findings before passing back accepted ones as an incremental brief through `RESUME=<task_id>`. First score the previous implementation round. Record contract omissions using `cause=brief` and `--gap`. Record reasons for rejecting findings. Read the relevant code to resolve ambiguity. Handle 1–3 line cleanup personally without `--hand-fixed`. Check that accepted fixes landed. Use a second clean `REVIEW=` round for significant repairs or original blockers. If blockers survive two reviews, take over or return to recon. For a paired comparison, review the same diff with two models across 5–8 risky tasks without implementation between reviews.
+
+## Independent Evaluation (Second Opinion)
+
+```bash
+STAGE=评估 "$DG/dispatch.sh" <workdir> <brief.md> 结论 <label>
+```
+
+`STAGE=评估` is the literal independent evaluation stage. Use it when judgment-heavy work such as architecture options, PRD feasibility, or research conclusions needs a blind second opinion rather than a critique of an existing draft.
+
+- **Keep it independent.** Supply only the raw inputs (original request, repository, and verified facts) and withhold the Lead's conclusions or recon report so the evaluator builds its own model and labels each claim as observed, inferred, or speculative. Reading the Lead's draft first turns evaluation into review and introduces anchoring bias.
+- **Triangulate and adjudicate.** Run the evaluation in parallel with the Lead's analysis. Compare results afterward: agreement raises confidence, conflicts are settled against the code, and unique findings from the evaluator are spot-checked before merging into one combined conclusion for the user.
+- **Routing and ledger.** Uses the same cross-family routing as design review (`stages.eval`, `EVAL_MODEL`, `CLI=`, or `MODEL=`). Stateless and non-resumable; send revised material with `TASK=<task_id> STAGE=评估`. Score with `ledger.py note … --verdict` like recon and record how many unique findings held up in `--comment`.
 
 ## Verify
 

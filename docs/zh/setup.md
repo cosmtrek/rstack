@@ -27,7 +27,7 @@
 | `AGENT_LEAD_CONFIG` | `agent-lead` 配置文件（配 `lead` 参考项和各环节 `cli`/`model`/`effort`） | `$RSTACK_HOME/config/agent-lead.json` |
 | `CLI` / `MODEL` / `EFFORT` / `SERVICE_TIER` | 单次 `dispatch.sh` 覆盖执行后端（`agy`/`codex`/`claude`）、模型、推理强度、codex 服务档 | 读取 `agent-lead.json` 或内置默认 |
 | `LEAD_CLI` / `LEAD_MODEL` | 覆盖本次记账与异构评审识别的当前主会话宿主与模型 | 从会话环境自动识别，回退 `agent-lead.json` |
-| `DESIGN_REVIEW_MODEL` / `DELEGATE_MODEL_FAMILY` / `REVIEW_MODEL_FAMILY` | 兼容旧版：分别覆盖方案评审、侦察与施工、代码审查的默认模型（优先建议改配 `agent-lead.json`） | 未设时使用配置或内置阶段默认值 |
+| `DESIGN_REVIEW_MODEL` / `EVAL_MODEL` / `DELEGATE_MODEL_FAMILY` / `REVIEW_MODEL_FAMILY` | 兼容旧版：分别覆盖方案评审、独立评估、侦察与施工、代码审查的默认模型（优先建议改配 `agent-lead.json`） | 未设时使用配置或内置阶段默认值 |
 | `TIMEOUT` | 单次派发超时（秒） | 配置 `timeout` 或 1800 |
 | `DELEGATE_WRITABLE` | 派发时长期放行的可写目录（可改配在 `agent-lead.json` 的 `writable_dirs`） | 无 |
 | `NUDGE_THRESHOLD` | 委派提醒阈值（连续只读次数） | 25 |
