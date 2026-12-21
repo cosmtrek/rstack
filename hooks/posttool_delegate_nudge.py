@@ -16,7 +16,7 @@ WRITE = {
 }
 SKIP = {
     # Claude Code
-    "Skill", "ToolSearch", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate",
+    "Skill", "ToolSearch", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate", "mcp__t3-code__send_to_user",
     # Antigravity (agy)
     "update_steps", "ask_question", "manage_task", "tool_search", "schedule", "send_message",
     # Codex
@@ -65,8 +65,8 @@ def extract_commands(name, inp):
 
 
 MSG = ("[委派提醒] 本会话从上次派发或写操作以来已连续 {n} 次只读调用。"
-       "按全局约定「读得多、改得多的活派出去」重新判断一次：剩下的取证还要读很多，就按约定的委派方式派出去；"
-       "几步内能收尾就继续。不用回复这条提醒。")
+       "按全局约定「读得多、改得多的活派出去」重新判断一次：剩下的取证还要读很多，就按约定的委派方式派出去"
+       "（含 ≥2 个独立切面时默认同回合拆 2～4 路并发侦察）；几步内能收尾就继续。不用回复这条提醒。")
 
 
 def kind(name, inp):
