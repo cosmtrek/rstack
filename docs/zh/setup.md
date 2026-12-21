@@ -9,7 +9,7 @@
 - **清理旧软链**：已从仓库移除或改名的技能（如 `bot-retro`、`claude-lead`），只要软链指向本仓库就自动删掉。
 - **初始化私有目录** `$RSTACK_HOME`（默认 `~/.rstack`，权限 700），见下文「公开与私有」。
 - **装提交前脱敏检查**：给本仓库装 git pre-commit hook；已有别的 pre-commit 时只提示不覆盖。
-- `--hooks`：把 `hooks/` 里的守卫和委派提醒合并进 Antigravity 的 `hooks.json` 和 Claude Code 的 `settings.json`，已有设置会在修改前备份。技能目录变量不控制 hook。单独安装时，可用 `python3 hooks/install_hooks.py --agy` 或 `--claude` 选择宿主，用 `AGY_CONFIG_DIRS` 指定 Antigravity hook 配置目录。
+- `--hooks`：把 `hooks/` 里的守卫和委派提醒合并进 Antigravity 的 `hooks.json` 和 Claude Code 的 `settings.json`，并在 `${CODEX_HOME:-~/.codex}/hooks.json` 存在时把 `PreToolUse` 命令守卫合并进去，已有设置会在修改前备份。技能目录变量不控制 hook。单独安装时，可用 `python3 hooks/install_hooks.py --agy`、`--claude` 或 `--codex` 选择宿主，用 `AGY_CONFIG_DIRS` 指定 Antigravity hook 配置目录。
 - 记忆相关的授权见下文 [agent-memory](#agent-memory)。
 
 扫描和派发使用内置默认配置。要定制模型组合或补充规则，把各 `*.example.*` 复制进 `$RSTACK_HOME/config/` 再改。
@@ -52,7 +52,7 @@
 | 记忆夜间扫描 | ✅ 排除子代理、深度未知的会话暂缓 | ✅ | ✅ |
 | `scan.py` / `turn.py` / `ledger.py` / `timing.py` 读会话 | ✅ `ag:`（排除 `nesting_depth > 0` 子代理与派发会话） | ✅ `cx:`（区分交互主会话与无头派发） | ✅ `cl:` |
 | `replay.py` 回放 | ✅ | ✅ | ✅ |
-| hooks（守卫、委派提醒） | ✅ `run_command` 守卫、`PostToolUse` 计数 + `PreInvocation` 注入提醒 | ➖ 只读计数口径供 `timing.py`/`scan.py` 共用 | ✅ 实时执行 |
+| hooks（守卫、委派提醒） | ✅ `run_command` 守卫、`PostToolUse` 计数 + `PreInvocation` 注入提醒 | ✅ `hooks.json` 实时运行 `PreToolUse` 命令守卫；只读计数口径供 `timing.py`/`scan.py` 共用 | ✅ 实时执行 |
 
 三端发起的回放都由 Codex 执行。Codex 方案评审和代码审查使用只读沙箱并关闭审批。Codex 侦察是工作区可写沙箱里的只读任务，可以写报告产物。Antigravity 的只读任务走默认自动审批，结束后比对工作区。Claude Code 的只读任务禁用编辑工具并拒绝权限请求。
 

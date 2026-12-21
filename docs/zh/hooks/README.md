@@ -1,15 +1,15 @@
-# Antigravity 与 Claude Code Hooks
+# Antigravity、Codex 与 Claude Code Hooks
 
 [English](../../../hooks/README.md) | 中文
 
-- [`pretool_guard.py`](../../../hooks/pretool_guard.py)：PreToolUse 命令守卫（Antigravity `run_command` / Claude Code `Bash`），命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
+- [`pretool_guard.py`](../../../hooks/pretool_guard.py)：PreToolUse 命令守卫（Antigravity `run_command` / Codex `Bash` / Claude Code `Bash`），命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
 - [`posttool_delegate_nudge.py`](../../../hooks/posttool_delegate_nudge.py)：委派提醒，只注入提示、不拦截（Antigravity 用 `PostToolUse` 计数和 `PreInvocation` 注入 `systemMessage`，Claude Code 用 `PostToolUse` 注入）。
-- [`install_hooks.py`](../../../hooks/install_hooks.py)：幂等地把两者合并进 Antigravity 的 `hooks.json` 与 Claude Code 的 `~/.claude/settings.json`（支持 `--agy` / `--claude`），不动已有的其他 hook，改之前自动备份。
+- [`install_hooks.py`](../../../hooks/install_hooks.py)：幂等地把 hook 合并进 Antigravity 的 `hooks.json`、Claude Code 的 `~/.claude/settings.json` 与 Codex 的 `${CODEX_HOME:-~/.codex}/hooks.json`（仅在文件存在时安装 `PreToolUse` 命令守卫；支持 `--agy` / `--claude` / `--codex`），不动已有的其他 hook，改之前自动备份。
 - [`guard_rules.example.json`](../../../hooks/guard_rules.example.json)：守卫规则格式示例。
 
 目录约定：`$RSTACK_HOME` 默认 `~/.rstack`。规则、日志都在这里，不进仓库。
 
-Antigravity（agy）与 Claude Code 实时执行 hook；Codex 等其他宿主靠全局约定、前置检查脚本，以及事后由 [`timing.py`](../../../skills/agent-lead/scripts/timing.py) 和 [`agent-retro`](../../../skills/agent-retro/SKILL.md) 复算漏派。能做成脚本的优先做脚本。
+Antigravity（agy）与 Claude Code 实时执行两个 hook；Codex 在存在 `hooks.json` 时实时执行 `pretool_guard.py`，委派漏派仍靠全局约定、前置检查脚本，以及事后由 [`timing.py`](../../../skills/agent-lead/scripts/timing.py) 和 [`agent-retro`](../../../skills/agent-retro/SKILL.md) 复算。能做成脚本的优先做脚本。
 
 ## 守卫规则怎么写
 

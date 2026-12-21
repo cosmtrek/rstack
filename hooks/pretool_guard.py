@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code / Antigravity PreToolUse 命令守卫：命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
+"""Claude Code / Codex / Antigravity PreToolUse 命令守卫：命中已知的高代价误操作时拦下或要求确认，并带上修复提示。
 
 规则（见同目录 README.md）：
 - 默认 decision=ask；只有「一定会失败」的操作才 deny。

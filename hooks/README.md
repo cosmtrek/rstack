@@ -1,15 +1,15 @@
-# Antigravity and Claude Code Hooks
+# Antigravity, Codex, and Claude Code Hooks
 
 English | [中文](../docs/zh/hooks/README.md)
 
-- [`pretool_guard.py`](pretool_guard.py) is the PreToolUse command guard for Antigravity `run_command` and Claude Code `Bash`. It blocks known high-cost mistakes or asks for confirmation and explains how to fix them.
+- [`pretool_guard.py`](pretool_guard.py) is the PreToolUse command guard for Antigravity `run_command`, Codex `Bash`, and Claude Code `Bash`. It blocks known high-cost mistakes or asks for confirmation and explains how to fix them.
 - [`posttool_delegate_nudge.py`](posttool_delegate_nudge.py) injects a delegation reminder without blocking. Antigravity counts in `PostToolUse` and injects a `systemMessage` in `PreInvocation`. Claude Code uses `PostToolUse`.
-- [`install_hooks.py`](install_hooks.py) idempotently merges both hooks into Antigravity's `hooks.json` and Claude Code's `~/.claude/settings.json` (`--agy` or `--claude`). It preserves existing hooks and backs up settings before editing.
+- [`install_hooks.py`](install_hooks.py) idempotently merges hooks into Antigravity's `hooks.json`, Claude Code's `~/.claude/settings.json`, and (when present) Codex's `${CODEX_HOME:-~/.codex}/hooks.json` (`--agy`, `--claude`, or `--codex`). Codex receives the `PreToolUse` command guard only. It preserves existing hooks and backs up settings before editing.
 - [`guard_rules.example.json`](guard_rules.example.json) shows the rule format.
 
 `$RSTACK_HOME` defaults to `~/.rstack`. Keep rules and logs there, outside the repository.
 
-Antigravity (agy) and Claude Code run hooks live. Codex and other harnesses rely on global rules and preflight scripts. `timing.py` and `agent-retro` detect missed delegations after the fact. Prefer scripts where feasible.
+Antigravity (agy) and Claude Code run both hooks live. Codex runs `pretool_guard.py` live via `hooks.json` (when present) and relies on global rules, preflight scripts, and post-hoc `timing.py` / `agent-retro` checks for missed delegations. Prefer scripts where feasible.
 
 ## Writing Guard Rules
 

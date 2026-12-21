@@ -3,7 +3,7 @@
 # 不覆盖已存在的同名技能：目标已存在就跳过并提示，避免冲掉你正在用的版本。
 #
 #   bash install.sh                # 链接技能 + 初始化 $RSTACK_HOME + 给本仓库装提交前脱敏检查
-#   bash install.sh --hooks        # 同时把 hook 合并进 Antigravity 的 hooks.json 与 Claude Code 的 settings.json（会先备份）
+#   bash install.sh --hooks        # 同时把 hook 合并进 Antigravity / Codex 的 hooks.json 与 Claude Code 的 settings.json（会先备份）
 #   bash install.sh --hooks --memory-timer  # 同时安装记忆定时单元文件
 #
 # 目录：三个技能（agent-lead、agent-retro、agent-memory）同时装到 Claude（$CLAUDE_SKILL_DIR，默认 ${CLAUDE_CONFIG_DIR:-~/.claude}/skills）、

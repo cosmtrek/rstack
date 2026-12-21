@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把本仓库的 hook 幂等地合并到 Claude Code（settings.json）与 Antigravity（hooks.json）。改动前先备份。"""
+"""把本仓库的 hook 幂等地合并到 Claude Code（settings.json）、Codex（hooks.json）与 Antigravity（hooks.json）。改动前先备份。"""
 import glob
 import json
 import os
@@ -71,16 +71,35 @@ def install_claude(directory: Path):
     print(f"已更新 Claude Hook：{path}")
 
 
+def install_codex(directory: Path):
+    """Codex 也执行 PreToolUse(Bash) hook，格式与 Claude 相同：同一份守卫合并进 ~/.codex/hooks.json。"""
+    target = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "hooks.json"
+    if not target.exists():
+        print(f"未找到 Codex hooks.json，跳过 Codex Hook：{target}")
+        return
+    path = target.resolve() if target.is_symlink() else target
+    data = json.loads(path.read_text(encoding="utf-8"))
+    before = json.dumps(data, sort_keys=True)
+    hooks = data.setdefault("hooks", {})
+    hooks["PreToolUse"] = install(hooks.get("PreToolUse", []), directory / "pretool_guard.py", matcher="Bash")
+    if json.dumps(data, sort_keys=True) == before:
+        print(f"Codex Hook 已安装：{path}")
+        return
+    atomic_write_json(path, data)
+    print(f"已更新 Codex Hook：{path}")
+
+
 def agy_hook_targets():
     env_dirs = os.environ.get("AGY_CONFIG_DIRS")
     if env_dirs:
         return [Path(os.path.expanduser(d)) / "hooks.json" for d in env_dirs.split(os.pathsep) if d.strip()]
     targets = []
-    gemini = Path(os.environ.get("GEMINI_HOME") or "~/.gemini").expanduser() / "config"
-    if gemini.is_dir():
-        targets.append(gemini / "hooks.json")
+    candidates = [Path("~/.gemini").expanduser() / "config"]
+    if os.environ.get("GEMINI_HOME"):
+        candidates.append(Path(os.environ["GEMINI_HOME"]).expanduser() / "config")
     for p in sorted(glob.glob(os.path.expanduser("~/.t3/userdata/providers/antigravity/*/config"))):
-        d = Path(p)
+        candidates.append(Path(p))
+    for d in candidates:
         if d.is_dir():
             targets.append(d / "hooks.json")
     seen, out = set(), []
@@ -137,11 +156,12 @@ def main():
     os.umask(0o077)
     args = set(sys.argv[1:])
     directory = Path(__file__).resolve().parent
-    do_claude = "--claude" in args or not (args & {"--claude", "--agy"})
-    do_agy = "--agy" in args or not (args & {"--claude", "--agy"})
-    if do_claude:
+    all_hosts = not (args & {"--claude", "--codex", "--agy"})
+    if all_hosts or "--claude" in args:
         install_claude(directory)
-    if do_agy:
+    if all_hosts or "--codex" in args:
+        install_codex(directory)
+    if all_hosts or "--agy" in args:
         install_agy(directory)
 
 

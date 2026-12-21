@@ -8,7 +8,7 @@ English | [中文](zh/setup.md)
 - **Removes obsolete symlinks.** Removes links for deleted or renamed skills, such as `bot-retro` and `claude-lead`, when they point into this repository.
 - **Initializes private storage.** Creates `$RSTACK_HOME` (default `~/.rstack`) with mode 700. See [Public and Private Data](#public-and-private-data).
 - **Installs a public-content check.** Adds a Git pre-commit hook to this repository. Reports and leaves an existing third-party hook in place.
-- **With `--hooks`**, merges the guard and delegation nudge hooks into Antigravity's `hooks.json` and Claude Code's `settings.json`, backing up existing settings before changing them. The skill-directory variables do not control hooks. Use `python3 hooks/install_hooks.py --agy` or `--claude` to select one host, and `AGY_CONFIG_DIRS` to set the Antigravity hook configuration directories.
+- **With `--hooks`**, merges the guard and delegation nudge hooks into Antigravity's `hooks.json` and Claude Code's `settings.json`, and merges the `PreToolUse` command guard into Codex's `${CODEX_HOME:-~/.codex}/hooks.json` when that file exists, backing up existing settings before changing them. The skill-directory variables do not control hooks. Use `python3 hooks/install_hooks.py --agy`, `--claude`, or `--codex` to select one host, and `AGY_CONFIG_DIRS` to set the Antigravity hook configuration directories.
 - See [agent-memory](#agent-memory) for memory permissions.
 
 Scanning and delegation use built-in defaults. To customize model routing or rules, copy the relevant `*.example.*` file to `$RSTACK_HOME/config/` and edit it there.
@@ -51,7 +51,7 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | Nightly memory scan | Excludes subagents and defers sessions with unknown depth | Yes | Yes |
 | Session reads by `scan.py`, `turn.py`, `ledger.py`, and `timing.py` | `ag:` (excludes delegated runs and subagents with `nesting_depth > 0`) | `cx:` (separates interactive and headless runs) | `cl:` |
 | `replay.py` | Yes | Yes | Yes |
-| Guard and delegation nudge hooks | `run_command` guard, `PostToolUse` counting, and `PreInvocation` nudges | Shared read-only classification for `timing.py` and `scan.py` | Run live |
+| Guard and delegation nudge hooks | `run_command` guard, `PostToolUse` counting, and `PreInvocation` nudges | `PreToolUse` `Bash` guard via `hooks.json`; shared read-only classification for `timing.py` and `scan.py` | Run live |
 
 Codex executes replays from all three harnesses. For design and code review, Codex enforces a read-only sandbox with approvals disabled. Codex recon is a read-only task in a workspace-write sandbox, where it can save its report artifacts. Antigravity handles read-only tasks through its default automatic approval flow and a post-run workspace comparison. Claude Code disables editing tools and refuses permission prompts for these tasks.
 

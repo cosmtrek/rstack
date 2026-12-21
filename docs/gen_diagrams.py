@@ -253,9 +253,9 @@ def agent_retro(lang):
     s.arrow([(574, 547), (582, 547)], GRAY, head=False)
     s.arrow([(582, 449), (582, 633)], GRAY, head=False)
     if lang == "en":
-        s.text(952, 703, "Use hooks in agy and Claude Code, scripts across harnesses, and static patches last.", 11, MUTED, anchor="end")
+        s.text(952, 703, "Guard hooks on all three, cross-harness scripts, and static patches last.", 11, MUTED, anchor="end")
     else:
-        s.text(592, 703, 'agy 与 Claude Code 用 hook，跨端用脚本，最后才用静态补丁', 11, MUTED)
+        s.text(592, 703, '三端用命令守卫 hook（agy/Claude 含提醒），跨端用脚本，最后静态补丁', 11, MUTED)
     s.arrow([(686, 294), (686, 354)], GRAY, label=tr('展开', 'Details'), lpos=(686, 326))
 
     # 指标
