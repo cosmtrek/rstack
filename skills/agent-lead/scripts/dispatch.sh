@@ -284,6 +284,15 @@ task_runs() {
   done
 }
 
+add_cache_dir() {
+  local dir=${1:-} existing
+  [[ -n $dir && -d $dir ]] || return 0
+  for existing in ${caches[@]+"${caches[@]}"}; do
+    [[ $existing == "$dir" ]] && return 0
+  done
+  caches+=("$dir")
+}
+
 main() {
   if [[ ${RSTACK_DISPATCHED:-} == 1 ]]; then
     echo "拒绝递归派发：当前已在 dispatch 子会话内（RSTACK_DISPATCHED=1），执行者只按契约完成任务或停下汇报。" >&2
@@ -304,14 +313,28 @@ main() {
   local wd brief deliver label task thread="" prev="" review_base=""
   local prev_backend="" prev_model="" prev_src=""
   local builds=() b
-  # codex 沙箱默认只读家目录。构建缓存、CLI 登录态（读凭证并在刷新时回写）只读时会报
-  # read-only / token storage is not writable，按需放行；只放存在的目录，不替你创建。
+  # codex 沙箱默认只读家目录。纯构建 / 包缓存、fnm 软链目录只读时会失败或逼得子会话在 run 目录里反复重建副本；
+  # 仅放行已存在的无凭证缓存目录（不替你创建），私有目录和登录态仍由 DELEGATE_WRITABLE / writable_dirs 显式放行。
   local caches=() c
-  for c in "$HOME/.cache/go-build" "$HOME/.cache/golangci-lint" ${DELEGATE_WRITABLE:-}; do
-    [[ -d $c ]] && caches+=("$c")
+  local xdg_cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+  local xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local xdg_state="${XDG_STATE_HOME:-$HOME/.local/state}"
+  local default_caches=(
+    "$xdg_cache/go-build"
+    "$xdg_cache/golangci-lint"
+    "$xdg_cache/uv"
+    "$xdg_cache/pip"
+    "$xdg_cache/pnpm"
+    "$xdg_data/pnpm/store"
+    "$HOME/.npm"
+    "$xdg_cache/node"
+    "$xdg_cache/pre-commit"
+    # fnm 每个 shell 在这里建 node 软链，只读时 node / npm 脚本直接失败（实测）。
+    "$xdg_state/fnm_multishells"
+  )
+  for c in "${default_caches[@]}" ${DELEGATE_WRITABLE:-}; do
+    add_cache_dir "$c"
   done
-  # fnm 每个 shell 在这里建 node 软链，只读时 node / npm 脚本直接失败（实测）。
-  [[ -d $HOME/.local/state/fnm_multishells ]] && caches+=("$HOME/.local/state/fnm_multishells")
   mkdir -p "$STATE" "$RUNS" || return 1
 
   if [[ -n ${RESUME:-} ]]; then
@@ -381,9 +404,9 @@ main() {
   # worktree 的 git 元数据在主仓 .git/worktrees/<名> 下、不在工作区里：git add / status 写 index.lock 会报只读（实测），
   # git write-tree / 远端检查打包树对象时还会写主仓共享对象库 .git/objects；只放行本 worktree 的 gitdir 与共享 objects，不放行整个主仓 .git。
   local gd; gd=$(git -C "$wd" rev-parse --absolute-git-dir 2>/dev/null || true)
-  [[ -n $gd && $gd != "$wd"/* ]] && caches+=("$gd")
+  [[ -n $gd && $gd != "$wd"/* ]] && add_cache_dir "$gd"
   local gcd; gcd=$(git -C "$wd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-  [[ -n $gcd && $gcd != "$gd" && $gcd != "$wd"/* && -d $gcd/objects ]] && caches+=("$gcd/objects")
+  [[ -n $gcd && $gcd != "$gd" && $gcd != "$wd"/* && -d $gcd/objects ]] && add_cache_dir "$gcd/objects"
   # 产物目录由本脚本固定（见下方 prompt「不写 /tmp」）；施工 brief 指定 /tmp 写入位置会与约束冲突；
   # 只读交付（结论：侦察 / 评审 / 审查 / 评估）不改文件，常在背景里叙述历史写入 /tmp 的事实，不拦截。
   local tmpw=""
@@ -418,7 +441,7 @@ main() {
   {
     IFS=$'\x1f' read -r backend model model_src effort to lead_cli lead_model
     while IFS= read -r cfg_dir; do
-      [[ -n $cfg_dir && -d $cfg_dir ]] && caches+=("$cfg_dir")
+      add_cache_dir "$cfg_dir"
     done
   } <<< "$resolved"
   if [[ $deliver == 代码 && $backend != codex ]]; then

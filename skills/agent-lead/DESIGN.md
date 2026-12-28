@@ -49,7 +49,7 @@ Changing state such as authorization or configuration quickly makes an executor'
 - Bash reading a modified `dispatch.sh` mid-run caused failures and missing records. The script body sits in `main`.
 - Passing a run directory as a session ID silently opened a fresh context. `RESUME` accepts a task ID or run directory, checks the ID format, and warns if it fails to resume the original session.
 - `codex exec resume` does not accept `-s / -C / --add-dir` or inherit initial writable permissions. Specify `-c sandbox_mode` and `writable_roots` explicitly.
-- Read-only home directories prevented credential refreshes, worktree index locks, writes to shared Git objects, and fnm symlink updates. Use `DELEGATE_WRITABLE` for necessary paths and scope Git access to the relevant worktree Git directory and shared `objects/`.
+- Read-only home directories prevented credential refreshes, worktree index locks, writes to shared Git objects, shared package/build caches (which pushed subagents to recreate `uv-cache` / `venv` copies inside each run directory), and fnm symlink updates. Allow existing credential-free shared caches (`go-build`, `golangci-lint`, `uv`, `pip`, `pnpm`, `npm`, `node`, `pre-commit`, `fnm_multishells`) automatically without creating them, use `DELEGATE_WRITABLE` / `writable_dirs` for host-specific paths, and scope Git access to the relevant worktree Git directory and shared `objects/`.
 - Fast capacity errors can yield no output. Retry once automatically.
 - Artifacts in /tmp escaped verification. Use the assigned run directory. Dispatch rejects `代码` briefs that direct artifact writes to `/tmp`.
 

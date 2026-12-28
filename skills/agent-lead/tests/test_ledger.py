@@ -734,6 +734,71 @@ class DispatchGuards(Home):
                 self.assertIn(f"{stage}的交付物只能是 {expected}", result.stderr)
         self.assertEqual(list(self.runs.iterdir()), [])
 
+    def test_default_shared_caches_are_allowed_if_present_and_deduplicated(self):
+        fake_home = self.home / "fake-home"
+        uv_cache = fake_home / ".cache" / "uv"
+        pnpm_store = fake_home / ".local" / "share" / "pnpm" / "store"
+        missing_pip = fake_home / ".cache" / "pip"
+        custom_dir = fake_home / "custom-cache"
+        for d in (uv_cache, pnpm_store, custom_dir):
+            d.mkdir(parents=True)
+
+        config = self.home / "agent-lead.json"
+        config.write_text(json.dumps({
+            "writable_dirs": [str(uv_cache), str(custom_dir)],
+        }), encoding="utf-8")
+
+        stub_bin = self.home / "bin"
+        stub_bin.mkdir()
+        args_log = self.home / "codex_cache_args.txt"
+        stub = stub_bin / "codex"
+        stub.write_text(
+            f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {args_log}\n"
+            f"echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        brief = self.home / "cache-brief.md"
+        brief.write_text("# 施工\n检查共享缓存放行。\n", encoding="utf-8")
+
+        base_env = self._clean_env(
+            HOME=str(fake_home),
+            AGENT_LEAD_CONFIG=str(config),
+            CLI="codex",
+            MODEL="default",
+            PATH=f"{stub_bin}:{os.environ.get('PATH', '')}",
+        )
+        for xdg in ("XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DELEGATE_WRITABLE"):
+            base_env.pop(xdg, None)
+
+        p = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "代码", "cache-allow"],
+            env=base_env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        logged = args_log.read_text(encoding="utf-8").splitlines()
+        add_dirs = [logged[i + 1] for i, tok in enumerate(logged) if tok == "--add-dir" and i + 1 < len(logged)]
+        self.assertEqual(add_dirs.count(str(uv_cache)), 1)
+        self.assertIn(str(pnpm_store), add_dirs)
+        self.assertIn(str(custom_dir), add_dirs)
+        self.assertNotIn(str(missing_pip), add_dirs)
+        self.assertFalse(missing_pip.exists())
+
+        first_run, = self.runs.iterdir()
+        ledger.cmd_note(note_args(first_run))
+        p_resume = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), "-", str(brief)],
+            env={**base_env, "RESUME": str(first_run)},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(p_resume.returncode, 0, p_resume.stderr + p_resume.stdout)
+        resume_logged = args_log.read_text(encoding="utf-8")
+        roots_line = next(line for line in resume_logged.splitlines() if line.startswith("sandbox_workspace_write.writable_roots="))
+        self.assertEqual(roots_line.count(f'"{uv_cache}"'), 1)
+        self.assertIn(f'"{pnpm_store}"', roots_line)
+        self.assertIn(f'"{custom_dir}"', roots_line)
+        self.assertNotIn(f'"{missing_pip}"', roots_line)
+
 
 if __name__ == "__main__":
     unittest.main()
