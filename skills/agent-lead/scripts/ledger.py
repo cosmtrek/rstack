@@ -52,9 +52,17 @@ NON_LEAD_USER = ("<bot_context", "[T3 Code: the agent in T3 thread ", "You are T
 
 def is_bot_cwd(cwd):
     return isinstance(cwd, str) and "/userdata/bots/" in cwd.replace("\\", "/")
-# 环境 / 权限类摩擦：沙箱、凭证、网络。命中说明慢在脚本或权限，不在契约。
-ENV_PAT = re.compile(r"read-only file system|Operation not permitted|Permission denied|AUTH_REQUIRED|"
-                     r"no local token|not writable|sandbox (denied|blocked)|EACCES|connection refused|timed out|401 Unauthorized", re.I)
+# 仅匹配诊断行的错误正文。源码、文档、测试夹具及成功命令的原始输出不作错误证据。
+ENV_DIAGNOSTIC = re.compile(
+    r"^\s*(?:(?:[\w./+-]+(?::\d+){0,2}|(?:Permission|Connection|Timeout|OS)Error|cause):\s+"
+    r"|\[[\w-]+\]\s+(?:\[(?:ERROR|WARN)\]|连接失败)\s+)"
+    r".*?(\bread-only file system\b|\boperation not permitted\b|\bpermission denied\b|"
+    r"\bno local token\b|\bnot writable\b|\bsandbox (?:denied|blocked)\b|\bEACCES\b|"
+    r"\bconnection refused\b|\b(?:request|connection|handshake operation) timed out\b|"
+    r"\b(?:401 Unauthorized|403 Forbidden)\b)", re.I)
+ENV_MESSAGE = re.compile(r"Request timed out|Connection refused|no local token|401 Unauthorized|403 Forbidden", re.I)
+STARTUP_ERROR = re.compile(r"failed to (?:create session|initialize thread)|already has an active writer|"
+                           r"Not a directory \(os error 20\)|failed to launch", re.I)
 
 
 def _load_agy():
@@ -187,6 +195,9 @@ def cmd_auto(a):
         "resume_of": m.get("resume_of") or None,
         "diffstat": m.get("diffstat") or None, "warn": m.get("warn") or None,
     }
+    for k in ("exit_type", "parent_run", "parent_task", "review_base_ref", "review_base_sha"):
+        if m.get(k):
+            rec[k] = m[k]
     with locked(), open(LEDGER, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
@@ -209,6 +220,20 @@ def _note(a):
     recs = load()
     for r in reversed(recs):
         if r.get("run") == name:
+            if r.get("verdict") and a.verdict is None and a.missed is not None:
+                if r.get("stage") not in REVIEW_STAGES:
+                    a.note_parser.error("仅审查或评审轮可单独回填 --missed。")
+                if any(value is not None for value in
+                       (a.cause, a.gap, a.gap_detail, a.level, a.task, a.accepted, a.rejected)) or a.hand_fixed:
+                    a.note_parser.error("回填 --missed 时只可附加 --comment，改评定请完整填写 --verdict 等字段。")
+                r["missed"] = a.missed
+                if a.comment:
+                    r["comment"] = "；".join(filter(None, (r.get("comment"), a.comment)))
+                save(recs)
+                return
+            required = [f"--{k}" for k in ("verdict", "level", "task", "comment") if getattr(a, k) is None]
+            if required:
+                a.note_parser.error("the following arguments are required: " + ", ".join(required))
             if a.verdict != "pass" and not a.cause and r.get("stage") not in REVIEW_STAGES:
                 raise SystemExit(f"verdict={a.verdict} 时要填 --cause。" + NOTE_HINT)
             if a.cause in ("brief", "right_stop") and not a.gap:
@@ -227,7 +252,7 @@ def note_template(run, stage):
     """填好 run 路径的 note 命令模板，尖括号处由 Lead 替换。"""
     head = f'{shlex.quote(os.path.realpath(__file__))} note {shlex.quote(run)}'
     if stage in REVIEW_STAGES:
-        return (head + " --verdict <pass|partial|fail> --accepted <N> --rejected <N> --level <低|中|高>"
+        return (head + " --verdict <pass|partial|fail> --accepted <N> --rejected <N> [--missed <N>] --level <低|中|高>"
                 ' --task "…" --comment "…"')
     return (head + " --verdict <pass|partial|fail|stop> [--cause <" + "|".join(CAUSES) + ">]"
             " [--gap <" + "|".join(GAPS) + '> --gap-detail "…"] [--hand-fixed] --level <低|中|高>'
@@ -241,12 +266,28 @@ def find(run):
 
 def cmd_scored(a):
     """dispatch.sh 续派 / 返工前调用：上一轮没记评定就拒绝（退出码 3），并给出补记命令。"""
-    r = find(a.run)
+    name = os.path.basename(a.run.rstrip("/"))
+    rows = [r for r in load() if r.get("run")]
+    by_run = {r["run"]: r for r in rows}
+    r = by_run.get(name)
+    strict = getattr(a, "strict", False)
     if r is None:
+        if strict:
+            raise SystemExit(f"台账里没有 {name}，请先补记或明确设置 ALLOW_UNSCORED=1。")
         print(f"提示：台账里没有 {os.path.basename(a.run.rstrip('/'))}（自动记录失败？），不拦截", file=sys.stderr)
         return
     if r.get("verdict"):
         return
+    if not strict:
+        if covered_nested_run(r, by_run):
+            return
+        if startup_without_artifact(r) and r.get("stage") not in REVIEW_STAGES:
+            same_task = sorted((other for other in rows if other.get("stage") not in REVIEW_STAGES
+                                and task_bucket(other) == task_bucket(r)), key=rec_ts)
+            effective = latest_review_round(same_task)
+            if effective.get("verdict") and effective.get("exit") == 0 and (
+                    rec_ts(effective) + effective.get("secs", 0) > rec_ts(r) + r.get("secs", 0)):
+                return
     print(f"上一轮 {r['run']} 还没记评定。停下、超时的轮次也要记（通常是 --verdict stop 加原因），"
           "否则复盘看不到它为什么停。先补记再续派：\n  " + note_template(os.path.join(RUNS, r["run"]), r.get("stage"))
           + "\n确实要先派、稍后补记，加 ALLOW_UNSCORED=1。", file=sys.stderr)
@@ -256,6 +297,46 @@ def cmd_scored(a):
 def cmd_note_cmd(a):
     r = find(a.run)
     print(note_template(a.run, (r or {}).get("stage")))
+
+
+def covered_nested_run(r, by_run):
+    """只按明确的 run 关系找已复核祖先，避免误消同名任务；容忍旧行和不完整的链。"""
+    seen = {r["run"]}
+    current = r
+    while current.get("parent_run") and current["parent_run"] not in seen:
+        parent = by_run.get(current["parent_run"])
+        if not parent or (current.get("parent_task") and current["parent_task"] != task_of(parent)):
+            break
+        if parent.get("verdict"):
+            return True
+        seen.add(parent["run"])
+        current = parent
+    return False
+
+
+def startup_without_artifact(r):
+    if r.get("exit") in (None, 0, 124) or r.get("diffstat"):
+        return False
+    run = os.path.join(RUNS, r["run"])
+    final = os.path.join(run, "final.md")
+    if os.path.isfile(final) and os.path.getsize(final):
+        return False
+    if r.get("exit_type"):
+        return r["exit_type"] == "startup_failure"
+    # 旧记录没有 exit_type，要求有明确启动诊断，避免吞掉执行中途失败。
+    try:
+        with open(os.path.join(run, "stderr.log"), encoding="utf-8", errors="replace") as f:
+            return bool(STARTUP_ERROR.search(f.read()))
+    except FileNotFoundError:
+        return False
+
+
+def latest_review_round(rows):
+    """成功完成时间覆盖了空产出的启动失败时，复核以有效轮次为准。"""
+    finished = max((rec_ts(r) + r.get("secs", 0) for r in rows if r.get("exit") == 0),
+                   default=float("-inf"))
+    return next(r for r in reversed(rows) if r.get("verdict") or finished <= rec_ts(r) + r.get("secs", 0)
+                or not startup_without_artifact(r))
 
 
 class LedgerParser(argparse.ArgumentParser):
@@ -269,6 +350,7 @@ def cmd_stats(a):
     # 先按任务聚合全部记录，再按任务首轮时间过滤：否则跨天任务只剩后几轮，会被误算成一次通过。
     since_ts = parse_since_ts(a.since)
     recs = [r for r in load() if r.get("run")]
+    by_run = {r["run"]: r for r in recs}
     tasks = collections.OrderedDict()
     reviews = []
     for r in recs:
@@ -277,8 +359,10 @@ def cmd_stats(a):
                 reviews.append(r)
         else:
             tasks.setdefault(task_bucket(r), []).append(r)
+    for rs in tasks.values():
+        rs.sort(key=rec_ts)
     tasks = {t: rs for t, rs in tasks.items() if rec_ts(rs[0]) >= since_ts}
-    reviewed = {task_of(r) for r in reviews if r.get("stage") == "审查"}
+    reviewed = {task_of(r) for r in reviews if r.get("stage") == "审查" and not startup_without_artifact(r)}
 
     def group(tid, rs):
         # 侦察续派成施工的任务算施工。
@@ -299,9 +383,10 @@ def cmd_stats(a):
     gaps = collections.Counter()
     unscored = []
     for (tid, _), rs in tasks.items():
-        last = rs[-1]
+        last = latest_review_round(rs)
         if not last.get("verdict"):
-            unscored.append(tid)
+            if not covered_nested_run(last, by_run):
+                unscored.append(tid)
             continue
         g = group(tid, rs)
         lg = lead_of(rs)
@@ -343,7 +428,8 @@ def cmd_stats(a):
     byrev = collections.defaultdict(collections.Counter)
     for r in reviews:
         if not r.get("verdict"):
-            unscored.append(r["run"])
+            if not covered_nested_run(r, by_run):
+                unscored.append(r["run"])
             continue
         rk = (r["stage"], model_of([r]) + (f" · Lead={lead_of([r])}" if getattr(a, "by_lead", False) else ""))
         c = byrev[rk]
@@ -360,13 +446,52 @@ def cmd_stats(a):
         print(f"- 未复核记账：{', '.join(unscored)}")
 
 
-def run_events(run):
+def command_env_error(item):
+    if item.get("exit_code") in (124, "124"):
+        return "命令超时 (exit=124)"
+    output = item.get("aggregated_output") or ""
+    for line in output.splitlines():
+        hit = ENV_DIAGNOSTIC.match(line)
+        if hit:
+            return hit[1]
+    # 识别 CLI 输出的顶层失败对象，跳过历史日志行中的嵌套错误和孤立的 message 字段。
+    decoder = json.JSONDecoder()
+    for start in re.finditer(r"^\{", output, re.M):
+        try:
+            obj, _ = decoder.raw_decode(output, start.start())
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        err = obj.get("error")
+        if obj.get("status") == "error" and isinstance(err, dict):
+            msg = err.get("message")
+            if isinstance(msg, str) and ENV_MESSAGE.fullmatch(msg):
+                return msg
+    return None
+
+
+def is_dispatch_timeout(record):
+    return record.get("exit_type") == "timeout" or record.get("exit") in (124, "124")
+
+
+def run_events(run, *, record=None):
     """读一次派发的事件（codex 的 jsonl、agy 的 json 或 claude 的 json）：token 用量、命令数、失败命令、环境类失败样例。"""
     out = {"in": 0, "cached": 0, "out": 0, "cmds": 0, "fail": 0, "env": 0, "env_samples": []}
-    path = os.path.join(RUNS, run, "events.jsonl")
-    if not os.path.exists(path):
-        return None
-    text = open(path, encoding="utf-8", errors="replace").read().strip()
+    run_dir = os.path.join(RUNS, run)
+    try:
+        meta = read_meta(run_dir)
+    except FileNotFoundError:
+        meta = {}
+    if is_dispatch_timeout(meta) or (record and is_dispatch_timeout(record)):
+        out["env"] = 1
+        out["env_samples"].append("派发超时 (exit=124)")
+    path = os.path.join(run_dir, "events.jsonl")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read().strip()
+    except FileNotFoundError:
+        return out if out["env"] else None
     if not text:
         return out
     o = None
@@ -397,6 +522,8 @@ def run_events(run):
             o = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(o, dict):
+            continue
         if o.get("type") == "turn.completed":
             u = o.get("usage") or {}
             out["in"] += u.get("input_tokens", 0); out["cached"] += u.get("cached_input_tokens", 0)
@@ -406,12 +533,11 @@ def run_events(run):
             out["cmds"] += 1
             if str(it.get("exit_code")) not in ("0", "None"):
                 out["fail"] += 1
-                txt = (it.get("aggregated_output") or "")[-2000:]
-                hit = ENV_PAT.search(txt)
-                if hit:
+                error = command_env_error(it)
+                if error:
                     out["env"] += 1
                     if len(out["env_samples"]) < 2:
-                        out["env_samples"].append(hit.group(0))
+                        out["env_samples"].append(error)
     return out
 
 
@@ -827,7 +953,7 @@ def cmd_efficiency(a):
     slow = []
     disp = collections.Counter()
     for r in recs:
-        ev = run_events(r["run"])
+        ev = run_events(r["run"], record=r)
         if not ev:
             continue
         g = r.get("stage") or "?"
@@ -838,11 +964,11 @@ def cmd_efficiency(a):
         for k in ("in", "cached", "out"):
             disp[k] += ev[k]
         slow.append((r.get("secs", 0), r["run"], ev, r.get("cause")))
-    print(f"口径：since={a.since}，按派发轮次（不含 smoke）；环境失败 = 失败命令输出命中沙箱 / 凭证 / 网络特征。")
+    print(f"口径：since={a.since}，按派发轮次（不含 smoke）；环境失败含派发超时和失败命令的环境诊断。")
     for g, c in sorted(rows.items()):
         n = c["轮"]
         causes = {k[2:]: v for k, v in c.items() if k.startswith("因:")}
-        print(f"- {g}：{n} 轮，平均 {c['秒'] // n}s，平均命令 {c['命令'] / n:.0f}，失败命令 {c['失败']}（环境类 {c['环境失败']}），"
+        print(f"- {g}：{n} 轮，平均 {c['秒'] // n}s，平均命令 {c['命令'] / n:.0f}，失败命令 {c['失败']}，环境/超时 {c['环境失败']}，"
               f"复核原因 {causes or '无'}")
     print("- 最慢 5 轮（秒 / run / 命令 / 失败 / 环境类 / 复核原因 / 环境样例）：")
     for secs, run, ev, cause in sorted(slow, key=lambda x: x[0], reverse=True)[:5]:
@@ -879,6 +1005,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     """
     recs = [r for r in load() if r.get("run")
             and not (r.get("label") or "").startswith("smoke") and rec_ts(r) < until_ts]
+    by_run = {r["run"]: r for r in recs}
     tasks_all = collections.OrderedDict()
     reviews = []
     window_runs = []
@@ -896,7 +1023,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     tasks = {t: rs for t, rs in tasks_all.items() if since_ts <= rec_ts(rs[0])}
     reopened = {t: rs for t, rs in tasks_all.items()
                 if rec_ts(rs[0]) < since_ts and any(since_ts <= rec_ts(r) for r in rs)}
-    reviewed = {task_of(r) for r in recs if r.get("stage") == "审查"}
+    reviewed = {task_of(r) for r in recs if r.get("stage") == "审查" and not startup_without_artifact(r)}
 
     def _agg(bucket_map):
         out = {}
@@ -904,15 +1031,15 @@ def retro_report(since_ts, until_ts, agy_extra=None):
             n = len(items)
             if not n:  # 本期没有已评任务时走调用方的默认值，不除零
                 continue
-            causes = collections.Counter(r["cause"] for _, rs in items for r in rs if r.get("cause"))
+            causes = collections.Counter(r["cause"] for rs, _ in items for r in rs if r.get("cause"))
             out[k] = {
                 "tasks": n,
-                "rounds": sum(len(rs) for _, rs in items),
-                "mean_rounds": round(sum(len(rs) for _, rs in items) / n, 2),
-                "one_pass": sum(len(rs) == 1 and rs[-1]["verdict"] == "pass" and not rs[-1].get("hand_fixed") for _, rs in items),
-                "final_pass": sum(rs[-1]["verdict"] == "pass" for _, rs in items),
-                "hand_fixed": sum(any(r.get("hand_fixed") for r in rs) for _, rs in items),
-                "mean_secs": round(sum(r.get("secs", 0) for _, rs in items for r in rs) / n),
+                "rounds": sum(len(rs) for rs, _ in items),
+                "mean_rounds": round(sum(len(rs) for rs, _ in items) / n, 2),
+                "one_pass": sum(len(rs) == 1 and last["verdict"] == "pass" and not last.get("hand_fixed") for rs, last in items),
+                "final_pass": sum(last["verdict"] == "pass" for _, last in items),
+                "hand_fixed": sum(any(r.get("hand_fixed") for r in rs) for rs, _ in items),
+                "mean_secs": round(sum(r.get("secs", 0) for rs, _ in items for r in rs) / n),
                 "causes": dict(causes.most_common()),
             }
         return out
@@ -923,15 +1050,17 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     unscored = []
     gaps = collections.Counter()
     for (tid, _), rs in tasks.items():
-        if not rs[-1].get("verdict"):
-            unscored.append(tid)
+        last = latest_review_round(rs)
+        if not last.get("verdict"):
+            if not covered_nested_run(last, by_run):
+                unscored.append(tid)
             continue
-        all_scored.append((tid, rs))
+        all_scored.append((rs, last))
         st = "施工" if any(r.get("stage") == "施工" for r in rs) else (rs[0].get("stage") or "?")
         if tid in reviewed and st == "施工":
             st += "·审查过"
-        by_stage_items[st].append((tid, rs))
-        by_lead_items[lead_of(rs)].append((tid, rs))
+        by_stage_items[st].append((rs, last))
+        by_lead_items[lead_of(rs)].append((rs, last))
         for r in rs:
             if r.get("gap"):
                 gaps[r["gap"]] += 1
@@ -941,7 +1070,8 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     reopened_gaps = collections.Counter()
     for (tid, _), rs in reopened.items():
         cur = [r for r in rs if since_ts <= rec_ts(r)]
-        if not rs[-1].get("verdict"):
+        effective = latest_review_round(rs)
+        if not effective.get("verdict") and not covered_nested_run(effective, by_run):
             unscored.append(tid)
         for r in cur:
             if r.get("cause"):
@@ -950,7 +1080,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
                 reopened_gaps[r["gap"]] += 1
         reopened_items.append({
             "task": tid, "first_run": rs[0]["run"], "rounds_before": len(rs) - len(cur),
-            "rounds_in_window": len(cur), "verdict": rs[-1].get("verdict"),
+            "rounds_in_window": len(cur), "verdict": effective.get("verdict"),
             "hand_fixed": any(r.get("hand_fixed") for r in cur),
         })
     # 契约缺口明细：本期内各轮的 --gap-detail，复盘按它归纳「契约总在哪类地方缺」。
@@ -961,7 +1091,8 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     rev_buckets = collections.defaultdict(list)
     for r in reviews:
         if not r.get("verdict"):
-            unscored.append(r["run"])
+            if not covered_nested_run(r, by_run):
+                unscored.append(r["run"])
             continue
         rev_buckets[f"{r['stage']}·{model_of([r])}"].append(r)
     rev_out = {}
@@ -982,7 +1113,7 @@ def retro_report(since_ts, until_ts, agy_extra=None):
     disp_tok = collections.Counter()
     slow = []
     for r in window_runs:
-        ev = run_events(r["run"])
+        ev = run_events(r["run"], record=r)
         if not ev:
             continue
         st = r.get("stage") or "?"
@@ -1053,27 +1184,34 @@ def cmd_list(a):
         print(json.dumps(r, ensure_ascii=False))
 
 
+def nonnegative_int(value):
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("必须为非负整数")
+    return number
+
+
 def main():
     p = LedgerParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("auto"); s.add_argument("run"); s.set_defaults(fn=cmd_auto)
     s = sub.add_parser("note"); s.add_argument("run")
-    s.add_argument("--verdict", required=True, choices=VERDICTS)
+    s.add_argument("--verdict", choices=VERDICTS)
     s.add_argument("--cause", choices=CAUSES)
     s.add_argument("--gap", choices=GAPS)
-    s.add_argument("--gap-detail", default="", help="契约具体缺在哪（自由文本，配合 --gap 的分类）")
+    s.add_argument("--gap-detail", help="契约具体缺在哪（自由文本，配合 --gap 的分类）")
     s.add_argument("--hand-fixed", action="store_true")
-    s.add_argument("--level", required=True, choices=LEVELS)
-    s.add_argument("--task", required=True); s.add_argument("--comment", required=True)
+    s.add_argument("--level", choices=LEVELS)
+    s.add_argument("--task"); s.add_argument("--comment")
     for k in ("accepted", "rejected", "missed"):
-        s.add_argument(f"--{k}", type=int)
-    s.set_defaults(fn=cmd_note)
+        s.add_argument(f"--{k}", type=nonnegative_int)
+    s.set_defaults(fn=cmd_note, note_parser=s)
     s = sub.add_parser("stats"); s.add_argument("--since", default=DEFAULT_SINCE)
     s.add_argument("--by-model", action="store_true"); s.add_argument("--by-lead", action="store_true")
     s.set_defaults(fn=cmd_stats)
     s = sub.add_parser("efficiency"); s.add_argument("--since", default=DEFAULT_SINCE); s.set_defaults(fn=cmd_efficiency)
     s = sub.add_parser("list"); s.add_argument("--last", type=int, default=50); s.set_defaults(fn=cmd_list)
-    s = sub.add_parser("scored"); s.add_argument("run"); s.set_defaults(fn=cmd_scored)
+    s = sub.add_parser("scored"); s.add_argument("run"); s.add_argument("--strict", action="store_true"); s.set_defaults(fn=cmd_scored)
     s = sub.add_parser("note-cmd"); s.add_argument("run"); s.set_defaults(fn=cmd_note_cmd)
     a = p.parse_args()
     os.umask(0o077)

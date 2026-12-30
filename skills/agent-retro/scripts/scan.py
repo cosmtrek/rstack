@@ -554,7 +554,7 @@ def main():
                 f"手修 {L['hand_fixed']}，非通过原因 {L['causes'] or '无'}，契约缺口 {L['gaps'] or '无'}\n"
                 f"- token：主会话（{LT['main_sessions']} 会话）输入 {LT['main_in'] / 1e6:.1f}M（缓存 {LT['main_cached'] / 1e6:.1f}M）输出 {LT['main_out'] / 1e6:.2f}M；"
                 f"派发输入 {LT['dispatch_in'] / 1e6:.1f}M（缓存 {LT['dispatch_cached'] / 1e6:.1f}M）输出 {LT['dispatch_out'] / 1e6:.2f}M（外移占比 {share}）\n"
-                f"- 执行摩擦：{L['efficiency']['runs']} 轮，总命令 {L['efficiency']['cmds']}，失败命令 {L['efficiency']['failed_cmds']}（环境类 {L['efficiency']['env_failures']}）；"
+                f"- 执行摩擦：{L['efficiency']['runs']} 轮，总命令 {L['efficiency']['cmds']}，失败命令 {L['efficiency']['failed_cmds']}，环境/超时 {L['efficiency']['env_failures']}；"
                 f"用过派发的主会话 {LTM['dispatched_sessions']} 个，疑似漏派（只读 ≥60 且 0 派发）{LTM['missed_heavy_count']} 个\n")
         if L['by_stage'] or L['by_lead']:
             w.write('\n| 维度 | 任务 | 一次通过 | 最终通过 | 均轮 | 手修 | 均秒 | 非通过原因 |\n|---|---|---|---|---|---|---|---|\n')

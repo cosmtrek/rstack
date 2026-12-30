@@ -4,7 +4,7 @@ English | [中文](../../docs/zh/skills/agent-lead/DESIGN.md)
 
 These notes explain the rules in `SKILL.md`. Originally called `claude-lead`, the skill was generalized so any main model in Antigravity (agy), Codex, or Claude Code can be the Lead. Configuration lives in `$RSTACK_HOME/config/agent-lead.json`. The division of responsibilities, contract fields, cross-family reviews, and ledger feedback loop carry across hosts. The conclusions come from actual delegation records with case details, IDs, and business names removed. Other environments will yield different counts.
 
-The current day-to-day setup uses Antigravity (`agy`, for example `gemini-4-neon-high`) as Lead, Codex `sol` for implementation, and Codex `astra` for code review and cross-family design review. All three harnesses remain supported.
+The current day-to-day setup uses Antigravity (`agy`, for example `gemini-4-neon-high`) as Lead, Codex `sol` for implementation, and Codex `astra` at high effort for code review and cross-family design review. All three harnesses remain supported.
 
 ## 1. Separate the Lead and Executor
 
@@ -16,7 +16,7 @@ The current day-to-day setup uses Antigravity (`agy`, for example `gemini-4-neon
 - Early instructions to delegate on large workloads seldom fired. Models decide incrementally and have no reliable way to predict workload or count their current context against a threshold.
 - Task types such as investigation, inventory, long proposals, branch comparisons, and caller discovery give more reliable triggers. Check on receipt, when an implementation decision is made, and when design discussion starts.
 - Specialized skills can trigger before delegation is considered. Adding dispatch rules to each creates tight coupling. Put the decision in `global/AGENTS.example.md` once and let specialized skills focus on how to do the work.
-- Use runtime nudges on Antigravity (agy) and Claude Code from `hooks/posttool_delegate_nudge.py` and retrospective coverage across all three harnesses via `scripts/timing.py` and agent-retro. They look for sessions with at least 60 read-only calls and zero dispatches. Historical replay showed a threshold of 25 reached 26 of 27 missed sessions, compared with 24 of 27 at 30, with no observed cost from earlier recon.
+- Use runtime nudges on Antigravity (agy) and Claude Code from `hooks/posttool_delegate_nudge.py` and retrospective coverage across all three harnesses via `scripts/timing.py` and agent-retro. The live hook nudges by default at 25 consecutive reads and escalates at 50 and every 25 thereafter. Retrospectives can replay other thresholds. Historical replay showed a threshold of 25 reached 26 of 27 missed sessions, compared with 24 of 27 at 30, with no observed cost from earlier recon.
 
 ## 3. Most Rework Came from the Brief
 
@@ -30,7 +30,7 @@ Ledger causes are `brief`, `env`, `capability`, and `right_stop`. Implementation
 | `external` | Offline checks passed but the real integration failed | Include a real smoke check |
 | `conflict` | The brief contradicted fixed constraints | Reject conflicting briefs at dispatch, such as a `代码` brief directing artifact writes to `/tmp` |
 
-Avoid turning unverified environment assumptions into hard invariants. Have the executor verify them against comparable interfaces before editing. Ask for a preflight contract-gap check that stops on acceptance conflicts and follows existing conventions for other gaps. Verify this part of the report first.
+Scope hard invariants to the task boundary. Verify assumptions, including dependency behavior, against comparable interfaces before editing. For parallel implementation, name the exclusive boundaries and owners of shared callers, fixtures, and generated outputs. For repair increments, state the failure, code scope, change logic, and behavior to preserve. Inventory consumers and reverse paths before changing shared logic. The Lead checks any contract gaps during requirement verification.
 
 ## 4. End-to-End Recon and Same-Turn Fan-Out
 
@@ -50,38 +50,39 @@ Changing state such as authorization or configuration quickly makes an executor'
 - Passing a run directory as a session ID silently opened a fresh context. `RESUME` accepts a task ID or run directory, checks the ID format, and warns if it fails to resume the original session.
 - `codex exec resume` does not accept `-s / -C / --add-dir` or inherit initial writable permissions. Specify `-c sandbox_mode` and `writable_roots` explicitly.
 - Read-only home directories prevented credential refreshes, worktree index locks, writes to shared Git objects, shared package/build caches (which pushed subagents to recreate `uv-cache` / `venv` copies inside each run directory), and fnm symlink updates. Allow existing credential-free shared caches (`go-build`, `golangci-lint`, `uv`, `pip`, `pnpm`, `npm`, `node`, `pre-commit`, `fnm_multishells`) automatically without creating them, use `DELEGATE_WRITABLE` / `writable_dirs` for host-specific paths, and scope Git access to the relevant worktree Git directory and shared `objects/`.
+- Keep a worktree stable during read-only runs. Dispatch warns when a read-only and write dispatch share a worktree and continues. Separate worktrees isolate overlapping work.
 - Fast capacity errors can yield no output. Retry once automatically.
 - Artifacts in /tmp escaped verification. Use the assigned run directory. Dispatch rejects `代码` briefs that direct artifact writes to `/tmp`.
 
 ## 7. Ledger Definitions
 
-- Group rounds by task. Rework keeps the original ID through `RESUME` or `TASK=`, so multiple attempts do not count as multiple first passes. Dispatch rejects a same-day label collision because it could also resume or review the wrong session.
+- Group rounds by task. Rework keeps the original ID through `RESUME` or `TASK=`, so multiple attempts do not count as multiple first passes. Dispatch rejects a same-day label collision to keep unrelated rounds from sharing a task identity.
 - Attribute tasks to the window of their first round and count only rounds before the end of that window. Report prior tasks reopened this period under `reopened` or first-pass rates will be inflated.
 - Refuse resumption when the previous round lacks a score. Quickly stopped attempts, often the most important contract-gap evidence, easily go unscored. Use explicit `--gap` enums and `--gap-detail` for free text. Redirecting ledger errors previously hid missed notes.
+- For scored code or design reviews, `$DG/ledger.py note <run> --missed <N> [--comment "..."]` sets the cumulative miss count and optionally appends context.
 - Share a file lock between `auto` append and `note` rewrite. Replace the rewritten ledger atomically to avoid overwriting concurrent entries.
 - A first pass is one successful round without substantial Lead repairs. Use `--hand-fixed` for substantive repairs. Smoke labels beginning with `smoke` are omitted from efficiency measures.
 - Compare token usage between the three main hosts and executors after excluding subagents, bots, and headless dispatches. The comparison measures workload distribution, with pricing treated separately. Low delegated share warrants checking for missed dispatches.
 
-## 8. Independent Code Review
+## 8. Requirement Verification and Whole-Diff Blind Review
 
-First-pass implementation was below 20% in the ledger sample. Nearly half of tasks had Lead fixes, but only around 30% of those were issues static review could catch: logic bugs, missing work on another side, or deleting still-needed material. The rest were incomplete checks after environment failures, 1–3 line adjustments, and device or eval regressions. Review risky work with complete logs and mark only substantive hand fixes.
+Earlier reviews followed individual implementation rounds and included their briefs. This drew attention to the named entry points while shared consumers and cross-module effects sat outside each partial diff. Combining the changes and reviewing the whole diff exposes integration risks when the implementation is ready.
 
-- Use a separate model family for independent perspective. The Lead checks consistency with intent, scope, affected surfaces, and complexity.
-- Adjudicate before giving feedback to the executor, which otherwise tends to implement false findings literally. Give the reviewer the actual contract and accepted gaps, without the Lead's reasoning, to avoid bias and spurious objections.
-- Findings explain the failure's impact and the constraint to preserve so a reviewer's suggested fix cannot anchor the repair. The Lead filters out low-impact edge cases whose repair complexity outweighs their impact and chooses repairs separately from accepting findings, favoring deletion or reuse over new state or locks. `RESUME=` code prompts repeat the stop rule so a repair that would expand the contract's commitments returns to the Lead for a design decision.
-- Start with a clean context each time, including re-review. Reuse the same diff across reviewers for paired comparisons, since isolated tasks are hard to compare.
-- Read-only sandboxes can block Node or Go cache writes. Keep tests with implementation. Code review stays static and refuses writes.
-- Score review adoption, rejection, and misses separately. Compare hand-fix rates for reviewed and unreviewed work without counting review as implementation rework.
+- The Lead first verifies the requirements, hard invariants, scope, cross-slice seams, and acceptance logs. Low-risk small edits can ship after verification. Reviewers receive the baseline and repository and assess objective risks. Requirement coverage stays with the Lead.
+- Use `REVIEW_BASE=<ref> "$DG/dispatch.sh" <workdir> <label>`. A branch such as `origin/main` uses its merge base with `HEAD`. Use `HEAD` for uncommitted changes or a pre-fix commit for incremental regression review. An optional `TASK=<task_id>` links to an existing ledger task. Each review starts fresh, uses static evidence, and leaves tests to implementation.
+- The Lead adjudicates findings and suspicions before sending repairs. Record reasons for intentional product trade-offs. Resolve correctness, authorization, state, cache, and contract defects regardless of traffic. Document the rationale for deferring pure performance or capacity work.
+- Use `RESUME=` with an increment for first-round repairs. For cross-stage rework or after four rounds in one session, use `TASK=` with a self-contained current contract. Substantial logic repairs or conflict resolutions that touch shared logic or state boundaries get a fresh regression blind review against the pre-fix commit.
+- Score adoption, rejection, and misses separately from implementation rework. For paired model comparisons, keep the baseline and worktree fixed.
 
 ## 8.1 Independent Evaluation: Blind Second Opinion
 
-- Design and code review check an existing proposal or diff within the author's framing. In paired trials, a blind evaluation given only raw requirements and the repository built its own mental model and surfaced facts missed by both the Lead and a reviewer reading the Lead's draft.
+- Design review checks an existing proposal. Code review checks an existing diff. In paired trials, a blind evaluation given only raw requirements and the repository built its own mental model and surfaced facts missed by both the Lead and a reviewer reading the Lead's draft.
 - Because the two stages address different failure modes—review calibrates a draft while independent evaluation uncovers blind spots—`STAGE=评估` is dispatched separately with the same cross-family routing and stateless isolation, while retaining a recon-like run artifact directory for intermediate outputs.
 - Independent evaluation reports tend to be longer and contain more speculation, so the Lead spot-checks unique claims before merging them rather than forwarding the report verbatim.
 
 ## 9. Design Review Across Hosts
 
-Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. Design review and independent evaluation share cross-family routing. See [config.example.json](config.example.json) and the [setup guide](../../docs/setup.md#supported-harnesses) for defaults and overrides. Dispatch logs the detected or configured Lead CLI and model for `ledger.py stats --by-lead` and weekly quality comparisons.
+Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. Design review and independent evaluation share cross-family routing and use Codex `astra` at high effort for an agy Lead. See [config.example.json](config.example.json) and the [setup guide](../../docs/setup.md#supported-harnesses) for defaults and overrides. Dispatch logs the detected or configured Lead CLI and model for `ledger.py stats --by-lead` and weekly quality comparisons.
 
 - Keep stateful implementation with Codex because its `workspace-write` and `writable_roots` provide clear boundaries. agy and Claude handle stateless read-only recon, design review, code review, and independent evaluation. `RSTACK_DISPATCHED=1` blocks recursive dispatch.
 - Review the proposal and settled constraints without the Lead's derivation. Start fresh each time and adjudicate findings before updating the design. Explain rejected findings to the user because the Lead is deciding on feedback about their own proposal.

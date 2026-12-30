@@ -16,7 +16,8 @@ Antigravity (agy) and Claude Code run both hooks live. Codex runs `pretool_guard
 - **Store rules privately.** Set `$RSTACK_RULES` to a JSON file or copy `guard_rules.example.json` to `$RSTACK_HOME/config/guard_rules.json` and edit it there. If the file is missing or unreadable, `pretool_guard.py` uses its built-in examples. A readable private file replaces those examples. Rules with invalid regexes are skipped individually. Keep rules from your own retrospectives private and change the repository only for improvements to the matching mechanism.
 - **Default to `ask`.** Use `deny` when the operation will fail. Explain the correct action and the override in the message.
 - **User confirmation.** A command ending with `# confirmed-by-user` is allowed and logged. Agents may add it only after explicit user approval.
-- **Match narrowly.** Match only in command positions: at the start of a line or after `;`, `&&`, or `|`, with optional `timeout` or `env` prefixes. Heredoc bodies are excluded.
+- **Match narrowly.** Rules match command positions, such as line starts and positions after shell operators, with optional `timeout` or `env` prefixes. The guard isolates heredoc bodies, quoted or escaped shell syntax, and comments, and joins shell line continuations. It still checks recognized CPU-count substitutions in double quotes.
+- **Help exemption.** Rules default to `exempt_help: true`. Only `-h` or `--help` before the argument terminator `--` in the matched command can exempt it. Use `"exempt_help": false` to guard help invocations too.
 - **Allow on error.** The script exits 0 on exceptions. Settings specify a five-second timeout.
 - **Replay before activation.** After adding or changing a rule, replay the previous week's Bash commands from transcripts and check that only intended commands match.
 - **Install at user level.** Leave repository and plugin hooks in place. Other hooks retain the right to deny.
@@ -31,7 +32,9 @@ Antigravity (agy) and Claude Code run both hooks live. Codex runs `pretool_guard
 
 ## Delegation Nudge
 
-A main session gets a nudge after N consecutive read-only calls since the last real Bash invocation of `dispatch.sh` or write (such as a file edit, commit, or push). Calls such as `cat`, `sed`, and `grep` on `dispatch.sh` are reads. The default threshold is 25, configurable with `NUDGE_THRESHOLD`. The nudge repeats every N calls, points to global delegation rules, and leaves executor selection open. It skips subagents.
+The default nudge threshold is 25 consecutive read-only calls (`NUDGE_THRESHOLD`). At twice that threshold (50 by default) and each subsequent interval, the stronger nudge asks the Lead to pause further investigation and delegate. It makes an exception for the last two or three steps and for non-delegable work such as multimodal-only or web-only research.
+
+A real shell invocation of `dispatch.sh`, a native delegation tool call (such as `delegate_task`), or a recognized write resets the count. Reading the dispatch script or mentioning it in quoted prose or a comment does not reset it. The hook skips subagents and sessions with `RSTACK_DISPATCHED=1`.
 
 - **Why it exists.** A model that loads only a specialized skill may miss the delegation rules. The hook gives it a reminder after a long read sequence.
 - **Tuning the threshold.** The `kind()` function in `posttool_delegate_nudge.py` classifies read-only calls and dispatch resets across Antigravity (agy), Codex, and Claude Code. [`timing.py`](../skills/agent-lead/scripts/timing.py) and [`scan.py`](../skills/agent-retro/scripts/scan.py) reuse it to replay hypothetical nudge thresholds against historical main sessions and measure coverage, subsequent delegation, and outcomes.

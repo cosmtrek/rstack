@@ -37,11 +37,11 @@
 
 ### agent-lead：主会话当 Lead，契约派发与多模型制衡
 
-<p align="center"><img src="agent-lead.svg" alt="agent-lead 设计框架：主会话（agy / Codex / Claude Code）判断、写契约、复核、交付，dispatch.sh 后台派发侦察、施工和审查（默认 codex），异构模型族在拍板前做方案评审，每轮自动记 Lead 并记账、复盘、调整；契约分七栏" width="100%"></p>
+<p align="center"><img src="agent-lead.svg" alt="agent-lead 设计框架：侦察、施工、需求核验、整单盲审、异构方案评审和台账记录" width="100%"></p>
 
 - **任一主会话都能当 Lead**：Antigravity（agy）、Codex 或 Claude Code 都可运行这套流程，私有配置 `agent-lead.json` 提供模型参考与各环节路由。
 - **委派省的是缓存读**：开销大头是上下文越大、轮数越多就越贵的缓存读，所以要移出去的是读文件和调试的轮次。
-- **执行者看清楚，主管想清楚**：「侦察 → 拍板（复杂方案先异构评审）→ 施工 → 审查」。需要不受已有结论影响的第二视角时，用原始材料派发独立评估（`STAGE=评估`），由主管裁决发现。路由见[安装与配置](setup.md#支持的-harness)。
+- **执行者看清楚，主管想清楚**：「侦察 → 拍板（复杂方案先异构评审）→ 施工 → 需求核验」。风险较高的改动核验通过后，用 `REVIEW_BASE=<ref>` 派发脱离 brief 的整单盲审。需要不受已有结论影响的第二视角时，用原始材料派发独立评估（`STAGE=评估`），由主管裁决发现。路由见[安装与配置](setup.md#支持的-harness)。
 - **返工几乎都是契约的锅**：契约按七栏写，每栏语义固定；没核实过的规则写成待核假设；每轮默认记账，支持按 Lead 和执行模型对比。
 
 设计取舍见 [DESIGN.md](skills/agent-lead/DESIGN.md)。

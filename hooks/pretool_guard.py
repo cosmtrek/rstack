@@ -41,10 +41,105 @@ OVERRIDE = "# confirmed-by-user"
 # 只在命令执行位置匹配：行首、;、&&、||、|、( 之后，可带 timeout / env 前缀
 CMD_POS = r"(?:^|[;&|(]|\btimeout\s+\S+\s+|\benv\s+(?:\S+=\S+\s+)*)\s*"
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?\n.*?^\s*\2\s*$", re.S | re.M)
+SHELL_LITERAL = re.compile(r"""'[^']*'|(?<![^\s;&|(])#[^\n]*|\\(?:\r?\n|[^\r\n])""")
+LITERAL_SYNTAX = re.compile(r"""[\s;&|()<>"'\\#]""")
+NPROC_EXPANSION = re.compile(r"\$\(\s*(?:nproc|getconf\s+_NPROCESSORS_ONLN)\s*\)")
+REDIRECTION = re.compile(
+    r"(?:(?<![^\s;&|()])\d+)?(?:&>>?|<<<|<<-?|>>|<>|>\||[<>]&?)"
+    r"[ \t]*[^ \t\r\n;&|()<>]+"
+)
+HELP_FLAG = re.compile(r"(?:^|[ \t])(?:-h|--help)(?=$|[ \t])")
+NESTED_SHELL = re.compile(
+    CMD_POS + r"(?:[^\s;&|\"'<>]*/)?(?:bash|sh|zsh|dash)(?:\s+-[a-zA-Z]+)*\s+-[a-zA-Z]*c[a-zA-Z]*(?:\s+--)?\s+$",
+    re.M,
+)
+
+
+def _unescape_double_quoted(raw):
+    raw = re.sub(r"\\\r?\n", "", raw)
+    return re.sub(r'\\(["\\$`])', r"\1", raw)
+
 
 def executable_text(cmd):
-    # 去掉 heredoc 正文，避免「写文件的内容里出现命令文本」被误拦
-    return HEREDOC.sub("<<HEREDOC", cmd)
+    cmd = HEREDOC.sub("<<HEREDOC", cmd)
+    substitutions = []
+
+    def scan(pos, closing=None):
+        parts = []
+        depth = 0
+        while pos < len(cmd):
+            ch = cmd[pos]
+            if ch == closing and depth == 0:
+                return "".join(parts), pos + 1
+            if cmd.startswith("$(", pos) and not cmd.startswith("$((", pos):
+                body, pos = scan(pos + 2, ")")
+                # Match each substitution as a command without exposing its syntax to the enclosing word.
+                substitutions.append(body)
+                expansion = "$(" + body + ")"
+                parts.append(expansion if NPROC_EXPANSION.fullmatch(expansion) else "·")
+                continue
+            if closing == '"':
+                if ch == "\\" and cmd[pos + 1:pos + 2] in ('"', "\\", "$", "`", "\n", "\r"):
+                    match = SHELL_LITERAL.match(cmd, pos)
+                    if match:
+                        token = match.group()
+                        if not token.endswith("\n"):
+                            parts.append(LITERAL_SYNTAX.sub("·", token[1:]))
+                        pos = match.end()
+                        continue
+                parts.append(LITERAL_SYNTAX.sub("·", ch))
+            else:
+                if ch == '"':
+                    nested = bool(NESTED_SHELL.search("".join(parts)))
+                    start = pos + 1
+                    body, pos = scan(start, '"')
+                    if nested:
+                        raw_inner = cmd[start:pos - 1] if pos > start and cmd[pos - 1] == '"' else cmd[start:pos]
+                        substitutions.append(executable_text(_unescape_double_quoted(raw_inner)))
+                    parts.append(body or "·")
+                    continue
+                match = SHELL_LITERAL.match(cmd, pos)
+                if match:
+                    token = match.group()
+                    if token.startswith("#"):
+                        parts.append("#")
+                    elif not token.startswith("\\") or not token.endswith("\n"):
+                        body = token[1:] if token.startswith("\\") else token[1:-1]
+                        if token.startswith("'") and NESTED_SHELL.search("".join(parts)):
+                            substitutions.append(executable_text(body))
+                        parts.append(LITERAL_SYNTAX.sub("·", body) or "·")
+                    pos = match.end()
+                    continue
+                if closing == ")":
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                parts.append(ch)
+            pos += 1
+        return "".join(parts), pos
+
+    outer, _ = scan(0)
+    return "\n;\n".join([outer, *substitutions])
+
+
+def matched_rule(cmd, rules):
+    text = executable_text(cmd)
+    for rule in rules:
+        for match in re.finditer(CMD_POS + rule["pattern"], text, re.M):
+            if rule.get("exempt_help", True):
+                tail = text[match.start():].lstrip(";&|( \t\r\n")
+                tail = REDIRECTION.sub(" ", NPROC_EXPANSION.sub("·", tail))
+                segment = re.split(r"[;&|()\n]", tail, maxsplit=1)[0]
+                args = re.split(r"(?<!\S)#", segment, maxsplit=1)[0].split()
+                if "--" in args:
+                    args = args[:args.index("--")]
+                if HELP_FLAG.search(" ".join(args)):
+                    continue
+            return rule
+    return None
+
+
 LOG = os.path.join(RSTACK_HOME, "state", "hooks", "hits.jsonl")
 
 
@@ -99,10 +194,8 @@ def main():
             return
         cmd = (data.get("tool_input") or {}).get("command", "")
         sid = data.get("session_id")
-    text = executable_text(cmd)
-    for r in load_rules():
-        if not re.search(CMD_POS + r["pattern"], text, re.M):
-            continue
+    r = matched_rule(cmd, load_rules())
+    if r:
         overridden = OVERRIDE in cmd
         entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "rule": r["id"],
                  "decision": "allow-override" if overridden else r["decision"],

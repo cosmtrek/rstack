@@ -13,6 +13,7 @@ Read the `AGENTS.md` files at the repository root and in <target directory> firs
 ## Hard Invariants
 
 - <Business rules, interface contracts, and settled decisions. Stop on a mismatch.>
+- Limit each invariant to the task boundary. Leave third-party SDK and framework internals to verification. Put unverified error codes, fields, and existing rules under **Assumptions to Verify**.
 
 ## Behavioral Scope
 
@@ -20,6 +21,7 @@ Read the `AGENTS.md` files at the repository root and in <target directory> firs
 - Behavior to change: <one sentence>. Starting point: <known entry point or function>.
 - Include other entry points for the same behavior, composition root wiring, generated files, and matching validation in the frontend, backend, or other services. List the affected locations in the report.
 - Out of bounds: <specific boundaries.>
+- For parallel tracks, name each track’s exclusive files or subdomains, forbidden boundaries, and the owner of surrounding callers, fixtures, and generated outputs. Verify against the shared contract or stubs while sibling tracks are pending.
 
 ## Business Risk
 
@@ -44,3 +46,25 @@ Read the `AGENTS.md` files at the repository root and in <target directory> firs
 - <Verified facts with sources and relevant project, session, and environment IDs.>
 - <Recon hypotheses in priority order with reasons. The executor can add or remove them. Omit hypotheses when the user requests independent investigation.>
 - <Access methods and tools already verified.>
+
+---
+
+## Resume / Repair Increment Template (RESUME)
+
+Keep the increment short. The original contract still applies.
+
+### Problem and Existing-Behavior Invariants
+
+- Failure scenario: <triggering input or sequence and the current consequence>.
+- Existing behavior to preserve: <supported inputs, fast paths, compatibility, or metric semantics that must survive the repair>.
+- For shared data structures, policy filters, state, or callbacks, inventory all consumers and reverse paths such as cleanup, rollback, and invalidation. Check how the repair affects them.
+
+### Code Scope
+
+- Allowed scope: <affected modules and entry points, adjacent branches with the same root cause, and where the code belongs under repository rules>.
+- Out of bounds: <shared packages, unrelated paths, or behavior outside the repair>.
+
+### Change Logic
+
+- State the intended mechanism and state semantics. Verify implementation details before prescribing signatures, fields, conditions, or code snippets.
+- Before editing, verify actual types, supported inputs, side effects, and dependency behavior. If reuse would change an existing behavior or violate a layer boundary, isolate the repair within the agreed scope. Escalate when the mechanism or acceptance criteria must change.

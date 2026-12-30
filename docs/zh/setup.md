@@ -29,7 +29,7 @@
 | `LEAD_CLI` / `LEAD_MODEL` | 覆盖本次记账与异构评审识别的当前主会话宿主与模型 | 从会话环境自动识别，回退 `agent-lead.json` |
 | `TIMEOUT` | 单次派发超时（秒） | 配置 `timeout` 或 1800 |
 | `DELEGATE_WRITABLE` | 派发时长期放行的可写目录（可改配在 `agent-lead.json` 的 `writable_dirs`） | 无 |
-| `NUDGE_THRESHOLD` | 委派提醒阈值（连续只读次数） | 25 |
+| `NUDGE_THRESHOLD` | 委派提醒阈值（连续只读次数），达到两倍阈值时升级 | 25 |
 | `RSTACK_HOME` | 私有根目录：配置、复盘产物、运行日志 | `~/.rstack` |
 | `RSTACK_RULES` | 守卫规则文件 | `$RSTACK_HOME/config/guard_rules.json`，没有就用内置示例 |
 | `AGENT_RETRO_DIR` | 复盘记录目录 | `$RSTACK_HOME/agent-retro` |
@@ -52,6 +52,8 @@
 | `scan.py` / `turn.py` / `ledger.py` / `timing.py` 读会话 | ✅ `ag:`（排除 `nesting_depth > 0` 子代理与派发会话） | ✅ `cx:`（区分交互主会话与无头派发） | ✅ `cl:` |
 | `replay.py` 回放 | ✅ | ✅ | ✅ |
 | hooks（守卫、委派提醒） | ✅ `run_command` 守卫、`PostToolUse` 计数 + `PreInvocation` 注入提醒 | ✅ `hooks.json` 实时运行 `PreToolUse` 命令守卫；只读计数口径供 `timing.py`/`scan.py` 共用 | ✅ 实时执行 |
+
+代码盲审使用 `REVIEW_BASE=<ref>`，默认走高推理档的 Codex `astra`。方案评审和独立评估默认使用 agy `gemini-4-carbon-medium`，Lead 为 agy 时改用高推理档的 Codex `astra`。
 
 三端发起的回放都由 Codex 执行。Codex 方案评审和代码审查使用只读沙箱并关闭审批。Codex 侦察与独立评估（`STAGE=评估`）用 `workspace-write` 沙箱将产物写入指定的 run 目录，任务对仓库文件只读。Antigravity 的只读任务走默认自动审批，结束后比对工作区。Claude Code 的只读任务禁用编辑工具并拒绝权限请求。
 

@@ -118,6 +118,8 @@ def iter_main_sessions(since_ts, until_ts, agy_extra=None, retro_cuts=None, *, w
         src = "cl:" + os.path.basename(p)[:8]
         ev, model, first_user, skip = [], "claude", "", False
         for line_no, d in _json_lines(p):
+            if d.get("forkedFrom"):
+                continue
             if d.get("type") == "user" and d.get("entrypoint") == "sdk-cli":
                 skip = True
                 break
@@ -268,8 +270,7 @@ FANOUT_STAGE = {"结论": "recon", "代码": "exec"}
 
 def _dispatch_invocations(cmd):
     """Parse dispatches recognized by the hook, without evaluating shell expansions."""
-    cmd = nudge.HEREDOC.sub("<<HEREDOC", cmd)
-    for match in nudge.DISPATCH.finditer(cmd):
+    for cmd, match in nudge.dispatch_sites(cmd):
         env, args = {}, []
         try:
             prefix = shlex.split(match.group().lstrip(";&|("))[:-1]
@@ -295,7 +296,7 @@ def _dispatch_invocations(cmd):
 
         stage = env.get("STAGE")
         deliver = args[2] if len(args) >= 3 else None
-        if env.get("REVIEW"):
+        if "REVIEW_BASE" in env or "REVIEW" in env:
             kind = None
         elif stage:
             kind = DISPATCH_DELIVER.get(stage)
@@ -333,9 +334,8 @@ def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
         for i, (x, name, inp, turn, step_model) in enumerate(ev):
             k = nudge.kind(name, inp)
             cmds = nudge.extract_commands(name, inp)
-            disp_cmds = [c for c in cmds if nudge.is_dispatch(c)]
-            if k == "reset" and disp_cmds:
-                invocations = [call for cmd in disp_cmds for call in _dispatch_invocations(cmd)]
+            invocations = [call for cmd in cmds for call in _dispatch_invocations(cmd)]
+            if name in nudge.DELEGATE_TOOLS or invocations:
                 stages = {FANOUT_STAGE[kind] for kind, _, _ in invocations if kind}
                 batches[turn].update(stages)
                 batches[turn]["all"] += 1
@@ -343,7 +343,7 @@ def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
                 disp_cnt += 1
                 o = None
                 for kind, env, args in invocations:
-                    if not kind or len(args) != 4 or any(env.get(k) for k in ("RESUME", "TASK", "REVIEW")):
+                    if not kind or len(args) != 4 or any(env.get(k) for k in ("RESUME", "TASK")):
                         continue
                     result = outcome(idx, bytask, args[3], dt.datetime.fromtimestamp(x))
                     if result is None:

@@ -35,11 +35,11 @@ Together they form a feedback loop: `agent-lead` logs every delegation and revie
 
 ### agent-lead — Delegation by brief and cross-model review
 
-<p align="center"><img src="docs/agent-lead.svg" alt="agent-lead workflow showing a lead session, background dispatch for recon, implementation and review, cross-model design review, logging, and the seven sections of a brief" width="100%"></p>
+<p align="center"><img src="docs/agent-lead.svg" alt="agent-lead workflow showing a lead session, recon, implementation, requirement verification, whole-diff blind review, cross-model design review, and ledger tracking" width="100%"></p>
 
 - **Any main session can lead.** Antigravity (agy), Codex, or Claude Code can run the workflow. Private `agent-lead.json` sets model references and routing per stage.
 - **Delegate to reduce cache reads.** Cache reads get more expensive as context and turn count grow. Offload file reading and debugging.
-- **The Lead owns decisions.** Recon precedes decisions, then implementation and review. Complex designs get cross-model review before approval. For a blind second opinion, send raw inputs via independent evaluation (`STAGE=评估`). The Lead adjudicates findings. See the [setup guide](docs/setup.md#supported-harnesses) for routing.
+- **The Lead owns decisions.** Recon precedes decisions, then implementation and Lead requirement verification. Risky changes get a brief-free whole-diff review after verification, using `REVIEW_BASE=<ref>`. Complex designs get cross-model review before approval. For a blind second opinion, send raw inputs via independent evaluation (`STAGE=评估`). The Lead adjudicates findings. See the [setup guide](docs/setup.md#supported-harnesses) for routing.
 - **Brief gaps drive most rework.** Use seven sections with fixed meanings. Record unverified rules as assumptions to check. Each round goes in the ledger for comparisons by Lead and executor model.
 
 See [DESIGN.md](skills/agent-lead/DESIGN.md) for design trade-offs.

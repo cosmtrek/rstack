@@ -23,21 +23,79 @@ SKIP = {
     "update_plan", "request_user_input",
 }
 SHELL_TOOLS = {"Bash", "run_command", "exec", "exec_command", "shell", "shell_command", "bash", "local_shell_call"}
+DELEGATE_TOOLS = {"mcp_t3-code_delegate_task", "mcp__t3-code__delegate_task", "delegate_task"}
 RSTACK_HOME = os.path.expanduser(os.environ.get("RSTACK_HOME") or "~/.rstack")
 STATE = os.path.expanduser(os.environ.get("NUDGE_STATE") or os.path.join(RSTACK_HOME, "state", "hooks", "nudge"))
 LOG = os.path.join(RSTACK_HOME, "state", "hooks", "hits.jsonl")
 # dispatch.sh 出现在命令执行位置才算派发：行首或 ; & | ( 之后，可带 VAR=值 / env / timeout N / bash / sh / exec / nohup 前缀，
 # 路径可加引号（"$DG/dispatch.sh"）。cat / sed / grep 等把它当参数的不算。
-DISPATCH = re.compile(
+COMMAND_PREFIX = (
     r"""(?:^|[;&|(])\s*(?:(?:env\s+)?(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+)*)"""
-    r"""(?:(?:timeout\s+\S+|bash|sh|exec|nohup|time)\s+)*["']?[^\s;&|"'<>]*dispatch\.sh["']?(?=$|[\s;&|)])""", re.M)
+    r"""(?:(?:timeout\s+\S+|bash|sh|exec|nohup|time)\s+)*"""
+)
+DISPATCH = re.compile(
+    COMMAND_PREFIX + r"""["']?[^\s;&|"'<>]*dispatch\.sh["']?(?=$|[\s;&|)])""", re.M)
+QUOTED = r"""'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[^\n]"""
+DISPATCH_SEARCH = re.compile(
+    rf"(?P<dispatch>{DISPATCH.pattern})|{QUOTED}|(?<![^\s;&|(])#[^\n]*", re.M)
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?\n.*?^\s*\2\s*$", re.S | re.M)
 CODEX_CMD = re.compile(r'\b(?:cmd|command)"?\s*:\s*("(?:[^"\\]|\\.)*")')
 
 
+def _double_quoted_substitutions(quoted):
+    """Extract executable $(...) bodies from a double-quoted shell token."""
+    body = quoted[1:-1] if len(quoted) >= 2 and quoted[0] == quoted[-1] == '"' else quoted
+    i, n = 0, len(body)
+    while i < n:
+        if body[i] == "\\":
+            i += 2
+            continue
+        if body.startswith("$(", i) and not body.startswith("$((", i):
+            start = i + 2
+            i, depth, in_sq, in_dq = start, 1, False, False
+            while i < n and depth > 0:
+                ch = body[i]
+                if in_sq:
+                    if ch == "'":
+                        in_sq = False
+                elif in_dq:
+                    if ch == "\\":
+                        i += 1
+                    elif ch == '"':
+                        in_dq = False
+                else:
+                    if ch == "\\":
+                        i += 1
+                    elif ch == "'":
+                        in_sq = True
+                    elif ch == '"':
+                        in_dq = True
+                    elif ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                i += 1
+            if depth == 0:
+                yield body[start:i - 1]
+            continue
+        i += 1
+
+
+def dispatch_sites(cmd):
+    """Yield shell command positions that invoke dispatch.sh."""
+    if not isinstance(cmd, str):
+        return
+    cmd = HEREDOC.sub("<<HEREDOC", cmd)
+    for match in DISPATCH_SEARCH.finditer(cmd):
+        if match.lastgroup == "dispatch":
+            yield cmd, match
+        elif match.group().startswith('"') and "$(" in match.group():
+            for inner in _double_quoted_substitutions(match.group()):
+                yield from dispatch_sites(inner)
+
+
 def is_dispatch(cmd):
-    """命令里是否真的执行了 dispatch.sh（heredoc 正文不算）。timing.py / scan.py 复用它。"""
-    return isinstance(cmd, str) and bool(DISPATCH.search(HEREDOC.sub("<<HEREDOC", cmd)))
+    return next(dispatch_sites(cmd), None) is not None
 
 
 def extract_commands(name, inp):
@@ -67,11 +125,18 @@ def extract_commands(name, inp):
 MSG = ("[委派提醒] 本会话从上次派发或写操作以来已连续 {n} 次只读调用。"
        "按全局约定「读得多、改得多的活派出去」重新判断一次：剩下的取证还要读很多，就按约定的委派方式派出去"
        "（含 ≥2 个独立切面时默认同回合拆 2～4 路并发侦察）；几步内能收尾就继续。不用回复这条提醒。")
+MSG_HIGH = ("[委派提醒·升级] 本会话已连续 {n} 次只读调用且未派发，主会话继续深读的上下文成本极高。"
+            "除非明确只需最后 2～3 步收尾或属不可派发场景（如纯多模态/网页检索/无代码仓操作），否则立刻停止继续翻查，按全局委派约定把剩余取证拆成 1～4 路并发派出去。"
+            "不用回复这条提醒。")
+
+
+def _message(n):
+    return (MSG_HIGH if n >= THRESHOLD * 2 else MSG).format(n=n)
 
 
 def kind(name, inp):
     cmds = extract_commands(name, inp)
-    if any(is_dispatch(c) for c in cmds):  # 派发了（agent-lead 的 dispatch 脚本），清零
+    if name in DELEGATE_TOOLS or any(is_dispatch(c) for c in cmds):
         return "reset"
     s = json.dumps(inp, ensure_ascii=False) if not isinstance(inp, str) else inp
     if name in WRITE or any(re.search(r"\bgit\s+(commit|push)\b", c) for c in cmds) or (not cmds and re.search(r"\bgit\s+(commit|push)\b", s)):
@@ -84,7 +149,8 @@ def kind(name, inp):
 def _read_state(path):
     """返回 (count, nudged_bucket)。兼容旧的单整数格式。"""
     try:
-        raw = open(path, encoding="utf-8").read().strip()
+        with open(path, encoding="utf-8") as f:
+            raw = f.read().strip()
         if "," in raw:
             a, b = raw.split(",", 1)
             return int(a), int(b)
@@ -126,7 +192,7 @@ def _main_agy(d, selftest=False):
             if not selftest:
                 _log_hit(sid, n, host="agy")
             print(json.dumps({
-                "injectSteps": [{"systemMessage": {"systemMessage": MSG.format(n=n)}}]
+                "injectSteps": [{"systemMessage": {"systemMessage": _message(n)}}]
             }, ensure_ascii=False))
             return
         print("{}")
@@ -147,7 +213,12 @@ def _main_agy(d, selftest=False):
 
 def main(selftest=False):
     d = json.load(sys.stdin)
-    if "conversationId" in d or isinstance(d.get("toolCall"), dict):
+    is_agy = "conversationId" in d or isinstance(d.get("toolCall"), dict)
+    if os.environ.get("RSTACK_DISPATCHED") == "1":
+        if is_agy:
+            print("{}")
+        return
+    if is_agy:
         _main_agy(d, selftest=selftest)
         return
     if d.get("agent_id"):  # 子代理不提醒
@@ -166,7 +237,7 @@ def main(selftest=False):
     _write_state(path, n, n // THRESHOLD)
     if n and n % THRESHOLD == 0:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                 "additionalContext": MSG.format(n=n)}}, ensure_ascii=False))
+                                                 "additionalContext": _message(n)}}, ensure_ascii=False))
         if not selftest:
             _log_hit(sid, n)
 

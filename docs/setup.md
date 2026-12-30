@@ -28,7 +28,7 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | `LEAD_CLI` / `LEAD_MODEL` | Override the Lead harness and model for logging and cross-model review | Detected from the session, falling back to `agent-lead.json` |
 | `TIMEOUT` | Dispatch timeout in seconds | Configured `timeout` or 1800 |
 | `DELEGATE_WRITABLE` | Additional writable directories for delegation (also configurable via `writable_dirs`) | None |
-| `NUDGE_THRESHOLD` | Consecutive read-only calls before a nudge | 25 |
+| `NUDGE_THRESHOLD` | Consecutive read-only calls before a nudge. Escalation starts at twice this threshold | 25 |
 | `RSTACK_HOME` | Private root for config, retrospectives, and logs | `~/.rstack` |
 | `RSTACK_RULES` | Guard rules file | `$RSTACK_HOME/config/guard_rules.json`, or built-in examples |
 | `AGENT_RETRO_DIR` | Retrospective directory | `$RSTACK_HOME/agent-retro` |
@@ -51,6 +51,8 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | Session reads by `scan.py`, `turn.py`, `ledger.py`, and `timing.py` | `ag:` (excludes delegated runs and subagents with `nesting_depth > 0`) | `cx:` (separates interactive and headless runs) | `cl:` |
 | `replay.py` | Yes | Yes | Yes |
 | Guard and delegation nudge hooks | `run_command` guard, `PostToolUse` counting, and `PreInvocation` nudges | `PreToolUse` `Bash` guard via `hooks.json`; shared read-only classification for `timing.py` and `scan.py` | Run live |
+
+Code review uses `REVIEW_BASE=<ref>` and defaults to Codex `astra` at high effort. Design review and independent evaluation use agy `gemini-4-carbon-medium` by default, or Codex `astra` at high effort when the Lead is agy.
 
 Codex executes replays from all three harnesses. For design and code review, Codex enforces a read-only sandbox with approvals disabled. Codex recon and independent evaluation (`STAGE=评估`) use a `workspace-write` sandbox to save artifacts in the assigned run directory. The task keeps repository files read-only. Antigravity handles read-only tasks through its default automatic approval flow and a post-run workspace comparison. Claude Code disables editing tools and refuses permission prompts for these tasks.
 

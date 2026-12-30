@@ -116,19 +116,20 @@ def agent_lead(lang):
     s = SVG(1000, 650, tr('agent-lead：主会话当 Lead，契约派发与异构评审', 'agent-lead: Delegation by brief and cross-model review'), x_scale=1.18 if lang == "en" else 1)
     # 左侧入口
     s.box(40, 78, 140, 42, tr('新任务', 'New task'), style="plain")
-    s.box(40, 196, 140, 72, tr('读多了提醒', 'Read-only nudge'), [tr('连续 25 次只读', '25 read-only calls'), tr('hook 或自检兜底', 'Hook or self-check')], style="plain")
+    s.box(40, 196, 140, 72, tr('读多了提醒', 'Read-only nudge'), [tr('连读 25 次提醒', 'Nudge at 25 reads'), tr('50 次起升级', 'Escalate from 50')], style="plain")
     # 主会话 Lead
     s.group(200, 44, 760, 112, tr('主会话（Lead：agy / Codex / Claude Code）· 想清楚', 'Lead session (agy / Codex / Claude Code) · Plan and decide'))
-    W, H, Y = 166, 66, 68
-    xs = [216, 404, 600, 780]
-    s.box(xs[0], Y, W, H, tr('判断', 'Decide'), [tr('派不派、派哪一步', 'Whether and what to delegate')], num="01")
-    s.box(xs[1], Y, W, H, tr('写契约', 'Write brief'), [tr('几行到十几行，只写任务本身', 'A few lines on the task itself')], num="02")
-    s.box(xs[2], Y, W, H, tr('复核', 'Verify'), [tr('先读契约缺口，抽查证据', 'Check brief gaps and evidence')], num="04")
-    s.box(xs[3], Y, W, H, tr('拍板 · 交付', 'Deliver'), [tr('取舍和用户定，对外写我做', 'Agree trade-offs, own writes')], num="05")
-    # 执行者：默认 codex 侦察施工审查，异构模型族做方案评审
-    s.group(200, 188, 760, 104, tr('执行与独立视角 · 看清楚', 'Execution and independent review'), GRAY)
-    s.box(404, 212, 322, 62, tr('侦察 · 施工 · 审查', 'Recon · Implementation · Review'), [tr('dispatch.sh 后台派发（默认 codex）；审查只读', 'dispatch.sh · default: codex · read-only review')], num="03")
-    s.box(764, 212, 182, 62, tr('方案评审 · 独立评估', 'Design review · Eval'), [tr('自动选与 Lead 异构的模型族', "Pick another model family")], tsize=14)
+    W, H, Y = 132, 66, 68
+    xs = [216, 365, 514, 663, 812]
+    s.box(xs[0], Y, W, H, tr('判断', 'Decide'), [tr('派不派、派哪一步', 'What to delegate')], num="01")
+    s.box(xs[1], Y, W, H, tr('写契约', 'Write brief'), [tr('目标、边界与验收', 'Goals and scope')], num="02")
+    s.box(xs[2], Y, W, H, tr('需求核验', 'Verify'), [tr('范围 · 衔接 · 验收', 'Scope & logs')], num="04", tsize=12.5)
+    s.box(xs[3], Y, W, H, tr('整单盲审', 'Blind review'), [tr('按风险派发', 'Risk-based diff')], num="05", tsize=12.5)
+    s.box(xs[4], Y, W, H, tr('裁决 · 交付', 'Adjudicate'), [tr('核实意见并交付', 'Resolve & deliver')], num="06")
+    # 执行与独立视角
+    s.group(200, 188, 760, 104, tr('执行与独立视角', 'Execution and independent review'), GRAY)
+    s.box(365, 212, 281, 62, tr('侦察 · 施工', 'Recon · Implementation'), [tr('dispatch.sh 后台派发（默认 Codex）', 'dispatch.sh · default: Codex')], num="03")
+    s.box(764, 212, 182, 62, tr('盲审 · 评审 · 评估', 'Review · Design · Eval'), [tr('高档只读 · 异构模型族', 'High-effort · cross-family')], tsize=13.5)
     # 自迭代
     s.group(200, 324, 760, 112, tr('自迭代 · 越用越准', 'Iteration · Improve with use'), GRAY,
             label_offset=144 if lang == "en" else 12)
@@ -137,15 +138,16 @@ def agent_lead(lang):
     s.box(720, 350, 216, 66, tr('记账', 'Record'), [tr('自动记 Lead，note 记结论归因', 'Auto-log Lead. note: verdict and cause')], style="plain")
 
     s.arrow([(180, 99), (214, 99)])
-    s.arrow([(382, 101), (402, 101)])
-    s.arrow([(766, 101), (778, 101)])
+    s.arrow([(348, 101), (363, 101)])
+    s.arrow([(646, 101), (661, 101)])
+    s.arrow([(795, 101), (810, 101)])
     s.arrow([(180, 232), (196, 232), (196, 120), (214, 120)], GRAY, dashed=True, label=tr('提醒', 'Nudge'), lpos=(196, 176))
-    s.arrow([(487, 134), (487, 210)], label=tr('契约', 'Brief'), lpos=(487, 172))
-    s.arrow([(680, 212), (680, 136)], label=tr('结论 / 代码', 'Findings / code'), lpos=(680, 172))
+    s.arrow([(430, 134), (430, 210)], label=tr('契约', 'Brief'), lpos=(430, 172))
+    s.arrow([(580, 212), (580, 136)], label=tr('结论 / 代码', 'Findings / code'), lpos=(580, 172))
     s.arrow([(330, 350), (330, 136)], GRAY, dashed=True, label=tr('改进', 'Improve'), lpos=(330, 306))
-    s.arrow([(800, 134), (800, 210)], label=tr('方案 / 输入', 'Design / input'), lpos=(800, 172))
-    s.arrow([(900, 212), (900, 136)], label=tr('意见 · 我裁决', 'Feedback'), lpos=(900, 172))
-    s.arrow([(744, 134), (744, 348)], GRAY, label=tr('每轮', 'Each round'), lpos=(744, 306))
+    s.arrow([(790, 134), (790, 210)], label=tr('基线 / 方案', 'Diff / design'), lpos=(790, 172))
+    s.arrow([(880, 212), (880, 136)], label=tr('意见 · 裁决', 'Feedback'), lpos=(880, 172))
+    s.arrow([(736, 134), (736, 348)], GRAY, label=tr('每轮', 'Each round'), lpos=(736, 306))
     s.arrow([(720, 383), (686, 383)], GRAY)
     s.arrow([(468, 383), (434, 383)], GRAY)
 
@@ -366,7 +368,7 @@ def rstack_overview(lang):
     assets = [
         (tr('全局约定 AGENTS.md', 'Global rules in AGENTS.md'), [tr('统一委派判断与红线（三端软链同源）', 'Shared delegation rules via symlinks')], "plain"),
         (tr('三套技能与封装脚本', 'Three skills and their scripts'), ["dispatch.sh · scan.py · rstack-memory"], "plain"),
-        (tr('守卫与提醒 Hooks', 'Guard hooks and nudges'), [tr('高危命令拦截 · 连读 25 次委派提醒', 'Guard risky commands · nudge after 25 reads')], "plain"),
+        (tr('守卫与提醒 Hooks', 'Guard hooks and nudges'), [tr('高危命令拦截 · 连读 25 次提醒、50 次升级', 'Guard commands · nudge at 25 / 50 reads')], "plain"),
         (tr('私有目录 $RSTACK_HOME', 'Private $RSTACK_HOME'), [tr('模型路由配置 · 派发台账 · 私有记忆库', 'Model routing · ledger · private memory')], "record"),
     ]
     for i, (t, lines, st) in enumerate(assets):
@@ -385,7 +387,7 @@ def rstack_overview(lang):
             slogan=tr('主会话想清楚，执行者看清楚', 'Lead plans, executor gathers evidence'),
             cards=[
                 (tr('七栏契约 · 后台派发', 'Seven-section brief · Background dispatch'), [tr('主会话定硬不变量与取舍；dispatch.sh', 'Lead sets invariants and trade-offs. dispatch.sh'), tr('采快照、拼信封红线，后台派独立会话执行', 'captures the baseline and rules, then launches a session.')]),
-                (tr('异构评审 · 评估 · 审查', 'Cross-model review · Eval'), [tr('拍板前异构评方案或盲评取第二视角，交付前', 'Cross-model design review or blind eval, then'), tr('只读独立审查；主管逐条裁决并亮出驳回', 'read-only code review; Lead rules on each finding.')]),
+                (tr('需求核验 · 整单盲审', 'Requirement verification · Blind review'), [tr('主管核对需求、硬不变量与验收结果', 'Lead checks requirements, invariants and test evidence.'), tr('高风险改动派整单盲审，主管裁决意见', 'Risky changes get whole-diff review and adjudication.')]),
                 (tr('默认记账 · 按 Lead 归因', 'Default ledger · Results by Lead'), [tr('自动记当前 Lead 与执行模型，复核记一次', 'Log Lead and executor models. At verification, record'), tr('通过、手修与契约缺口（scope / fact…）', 'first pass, manual fixes and gaps (scope, fact, etc.).')]),
             ],
             foot=tr('目标：外移约 80% 取证与执行验证的缓存读开销', 'Target: offload ~80% of evidence and test cache reads'),

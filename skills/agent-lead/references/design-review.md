@@ -6,6 +6,8 @@
 - Focus on hidden assumptions, boundary inputs, failures and retries, concurrency, migration and rollback, permissions, growth, consistency across entry points and clients, and hard-to-reverse decisions about data structures, protocols, APIs, and storage. Flag simpler or lower-risk options and explain their trade-offs. Check for missing goals, unnecessary work, and verifiable acceptance criteria.
 - Put concerns without a concrete consequence under “Suspicions.” Skip wording and style preferences.
 
+- When reading configuration files, environment variables, or API responses that may contain secrets, tokens, or other sensitive data, extract only allowlisted fields or redact sensitive values inside the command before printing. Never print the full raw configuration to stdout. Tool output is recorded in the run trace.
+
 ## Report
 
 Write the report in the same language as the brief (e.g., Chinese if the brief is in Chinese, English if in English).

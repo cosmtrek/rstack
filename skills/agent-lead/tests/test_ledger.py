@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -254,6 +255,103 @@ class RetroWindow(unittest.TestCase):
                                  (None, "topic-a", second_req or None, "workdir"))
 
 
+class LedgerFailureAccounting(Home):
+    def test_startup_failure_does_not_mark_a_build_as_reviewed(self):
+        rows = [rec("20261202-100000-build", "build", origin="me"),
+                rec("20261202-110000-review", "build", stage="审查", verdict=None,
+                    exit=127, exit_type="startup_failure")]
+        window = RetroWindow.W1
+        for has_artifact in (False, True):
+            if has_artifact:
+                run = self.run_dir(rows[1]["run"])
+                (run / "final.md").write_text("Review findings")
+            report = RetroWindow().report(rows, window)
+            self.assertIn("施工·审查过" if has_artifact else "施工", report["by_stage"])
+            self.assertIn(rows[1]["run"], report["unscored"])
+            out = io.StringIO()
+            with patch.object(ledger, "load", return_value=rows), redirect_stdout(out):
+                ledger.cmd_stats(SimpleNamespace(since=window[0], by_model=False))
+            self.assertEqual("审查过" in out.getvalue(), has_artifact)
+
+    def test_retro_includes_dispatch_timeouts_without_run_artifacts(self):
+        rows = [rec("20261202-100000-legacy", "legacy", exit=124),
+                rec("20261202-110000-typed", "typed", exit_type="timeout")]
+        since, until = map(ledger.parse_since_ts, RetroWindow.W1)
+        with patch.object(ledger, "load", return_value=rows), \
+                patch.object(ledger, "main_session_tokens", return_value=ZERO_TOKENS):
+            efficiency = ledger.retro_report(since, until)["efficiency"]
+        self.assertEqual(efficiency["env_failures"], 2)
+        self.assertEqual(list(self.runs.iterdir()), [])
+
+    def test_command_failures_require_diagnostics_and_include_dispatch_timeout(self):
+        run = self.run_dir("20261202-100000-timeout", exit=124)
+        samples = [
+            (1, '  287\tcode: "AUTH_REQUIRED",'),
+            (1, "  452\tnoSpaceAccess={noSpaceAccess}"),
+            (2, "历史说明：完整构建遇到 EACCES；最终像素截图尚未核验。"),
+            (1, '\treturn nil, errors.New("test JWKS fetch timed out")'),
+            (128, "  ok: cli_missing_json (wait timed out) -> null\nfatal: bad revision"),
+            (0, "curl: (28) Connection timed out after 7001 milliseconds"),
+            (28, "curl: (28) Connection timed out after 7001 milliseconds"),
+            (2, "error: cannot lock ref: Read-only file system"),
+            (4, '{\n  "status": "error",\n  "error": {"message": "Request timed out"}\n}'),
+            (124, ""),
+        ]
+        (run / "events.jsonl").write_text("".join(json.dumps({
+            "type": "item.completed", "item": {"type": "command_execution", "exit_code": rc,
+                                               "aggregated_output": output},
+        }) + "\n" for rc, output in samples))
+        self.assertEqual([bool(ledger.command_env_error({"exit_code": rc, "aggregated_output": output}))
+                          for rc, output in samples[:5]], [False] * 5)
+        events = ledger.run_events(run.name)
+        self.assertEqual((events["cmds"], events["fail"], events["env"]), (10, 9, 5))
+        (run / "events.jsonl").unlink()
+        self.assertEqual(ledger.run_events(run.name)["env"], 1)
+        (run / "meta").unlink()
+        for record in ({"exit": 124}, {"exit_type": "timeout"}):
+            self.assertEqual(ledger.run_events(run.name, record=record)["env"], 1)
+
+    def test_parent_review_supersedes_only_linked_children_and_later_success_covers_startup(self):
+        parent = rec("20261202-100000-parent", "parent")
+        child = rec("20261202-101000-child", "child", verdict=None,
+                    parent_run=parent["run"], parent_task="parent")
+        grandchild = rec("20261202-101100-grandchild", "grandchild", verdict=None,
+                         parent_run=child["run"], parent_task="child")
+        detached = rec("20261202-101200-detached", "detached", verdict=None,
+                       parent_run=parent["run"], parent_task="another-task")
+        good = rec("20261202-110000-good", "rerun", exit=0, secs=617)
+        failed = rec("20261202-110009-failed", "rerun", verdict=None, exit=1, secs=1)
+        failed_dir = self.run_dir(failed["run"])
+        (failed_dir / "stderr.log").write_text("Error: thread already has an active writer")
+        lone = rec("20261202-120000-lone", "lone", verdict=None, exit=127, exit_type="startup_failure")
+        rows = [parent, child, grandchild, detached, failed, good, lone]
+        window = RetroWindow.W1
+        self.assertEqual(RetroWindow().report(rows, window)["unscored"], ["detached", "lone"])
+        out = io.StringIO()
+        with patch.object(ledger, "load", return_value=rows), redirect_stdout(out):
+            ledger.cmd_stats(SimpleNamespace(since=window[0], by_model=False))
+        self.assertIn("未复核记账：detached, lone", out.getvalue())
+        parent["verdict"] = None
+        (failed_dir / "final.md").write_text("有实际产物")
+        self.assertEqual(RetroWindow().report(rows, window)["unscored"],
+                         ["parent", "child", "grandchild", "detached", "rerun", "lone"])
+
+    def test_scored_checks_coverage_without_weakening_strict_mode(self):
+        parent = rec("20261202-100000-parent", "parent")
+        child = rec("20261202-101000-child", "child", verdict=None,
+                    parent_run=parent["run"], parent_task="parent")
+        good = rec("20261202-110000-good", "retry", exit=0, secs=60)
+        startup = rec("20261202-110010-startup", "retry", verdict=None, exit=127,
+                      exit_type="startup_failure")
+        with patch.object(ledger, "load", return_value=[parent, child, good, startup]):
+            for run in (child, startup):
+                ledger.cmd_scored(SimpleNamespace(run=run["run"]))
+                with self.assertRaisesRegex(SystemExit, "^3$"), patch.object(sys, "stderr", io.StringIO()):
+                    ledger.cmd_scored(SimpleNamespace(run=run["run"], strict=True))
+
+
+
+
 class TimingFanout(Home):
     def write_transcript(self, path, rows):
         path.parent.mkdir(parents=True)
@@ -334,6 +432,15 @@ class TimingFanout(Home):
         self.assertEqual([(d["kind"], d["tid"]) for d in res["dispatches"]],
                          [("结论", "recon label"), ("代码", "build label")])
 
+    def test_review_markers_do_not_count_as_build_fanout(self):
+        for marker, value in (("REVIEW_BASE", "origin/main"), ("REVIEW", "old task")):
+            with self.subTest(marker=marker):
+                command = f'{marker}="{value}" dispatch.sh . brief.md 代码 build'
+                invocation, = timing._dispatch_invocations(command)
+                self.assertEqual(invocation, (None, {marker: value}, [".", "brief.md", "代码", "build"]))
+
+
+
     def test_agy_fanout_uses_model_at_each_planning_step(self):
         recon = {"name": "run_command", "args": {"CommandLine": "dispatch.sh . brief.md 结论 sample"}}
         rows = [dict(type="PLANNER_RESPONSE", step_index=i, created_at=f"2026-12-02T10:00:0{i}Z",
@@ -388,7 +495,7 @@ class TimingFanout(Home):
 
 class DispatchTaskId(Home):
     def dispatch(self, label, task=None):
-        env = {k: v for k, v in os.environ.items() if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "STAGE")}
+        env = {k: v for k, v in os.environ.items() if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "REVIEW_BASE", "STAGE")}
         env["RSTACK_HOME"] = str(self.home)
         if task:
             env["TASK"] = task
@@ -423,7 +530,7 @@ class NoteScoring(Home):
                               capture_output=True, text=True, timeout=30)
 
     def dispatch(self, **extra):
-        env = {k: v for k, v in os.environ.items() if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "STAGE")}
+        env = {k: v for k, v in os.environ.items() if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "REVIEW_BASE", "STAGE")}
         env.update(RSTACK_HOME=str(self.home), **extra)
         missing = str(self.home / "no-such-brief.md")
         args = ["-", missing] if "RESUME" in extra else [str(self.home), missing, "代码", "login"]
@@ -474,6 +581,67 @@ class NoteScoring(Home):
             self.assertIn("brief 不存在", self.dispatch(**extra).stderr, extra)
 
 
+    def test_review_missed_only_backfill_and_stats_for_both_review_types(self):
+        legacy = self.run_dir("20261201-110000-codex-legacy-review", task="20261201-login", stage="审查")
+        review = self.run_dir("20261201-120000-codex-blind-review", task="20261201-blind", stage="审查",
+                              review_base_ref="HEAD", review_base_sha="a" * 40)
+        for run in (legacy, review):
+            ledger.cmd_auto(SimpleNamespace(run=str(run)))
+            before = ledger.find(str(run))
+            result = self.cli("note", str(run), "--missed", "3")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("--verdict", result.stderr)
+            self.assertEqual(ledger.find(str(run)), before)
+            result = self.cli("note", str(run), "--verdict", "partial", "--level", "高", "--task", "审查说明",
+                              "--comment", "原评定", "--accepted", "2", "--rejected", "1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("[--missed <N>]", self.cli("note-cmd", str(run)).stdout)
+
+        before = ledger.find(str(review))
+        backfill = self.cli("note", str(review), "--missed", "3")
+        self.assertEqual(backfill.returncode, 0, backfill.stderr)
+        self.assertEqual(ledger.find(str(review)), dict(before, missed=3))
+        backfill = self.cli("note", str(review), "--missed", "4", "--comment", "终审发现")
+        self.assertEqual(backfill.returncode, 0, backfill.stderr)
+        self.assertEqual(ledger.find(str(review)), dict(before, missed=4, comment="原评定；终审发现"))
+
+        ledger.cmd_note(note_args(self.run))
+        stats = self.cli("stats", "--since", "2026-12-01")
+        self.assertEqual(stats.returncode, 0, stats.stderr)
+        self.assertIn("施工 · 审查过：任务 1", stats.stdout)
+        self.assertIn("2 轮，有采纳的 2 轮", stats.stdout)
+        self.assertIn("漏报 4", stats.stdout)
+
+        design = self.run_dir("20261201-130000-codex-design", task="design", stage="评审")
+        ledger.cmd_auto(SimpleNamespace(run=str(design)))
+        ledger.cmd_note(note_args(design))
+        result = self.cli("note", str(design), "--missed", "0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(ledger.find(str(design))["missed"], 0)
+
+    def test_note_rejects_wrong_stage_and_negative_review_counts_without_writing(self):
+        ledger.cmd_note(note_args(self.run))
+        review = self.run_dir("20261201-110000-codex-check-review", task="check", stage="审查")
+        ledger.cmd_auto(SimpleNamespace(run=str(review)))
+        ledger.cmd_note(note_args(review))
+        before = Path(ledger.LEDGER).read_bytes()
+        invalid = self.cli("note", str(self.run), "--missed", "1", "--comment", "保留原评定")
+        self.assertEqual(invalid.returncode, 2, invalid.stderr)
+        self.assertIn("仅审查或评审轮", invalid.stderr)
+        for key in ("accepted", "rejected", "missed"):
+            invalid = self.cli("note", str(review), "--verdict", "pass", "--level", "高",
+                               "--task", "t", "--comment", "c", f"--{key}", "-1")
+            self.assertEqual(invalid.returncode, 2, invalid.stderr)
+            self.assertIn("必须为非负整数", invalid.stderr)
+        invalid = self.cli("note", str(review), "--missed", "-1")
+        self.assertEqual(invalid.returncode, 2, invalid.stderr)
+        for other in (("--accepted", "0"), ("--gap-detail", ""), ("--hand-fixed",)):
+            invalid = self.cli("note", str(review), "--missed", "1", *other)
+            self.assertEqual(invalid.returncode, 2, invalid.stderr)
+        self.assertEqual(Path(ledger.LEDGER).read_bytes(), before)
+
+
+
 class LedgerCommands(Home):
     def test_eval_note_template_quotes_run_path(self):
         run = str(self.runs / "someone's eval")
@@ -512,10 +680,193 @@ class LedgerCommands(Home):
 class DispatchGuards(Home):
     def _clean_env(self, **extra):
         env = {k: v for k, v in os.environ.items()
-               if k not in ("RSTACK_DISPATCHED", "TASK", "RESUME", "REVIEW", "STAGE", "CLI", "MODEL", "AGENT_LEAD_CONFIG",
+               if k not in ("RSTACK_DISPATCHED", "RSTACK_PARENT_RUN", "RSTACK_PARENT_TASK",
+                            "TASK", "RESUME", "REVIEW", "REVIEW_BASE", "STAGE", "CLI", "MODEL", "EFFORT",
+                            "ALLOW_UNSCORED", "AGENT_LEAD_CONFIG",
                             "DELEGATE_MODEL_FAMILY", "REVIEW_MODEL_FAMILY", "DESIGN_REVIEW_MODEL", "EVAL_MODEL", "BACKEND")}
         env.update(RSTACK_HOME=str(self.home), **extra)
         return env
+
+    def stub_dispatch(self, name, brief_text="", backend_script="exit 0", deliver="代码", workdir=None, **extra):
+        brief = self.home / "contract.md"
+        brief.write_text(brief_text, encoding="utf-8")
+        stub = self.home / "codex"
+        stub.write_text("#!/bin/bash\n" + backend_script + "\n")
+        stub.chmod(0o755)
+        workdir = str(workdir or self.home)
+        if "REVIEW_BASE" in extra:
+            args = [workdir, name]
+        elif "RESUME" in extra:
+            args = ["-", str(brief)]
+        else:
+            args = [workdir, str(brief), deliver, name]
+        return subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), *args],
+            env=self._clean_env(CLI="codex", MODEL="default", CODEX_HOME=str(self.home),
+                                PATH=f"{self.home}:{os.environ['PATH']}", **extra),
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_git_write_contract_blocks_only_affirmative_unapproved_writes(self):
+        for i, (brief, denied) in enumerate([
+            ("执行 `git commit --no-edit`，不要执行 `git push`。", True),
+            ("必须执行 git commit/push。", True),
+            ("必须执行 git commit/push。\n<!-- allow-git-write: git commit -->", True),
+            ("不执行 git commit 但必须执行 git push。", True),
+            ("不要执行 git commit；执行 git push origin branch。", True),
+            ("只在本地 commit 合并提交，不要执行 git push。", True),
+            ("测试通过后完成 merge commit。", True),
+            ("只在暂存区留改动。禁止 git commit / git push。", False),
+            ("不执行 git commit 和 git push。\n不要 git commit。", False),
+            ("遵守编码约定：显式初始化、无 git commit / git push。", False),
+            ("1. **派前拦截 brief 与信封的 git commit / git push 冲突**", False),
+            ("保留 MERGE_HEAD 以便主会话直接 git commit --no-edit。", False),
+            ("git commit 由主会话执行。", False),
+            ("用对应 git commit 查历史差异。", False),
+            ("增加校验：当交付物为代码且 brief 正文中要求执行方执行 git commit 或 git push 时拒绝。", False),
+            ("执行 git commit。\n## 业务风险\n- 本次放行的写操作：git commit --no-edit", False),
+            ("执行 git commit。\n## 业务风险\n- 禁止 git commit。", True),
+            ("执行 git commit。\n<!-- allow-git-write: git commit -->", False),
+            ("执行 git commit。\n<!-- allow-git-write: git push -->", True),
+            ("Run git push origin topic.", True),
+            ("Do not run git commit. Then run git push.", True),
+            ("Do not run git commit or git push.", False),
+            ("git commit is owned by Lead. Git push (owned by the Lead).", False),
+            ("Run git commit.\n## Business Risk\n- Authorized writes: git commit.", False),
+            ("Run git commit.\n## Business Risk\n- Authorized writes: git push.", True),
+            ("Run git commit and git push.\n## Business Risk\n- Authorized writes: git commit.", True),
+            ("Run git commit and git push.\n## Business Risk\n- Authorized writes: git commit, git push.", False),
+            ("Run git push.\n## Business Risk\n- Authorized writes: git commit, then run git push.", True),
+            ("Run git push.\n## Scope\n- Authorized writes: git push.", True),
+            ("Run git push.\n<!-- allow-git-write: git push -->", False),
+            ("执行`git commit`。", True),
+            ("必须执行git push。", True),
+            ("执行git commit。\n## 业务风险\n- 本次放行的写操作：git commit", False),
+            ("Run mygit push, foo/git commit, not-git push.", False),
+            ("Review the examples (e.g., git push origin topic).", False),
+            ("Review instructions (like Run tests, git commit).", False),
+            ("Show how this works, for example, git commit.", False),
+            ("Show an example such as git push.", False),
+            ("Show an example (e.g., git push), run git commit.", True),
+            ("Run tests, git commit, git push.", True),
+            ("Run git commit --no-edit && git push origin topic.\n<!-- allow-git-write: git commit -->", True),
+            ("No git commit or git push.", False),
+        ]):
+            with self.subTest(brief=brief):
+                result = self.stub_dispatch(f"git-{i}", brief)
+                self.assertEqual(result.returncode, 2 if denied else 0, result.stderr)
+                self.assertEqual("请交由主会话提交或推送" in result.stderr, denied)
+        self.assertEqual(self.stub_dispatch("git-read", "执行 git commit。", deliver="结论").returncode, 0)
+
+    def test_dispatch_writable_dirs_follow_stage_and_resume_mode(self):
+        cache = self.home / "private cache"
+        cache.mkdir()
+        extra_dir = self.home / "extra"
+        extra_dir.mkdir()
+        config = self.home / "agent-lead.json"
+        config.write_text(json.dumps({"writable_dirs": [str(cache)]}))
+        args_log = self.home / "args.log"
+        stub = f"""printf '%s\\n' "$@" > {shlex.quote(str(args_log))}"""
+        workdir = self.init_review_repo()
+        (workdir / "new.txt").write_text("untracked\n")
+        recon = self.run_dir("20261201-110000-recon-base", task="recon-base", stage="侦察",
+                             deliver="结论", label="recon-base", backend="codex", thread=THREAD)
+        for stage, extra in (
+            ("施工", {}), ("评审", {"STAGE": "评审"}), ("侦察", {"STAGE": "侦察"}),
+            ("评估", {"STAGE": "评估"}), ("审查", {"REVIEW_BASE": "HEAD", "workdir": workdir}),
+            ("侦察续派", {"RESUME": recon.name}),
+        ):
+            with self.subTest(stage=stage):
+                result = self.stub_dispatch(stage, backend_script=stub,
+                                            deliver="代码" if stage == "施工" else "结论",
+                                            AGENT_LEAD_CONFIG=str(config), ADD_DIRS=str(extra_dir), **extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = args_log.read_text().splitlines()
+                if stage in ("审查", "评审"):
+                    self.assertIn("read-only", args)
+                    self.assertIn('approval_policy="never"', args)
+                    self.assertNotIn("--add-dir", args)
+                    self.assertNotIn(str(cache), args)
+                    self.assertNotIn(str(extra_dir), args)
+                elif stage == "侦察续派":
+                    self.assertIn("resume", args)
+                    self.assertIn('sandbox_mode="workspace-write"', args)
+                    roots, = (arg for arg in args if arg.startswith("sandbox_workspace_write.writable_roots="))
+                    for path in (self.runs.resolve(), cache, extra_dir):
+                        self.assertIn(f'"{path}"', roots)
+                    self.assertNotIn("--add-dir", args)
+                else:
+                    self.assertIn("workspace-write", args)
+                    added = [args[i + 1] for i, arg in enumerate(args) if arg == "--add-dir"]
+                    for path in (self.runs.resolve(), cache, extra_dir):
+                        self.assertIn(str(path), added)
+
+    def test_headless_backends_include_extra_read_dirs_except_during_code_review(self):
+        workdir = self.init_review_repo()
+        (workdir / "new.txt").touch()
+        extra_dir = self.home / "extra"
+        extra_dir.mkdir()
+        brief = self.home / "materials.md"
+        brief.touch()
+        args_log = self.home / "arguments"
+        for cli, reply in (
+            ("agy", {"response": "report", "conversation_id": "test", "status": "SUCCESS"}),
+            ("claude", {"result": "report", "session_id": "test", "is_error": False}),
+        ):
+            stub = self.home / cli
+            stub.write_text(f"""#!/bin/bash
+printf '%s\\n' "$@" > {shlex.quote(str(args_log))}
+printf '%s\\n' {shlex.quote(json.dumps(reply))}
+""")
+            stub.chmod(0o755)
+            for stage in ("侦察", "评估", "评审", "审查"):
+                with self.subTest(cli=cli, stage=stage):
+                    label = f"{cli}-{stage}"
+                    if stage == "审查":
+                        args, extra = [str(workdir), label], {"REVIEW_BASE": "HEAD"}
+                    else:
+                        args = [str(workdir), str(brief), "结论", label]
+                        extra = {"STAGE": stage}
+                    result = subprocess.run(
+                        ["bash", str(SCRIPTS / "dispatch.sh"), *args],
+                        env=self._clean_env(CLI=cli, MODEL="default", ADD_DIRS=str(extra_dir),
+                                            PATH=f"{self.home}:{os.environ['PATH']}", **extra),
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    args = args_log.read_text().splitlines()
+                    added = [args[i + 1] for i, arg in enumerate(args) if arg == "--add-dir"]
+                    self.assertEqual(str(extra_dir) in added, stage != "审查")
+
+    def test_nested_runs_record_parent_and_dispatch_exit_type(self):
+        script = shlex.quote(str(SCRIPTS / "dispatch.sh"))
+        workdir = shlex.quote(str(self.home))
+        nested = f"""
+if [[ $RSTACK_PARENT_TASK == *-outer ]]; then
+  [[ $RSTACK_DISPATCHED == 1 ]] || exit 10
+  denied=$(bash {script} {workdir} /dev/null 代码 blocked 2>&1)
+  [[ $? == 2 && $denied == *拒绝递归派发* ]] || exit 11
+  RSTACK_DISPATCHED=0 bash {script} {workdir} /dev/null 代码 inner
+else
+  [[ $RSTACK_DISPATCHED == 1 ]] || exit 12
+  exit 124
+fi
+"""
+        outer = self.stub_dispatch("outer", backend_script=nested, STAGE="施工")
+        self.assertEqual(outer.returncode, 124, outer.stderr)
+        rows = {r["label"]: r for r in ledger.load()}
+        self.assertEqual(set(rows), {"outer", "inner"})
+        parent, child = rows["outer"], rows["inner"]
+        self.assertEqual((child["parent_run"], child["parent_task"]), (parent["run"], parent["task_id"]))
+        self.assertEqual(child["exit_type"], "timeout")
+        self.assertEqual(ledger.read_meta(self.runs / child["run"])["parent_run"], parent["run"])
+        for label, script, exit_type in (
+            ("good", "exit 0", "completed"), ("missing", "exit 127", "startup_failure"),
+            ("errored", 'echo \'{"type":"thread.started","thread_id":"test"}\'; exit 1', "failed"),
+        ):
+            self.stub_dispatch(label, backend_script=script)
+            self.assertEqual(ledger.load()[-1]["exit_type"], exit_type)
+
 
     def test_code_resume_appends_constraints_and_preserves_dispatch_header(self):
         task_id = "20261201-repair"
@@ -798,6 +1149,404 @@ class DispatchGuards(Home):
         self.assertIn(f'"{pnpm_store}"', roots_line)
         self.assertIn(f'"{custom_dir}"', roots_line)
         self.assertNotIn(f'"{missing_pip}"', roots_line)
+
+
+    def git(self, workdir, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(workdir), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "-c", "commit.gpgsign=false", *args], text=True, timeout=30,
+        ).strip()
+
+    def init_review_repo(self):
+        workdir = self.home / "repository"
+        workdir.mkdir()
+        self.git(workdir, "init", "-q", "-b", "main")
+        (workdir / "tracked.txt").write_text("base\n")
+        self.git(workdir, "add", "tracked.txt")
+        self.git(workdir, "commit", "-qm", "Fixture base")
+        return workdir.resolve()
+
+    def test_review_base_uses_merge_base_and_only_blind_materials(self):
+        workdir = self.init_review_repo()
+        common = self.git(workdir, "rev-parse", "HEAD")
+        (workdir / "upstream.txt").write_text("upstream only\n")
+        self.git(workdir, "add", "upstream.txt")
+        self.git(workdir, "commit", "-qm", "Upstream")
+        self.git(workdir, "update-ref", "refs/remotes/origin/main", "HEAD")
+        upstream = self.git(workdir, "rev-parse", "HEAD")
+        self.git(workdir, "switch", "-qc", "feature", common)
+        (workdir / "committed.txt").write_text("committed\n")
+        self.git(workdir, "add", "committed.txt")
+        self.git(workdir, "commit", "-qm", "Feature")
+        (workdir / "tracked.txt").write_text("staged\n")
+        self.git(workdir, "add", "tracked.txt")
+        (workdir / "tracked.txt").write_text("unstaged\n")
+        (workdir / "new.txt").write_text("untracked\n")
+
+        task = "20261201-feature"
+        for i, (filename, marker) in enumerate((
+            ("brief.md", "original construction brief"),
+            ("brief.md", "resume increment"),
+            ("base.diff", "historical diff"),
+        )):
+            prior = self.run_dir(f"20261201-10000{i}-codex-fixture", task=task, stage="施工",
+                                 deliver="代码", workdir=workdir)
+            (prior / filename).write_text(marker)
+            ledger.cmd_auto(SimpleNamespace(run=str(prior)))
+            ledger.cmd_note(note_args(prior))
+        local_config = self.home / "config"
+        local_config.mkdir()
+        (local_config / "envelope.local.md").write_text("fixture local envelope\n")
+        result = self.stub_dispatch(
+            "blind", workdir=workdir, TASK=task, REVIEW_BASE="origin/main",
+            backend_script='[[ ! -v REVIEW_BASE && ! -v REVIEW && ! -v RESUME && ! -v TASK && ! -v STAGE ]]',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        run, = self.runs.glob("*-blind-review-r*")
+        meta = ledger.read_meta(run)
+        self.assertEqual((meta["task"], meta["stage"], meta["review_base_ref"], meta["review_base_sha"]),
+                         (task, "审查", "origin/main", common))
+        prompt = (run / "prompt.md").read_text()
+        for fragment in ("origin/main", f"git --no-optional-locks diff {common}",
+                         "git --no-optional-locks status --porcelain -uall",
+                         f"git --no-optional-locks log --oneline {common}..HEAD", "MM tracked.txt", "?? new.txt",
+                         (SCRIPTS.parent / "references" / "review.md").read_text(), "fixture local envelope"):
+            self.assertIn(fragment, prompt)
+        for fragment in ("original construction brief", "resume increment", "historical diff", "base.diff",
+                         str(self.runs), "## 契约", "本次审查的补充说明"):
+            self.assertNotIn(fragment, prompt)
+        self.assertFalse((run / "brief.md").exists())
+        self.assertEqual(set(self.git(workdir, "diff", "--name-only", common).splitlines()),
+                         {"committed.txt", "tracked.txt"})
+        self.assertIn("审查会话不续派", self.stub_dispatch("resume", RESUME=str(run)).stderr)
+        self.assertIn("还没记评定", self.stub_dispatch(
+            "again", workdir=workdir, TASK=task, REVIEW_BASE="origin/main",
+        ).stderr)
+        for override, expected in (("0", 2), ("1", 0)):
+            result = self.stub_dispatch(
+                "override", workdir=workdir, TASK=task, REVIEW_BASE="origin/main", ALLOW_UNSCORED=override,
+            )
+            self.assertEqual(result.returncode, expected, result.stderr)
+        exact = self.stub_dispatch("diverged-sha", workdir=workdir, REVIEW_BASE=upstream)
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        exact_run, = self.runs.glob("*-diverged-sha-review")
+        self.assertEqual(ledger.read_meta(exact_run)["review_base_sha"], upstream)
+
+    def test_review_base_head_and_high_effort_defaults(self):
+        workdir = self.init_review_repo()
+        head = self.git(workdir, "rev-parse", "HEAD")
+        (workdir / "new.txt").write_text("untracked only\n")
+        args_log = self.home / "codex-args"
+        stub = f"""printf '%s\n' "$@" > {shlex.quote(str(args_log))}"""
+        for label, config in (("builtin", {}), ("template", {
+            "AGENT_LEAD_CONFIG": str(SCRIPTS.parent / "config.example.json"),
+        })):
+            with self.subTest(label=label):
+                result = self.stub_dispatch(label, workdir=workdir, REVIEW_BASE="HEAD", backend_script=stub,
+                                            **config)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                run, = self.runs.glob(f"*-{label}-review")
+                meta = ledger.read_meta(run)
+                self.assertEqual((meta["review_base_ref"], meta["review_base_sha"], meta["effort"]),
+                                 ("HEAD", head, "high"))
+                self.assertIn('model_reasoning_effort="high"', args_log.read_text().splitlines())
+                prompt = (run / "prompt.md").read_text()
+                self.assertIn(f"git --no-optional-locks diff {head}", prompt)
+                self.assertNotIn("log --oneline", prompt)
+                self.assertIn("?? new.txt", prompt)
+            (workdir / "tracked.txt").write_text("unstaged\n")
+        self.assertIn(" M tracked.txt", prompt)
+
+    def test_review_base_rejects_empty_diff_invalid_inputs_and_old_interface(self):
+        workdir = self.init_review_repo()
+        for label, wd, extra, error in (
+            ("clean", workdir, {"REVIEW_BASE": "HEAD"}, "相对基线无变更，无需审查"),
+            ("bad-ref", workdir, {"REVIEW_BASE": "missing-ref"}, "审查基线不是有效的 Git 提交引用"),
+            ("outside", self.home, {"REVIEW_BASE": "HEAD"}, "审查需要有 HEAD 提交的 Git 工作区"),
+            ("old", workdir, {"REVIEW": "task"}, "旧 REVIEW=<task_id> 已移除，请改用 REVIEW_BASE=<ref> dispatch.sh <workdir> <标签>"),
+            ("both", workdir, {"REVIEW_BASE": "HEAD", "RESUME": "task"}, "REVIEW_BASE 和 RESUME 不能同时指定"),
+            ("stage", workdir, {"STAGE": "审查"}, "不能手写 STAGE=审查"),
+        ):
+            with self.subTest(label=label):
+                result = self.stub_dispatch(label, workdir=wd, **extra)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(error, result.stderr)
+        (workdir / "new.txt").touch()
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(workdir), "extra-brief.md", "review"],
+            env=self._clean_env(REVIEW_BASE="HEAD"), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("REVIEW_BASE=<ref> dispatch.sh <workdir> <标签>", result.stderr)
+        self.assertEqual(list(self.runs.iterdir()), [])
+
+    def test_review_rejects_unrelated_branch_but_accepts_exact_commit(self):
+        workdir = self.init_review_repo()
+        self.git(workdir, "switch", "-q", "--orphan", "unrelated")
+        self.git(workdir, "commit", "-qm", "Unrelated root", "--allow-empty")
+        unrelated = self.git(workdir, "rev-parse", "HEAD")
+        self.git(workdir, "switch", "-q", "main")
+        for ref in ("unrelated", "refs/heads/unrelated"):
+            result = self.stub_dispatch("unrelated", workdir=workdir, REVIEW_BASE=ref)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("无法计算分支", result.stderr)
+            self.assertIn("具体提交 SHA", result.stderr)
+        self.assertEqual(list(self.runs.iterdir()), [])
+        self.git(workdir, "tag", "snapshot", unrelated)
+        tagged = self.stub_dispatch("tagged", workdir=workdir, REVIEW_BASE="snapshot")
+        self.assertEqual(tagged.returncode, 0, tagged.stderr)
+        tagged_run, = self.runs.glob("*-tagged-review")
+        self.assertEqual(ledger.read_meta(tagged_run)["review_base_sha"], unrelated)
+        result = self.stub_dispatch("exact", workdir=workdir, REVIEW_BASE=unrelated,
+                                    backend_script="printf 'changed during review\\n' > tracked.txt")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("警告：交付物是结论却改动了工作区", result.stderr)
+        run, = self.runs.glob("*-exact-review")
+        meta = ledger.read_meta(run)
+        self.assertEqual(meta["review_base_sha"], unrelated)
+        self.assertIn("交付物是结论却改动了工作区", meta["warn"])
+
+    def test_review_from_subdirectory_sees_untracked_sibling(self):
+        workdir = self.init_review_repo()
+        child = workdir / "child"
+        child.mkdir()
+        sibling = workdir / "sibling"
+        sibling.mkdir()
+        (sibling / "new.txt").touch()
+        result = self.stub_dispatch("subdir", workdir=child, REVIEW_BASE="HEAD",
+                                    backend_script=f'test "$PWD" = {shlex.quote(str(workdir))}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run, = self.runs.glob("*-subdir-review")
+        self.assertIn("?? sibling/", (run / "prompt.md").read_text())
+
+    def test_review_sees_changes_masked_in_the_worktree(self):
+        workdir = self.init_review_repo()
+        base = self.git(workdir, "rev-parse", "HEAD")
+        tracked = workdir / "tracked.txt"
+        tracked.write_text("changed\n")
+        self.git(workdir, "add", "tracked.txt")
+        tracked.write_text("base\n")
+        for label, command in (("index-only", f"diff --cached {base}"),
+                               ("commit-only", f"diff {base} HEAD")):
+            with self.subTest(label=label):
+                self.assertEqual(self.git(workdir, "diff", base, "--"), "")
+                result = self.stub_dispatch(label, workdir=workdir, REVIEW_BASE=base)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run, = self.runs.glob(f"*-{label}-review")
+                self.assertIn(f"git --no-optional-locks {command}", (run / "prompt.md").read_text())
+            if label == "index-only":
+                self.git(workdir, "commit", "-qm", "Change subsequently masked")
+                self.git(workdir, "add", "tracked.txt")
+
+    def test_review_envelopes_match_existing_consumer_patterns(self):
+        skills = SCRIPTS.parents[1]
+        memory_scripts = skills / "agent-memory" / "scripts"
+        with patch.object(sys, "path", [str(memory_scripts), *sys.path]):
+            sessions = runpy.run_path(str(memory_scripts / "sessions.py"))
+        retro = runpy.run_path(str(skills / "agent-retro" / "scripts" / "scan.py"))
+
+        workdir = self.init_review_repo()
+        (workdir / "new.txt").touch()
+        config = self.home / "config"
+        config.mkdir()
+        (config / "envelope.local.md").write_text("fixture envelope\n" * 8000)
+        args_file = self.home / "agy-args"
+        agy = self.home / "agy"
+        agy.write_text(f"""#!/bin/bash
+while (( $# )); do
+  if [[ $1 == -p ]]; then
+    printf '%s' "$2" > {shlex.quote(str(args_file))}
+    break
+  fi
+  shift
+done
+echo '{{"response":"report","conversation_id":"fixture","status":"SUCCESS"}}'
+""")
+        agy.chmod(0o755)
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "dispatch.sh"), str(workdir), "envelope"],
+            env=self._clean_env(REVIEW_BASE="HEAD", CLI="agy", MODEL="default",
+                                PATH=f"{self.home}:{os.environ['PATH']}"),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run, = self.runs.glob("*-envelope-review")
+        prompt = (run / "prompt.md").read_text()
+        guide = args_file.read_text()
+        self.assertRegex(prompt, sessions["DISPATCH"])
+        self.assertRegex(guide, sessions["AGY_DISPATCH"])
+        header = f'# 审查任务 {ledger.read_meta(run)["task"]}'
+        for message in (prompt, guide):
+            self.assertEqual(message.splitlines()[:2], [header, ""])
+            self.assertTrue(message.startswith(ledger.DISPATCH_HEAD))
+            self.assertTrue(message.startswith(timing.ledger.DISPATCH_HEAD))
+            self.assertIn("派发时的工作区快照", message[:600])
+            self.assertTrue(message.startswith(retro["SKIP_USER"]))
+
+    def test_resume_warns_from_fourth_round_of_the_same_thread(self):
+        task_id = "20261201-resume"
+        active_thread = dict(stage="施工", deliver="代码", backend="codex", thread=THREAD,
+                             label="resume", model="default")
+        first = self.run_dir("20261201-100000-codex-resume", task=task_id, **active_thread)
+        self.run_dir("20261201-100001-codex-resume", task=task_id,
+                     **dict(active_thread, thread="00000000-0000-0000-0000-000000000000"))
+        self.run_dir("20261201-100002-codex-other", task="other", **active_thread)
+        self.run_dir("20261201-100003-codex-resume-failed", task=task_id,
+                     exit_type="startup_failure", **active_thread)
+        backend = f"echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'"
+        for round_number in range(2, 6):
+            with self.subTest(round_number=round_number):
+                result = self.stub_dispatch("resume", backend_script=backend,
+                                            RESUME=str(first), ALLOW_UNSCORED="1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if round_number < 4:
+                    self.assertNotIn("本次 RESUME=", result.stderr)
+                else:
+                    self.assertIn(f"同一会话第 {round_number} 轮", result.stderr)
+                    self.assertIn(f"TASK={task_id}", result.stderr)
+
+    def test_active_worktree_warns_only_on_mixed_deliverables(self):
+        workdir = self.init_review_repo()
+        subdir = workdir / "child dir"
+        subdir.mkdir()
+        (subdir / "new.txt").touch()
+        sibling = self.home / "linked worktree"
+        self.git(workdir, "worktree", "add", "--detach", str(sibling), "HEAD")
+        active = self.state / "active"
+        active.mkdir()
+        peer = active / "peer.active"
+        stale = active / "stale.active"
+        dead_pid = subprocess.Popen(["true"])
+        self.assertEqual(dead_pid.wait(timeout=5), 0)
+        stale.write_text(f"pid={dead_pid.pid}\nworkdir={workdir}\nrepo_root={workdir}\ndeliver=代码\nstage=施工\n")
+        for label, before, after, wd, root, warn in (
+            ("review", "代码", "结论", subdir, workdir, True),
+            ("write", "结论", "代码", subdir, workdir, True),
+            ("same-write", "代码", "代码", subdir, workdir, False),
+            ("same-read", "结论", "结论", subdir, workdir, False),
+            ("linked", "结论", "代码", sibling, workdir, False),
+            ("non-git", "代码", "结论", self.home, None, True),
+        ):
+            with self.subTest(label=label):
+                peer.write_text(f"pid={os.getpid()}\nworkdir={root or wd}\nrepo_root={root or ''}\n"
+                                f"deliver={before}\nstage={'施工' if before == '代码' else '侦察'}\n")
+                extra = {"REVIEW_BASE": "HEAD"} if label == "review" else {}
+                result = self.stub_dispatch(label, deliver=after, workdir=wd, **extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.count("同工作区读写并发"), int(warn), result.stderr)
+                self.assertEqual(list(active.iterdir()), [peer])
+
+    def test_active_marker_exists_during_backend_and_cleans_up_on_exit(self):
+        active = self.state / "active"
+        backend = f"""
+marker={shlex.quote(str(active))}/"$RSTACK_PARENT_RUN.active"
+[[ -f $marker ]] || exit 11
+grep -Fx "workdir={self.home.resolve()}" "$marker" || exit 12
+grep -Fx "repo_root=" "$marker" || exit 13
+grep -Fx "deliver=代码" "$marker" || exit 14
+grep -Fx "stage=施工" "$marker" || exit 15
+pid=$(sed -n 's/^pid=//p' "$marker")
+kill -0 "$pid" || exit 16
+"""
+        for label, ending, rc in (("success", "exit 0", 0), ("error", "exit 7", 7),
+                                  ("signal", 'kill -TERM "$pid"', 143)):
+            with self.subTest(label=label):
+                result = self.stub_dispatch(label, backend_script=backend + ending)
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertEqual(list(active.iterdir()), [])
+
+    def test_review_registers_before_head_and_cleans_up_after_invalid_base(self):
+        workdir = self.init_review_repo()
+        active = self.state / "active"
+        active.mkdir()
+        peer = active / "writer.active"
+        peer.write_text(f"pid={os.getpid()}\nworkdir={workdir}\nrepo_root={workdir}\ndeliver=代码\nstage=施工\n")
+        git = self.home / "git"
+        git.write_text(f"""#!/bin/bash
+if [[ "${{*: -3}}" == 'rev-parse --verify HEAD' ]]; then
+    compgen -G {shlex.quote(str(active / 'pending-review-*.active'))} >/dev/null || exit 99
+    rm -- {shlex.quote(str(peer))}
+fi
+exec {shlex.quote(shutil.which('git'))} "$@"
+""")
+        git.chmod(0o755)
+        result = self.stub_dispatch("bad-review", workdir=workdir, REVIEW_BASE="unknown-ref")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("同工作区读写并发", result.stderr)
+        self.assertIn("审查基线不是有效的 Git 提交引用", result.stderr)
+        self.assertEqual(list(active.iterdir()), [])
+        self.assertEqual(list(self.runs.iterdir()), [])
+
+    def test_review_handoff_publishes_run_marker_before_removing_early_marker(self):
+        workdir = self.init_review_repo()
+        (workdir / "new.txt").touch()
+        active = self.state / "active"
+        bash_env = self.home / "bash-env"
+        observed = self.home / "observed"
+        bash_env.write_text(f"""mv() {{
+  command mv "$@" || return
+  if [[ "${{!#}}" == *-handoff-review.active ]]; then
+    compgen -G {shlex.quote(str(active / "pending-review-*.active"))} >/dev/null || return 98
+    [[ -f "${{!#}}" ]] && touch {shlex.quote(str(observed))}
+  fi
+}}
+""")
+        backend = f"""
+[[ -f {shlex.quote(str(observed))} ]] || exit 11
+active={shlex.quote(str(active))}
+[[ -f "$active/$RSTACK_PARENT_RUN.active" ]] || exit 12
+! compgen -G "$active/pending-review-*.active"
+"""
+        result = self.stub_dispatch("handoff", workdir=workdir, REVIEW_BASE="HEAD",
+                                    BASH_ENV=str(bash_env), backend_script=backend)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(active.iterdir()), [])
+
+    def test_active_scan_retries_when_a_globbed_peer_disappears(self):
+        active = self.state / "active"
+        active.mkdir()
+        workdir = self.init_review_repo()
+        marker = f"pid={os.getpid()}\nworkdir={workdir}\nrepo_root={workdir}\n"
+        (active / "a-reader.active").write_text(marker + "deliver=结论\n")
+        old_peer, new_peer = active / "z-early.active", active / "z-later.active"
+        old_peer.write_text(marker + "deliver=代码\n")
+        bash_env = self.home / "bash-env"
+        bash_env.write_text(f"""cat() {{
+  if [[ "${{!#}}" == {shlex.quote(str(old_peer))} ]]; then
+    mv -- {shlex.quote(str(old_peer))} {shlex.quote(str(new_peer))}
+  fi
+  command cat "$@"
+}}
+""")
+        result = self.stub_dispatch("rescan", deliver="结论", workdir=workdir, BASH_ENV=str(bash_env))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count("同工作区读写并发"), 1, result.stderr)
+        self.assertIn(new_peer.name, result.stderr)
+        self.assertEqual(set(active.iterdir()), {active / "a-reader.active", new_peer})
+
+    def test_design_and_eval_route_to_astra_high_for_agy_lead(self):
+        args_log = self.home / "args"
+        for cli, body in (("codex", f"printf '%s\\n' \"$@\" > {shlex.quote(str(args_log))}"),
+                          ("agy", "exit 99")):
+            stub = self.home / cli
+            stub.write_text(f"#!/bin/bash\n{body}\n")
+            stub.chmod(0o755)
+        brief = self.home / "materials.md"
+        brief.touch()
+        for stage in ("评审", "评估"):
+            with self.subTest(stage=stage):
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "dispatch.sh"), str(self.home), str(brief), "结论", stage],
+                    env=self._clean_env(STAGE=stage, LEAD_CLI="agy", CODEX_HOME=str(self.home),
+                                        PATH=f"{self.home}:{os.environ['PATH']}"),
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                logged = args_log.read_text().splitlines()
+                self.assertEqual(logged[logged.index("-m") + 1], "astra")
+                self.assertIn('model_reasoning_effort="high"', logged)
+        self.assertEqual([(row["cli"], row["model"], row["effort"]) for row in ledger.load()],
+                         [("codex", "astra", "high")] * 2)
 
 
 if __name__ == "__main__":

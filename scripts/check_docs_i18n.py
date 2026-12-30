@@ -276,7 +276,7 @@ def check_protocol(bodies, errors):
         "agent-lead/SKILL.md": (
             "结论|代码", "STAGE=侦察|施工|评审|评估", "STAGE=评审", "STAGE=评估", "低|中|高",
             "pass|partial|fail|stop", "brief|env|capability|right_stop",
-            "scope|undecided|fact|external|conflict", "RESUME=", "TASK=", "REVIEW=",
+            "scope|undecided|fact|external|conflict", "RESUME=", "TASK=", "REVIEW_BASE=",
             "ALLOW_UNSCORED=1", "ORIGIN=user", "ADD_DIRS", "CLI=", "MODEL=", "EFFORT=",
             "LEAD_CLI=", "LEAD_MODEL=",
         ),
@@ -292,7 +292,11 @@ def check_protocol(bodies, errors):
             "<year>-W<week> 评估",
             'Keep the literal Chinese suffix " 评估" — scripts/tune_due.py matches it.',
         )
-    for filename in ("report-code", "report-result", "review", "design-review"):
+    required["agent-lead/references/review.md"] = (
+        "## Report",
+        "Write the report in English by default, or match the repository or task language.",
+    )
+    for filename in ("report-code", "report-result", "design-review"):
         required[f"agent-lead/references/{filename}.md"] = (
             "## Report",
             "Write the report in the same language as the brief (e.g., Chinese if the brief is in Chinese, English if in English).",
