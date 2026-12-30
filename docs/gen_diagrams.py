@@ -121,15 +121,15 @@ def agent_lead(lang):
     s.group(200, 44, 760, 112, tr('主会话（Lead：agy / Codex / Claude Code）· 想清楚', 'Lead session (agy / Codex / Claude Code) · Plan and decide'))
     W, H, Y = 132, 66, 68
     xs = [216, 365, 514, 663, 812]
-    s.box(xs[0], Y, W, H, tr('判断', 'Decide'), [tr('派不派、派哪一步', 'What to delegate')], num="01")
-    s.box(xs[1], Y, W, H, tr('写契约', 'Write brief'), [tr('目标、边界与验收', 'Goals and scope')], num="02")
-    s.box(xs[2], Y, W, H, tr('需求核验', 'Verify'), [tr('范围 · 衔接 · 验收', 'Scope & logs')], num="04", tsize=12.5)
-    s.box(xs[3], Y, W, H, tr('整单盲审', 'Blind review'), [tr('按风险派发', 'Risk-based diff')], num="05", tsize=12.5)
-    s.box(xs[4], Y, W, H, tr('裁决 · 交付', 'Adjudicate'), [tr('核实意见并交付', 'Resolve & deliver')], num="06")
+    s.box(xs[0], Y, W, H, tr('判断', 'Decide'), [tr('派不派、派哪一步', 'What to delegate')], num="01", tsize=13.5)
+    s.box(xs[1], Y, W, H, tr('写契约', 'Write brief'), [tr('目标、边界与验收', 'Goals and scope')], num="02", tsize=13.5)
+    s.box(xs[2], Y, W, H, tr('需求核验', 'Verify'), [tr('范围 · 衔接 · 验收', 'Scope & logs')], num="04", tsize=13.5)
+    s.box(xs[3], Y, W, H, tr('整单盲审', 'Blind review'), [tr('按风险派发', 'Risk-based diff')], num="05", tsize=13.5)
+    s.box(xs[4], Y, W, H, tr('裁决 · 交付', 'Adjudicate'), [tr('核实意见并交付', 'Resolve & deliver')], num="06", tsize=13.5)
     # 执行与独立视角
     s.group(200, 188, 760, 104, tr('执行与独立视角', 'Execution and independent review'), GRAY)
     s.box(365, 212, 281, 62, tr('侦察 · 施工', 'Recon · Implementation'), [tr('dispatch.sh 后台派发（默认 Codex）', 'dispatch.sh · default: Codex')], num="03")
-    s.box(764, 212, 182, 62, tr('盲审 · 评审 · 评估', 'Review · Design · Eval'), [tr('高档只读 · 异构模型族', 'High-effort · cross-family')], tsize=13.5)
+    s.box(748, 212, 198, 62, tr('盲审 · 评审 · 评估', 'Review · Design · Eval'), [tr('高档只读 · 异构模型族', 'High-effort · cross-family')], tsize=13.5)
     # 自迭代
     s.group(200, 324, 760, 112, tr('自迭代 · 越用越准', 'Iteration · Improve with use'), GRAY,
             label_offset=144 if lang == "en" else 12)
@@ -145,9 +145,9 @@ def agent_lead(lang):
     s.arrow([(430, 134), (430, 210)], label=tr('契约', 'Brief'), lpos=(430, 172))
     s.arrow([(580, 212), (580, 136)], label=tr('结论 / 代码', 'Findings / code'), lpos=(580, 172))
     s.arrow([(330, 350), (330, 136)], GRAY, dashed=True, label=tr('改进', 'Improve'), lpos=(330, 306))
-    s.arrow([(790, 134), (790, 210)], label=tr('基线 / 方案', 'Diff / design'), lpos=(790, 172))
+    s.arrow([(774, 134), (774, 210)], label=tr('基线 / 方案', 'Diff / design'), lpos=(774, 172))
     s.arrow([(880, 212), (880, 136)], label=tr('意见 · 裁决', 'Feedback'), lpos=(880, 172))
-    s.arrow([(736, 134), (736, 348)], GRAY, label=tr('每轮', 'Each round'), lpos=(736, 306))
+    s.arrow([(728, 134), (728, 348)], GRAY, label=tr('每轮', 'Each round'), lpos=(728, 306))
     s.arrow([(720, 383), (686, 383)], GRAY)
     s.arrow([(468, 383), (434, 383)], GRAY)
 
@@ -368,7 +368,7 @@ def rstack_overview(lang):
     assets = [
         (tr('全局约定 AGENTS.md', 'Global rules in AGENTS.md'), [tr('统一委派判断与红线（三端软链同源）', 'Shared delegation rules via symlinks')], "plain"),
         (tr('三套技能与封装脚本', 'Three skills and their scripts'), ["dispatch.sh · scan.py · rstack-memory"], "plain"),
-        (tr('守卫与提醒 Hooks', 'Guard hooks and nudges'), [tr('高危命令拦截 · 连读 25 次提醒、50 次升级', 'Guard commands · nudge at 25 / 50 reads')], "plain"),
+        (tr('守卫与提醒 Hooks', 'Guard hooks and nudges'), [tr('高危命令拦截 · 连读 25/50 次分级提醒', 'Guard commands · nudge at 25 / 50 reads')], "plain"),
         (tr('私有目录 $RSTACK_HOME', 'Private $RSTACK_HOME'), [tr('模型路由配置 · 派发台账 · 私有记忆库', 'Model routing · ledger · private memory')], "record"),
     ]
     for i, (t, lines, st) in enumerate(assets):
