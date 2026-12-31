@@ -1,5 +1,8 @@
 """Regression tests for candidate retries and scoped memory search."""
+from contextlib import closing
 import json
+import os
+import sqlite3
 import subprocess
 from unittest import TestCase
 
@@ -302,3 +305,137 @@ else:
         self.assertEqual(summary["skips"].get("excluded-pending-candidate"), 1)
         self.assertEqual(len(read_rows(self.store.snapshot(), ".state/pending-candidates.jsonl")), 0)
         self.assertEqual(len(seen_calls.read_text().splitlines()), 1)
+
+    def test_pending_candidate_honors_t3_bot_mapping_and_t3_pending_on_retry(self):
+        repo = self.root / "bot-retry-repo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        colon_sid = "team:bot-session"
+        user_sid = "ordinary-user-session"
+        for fname, sid, body in (
+            ("colon.jsonl", colon_sid, "Prefer colon session updates."),
+            ("user.jsonl", user_sid, "Prefer user session updates."),
+        ):
+            rows = claude_rows(body, sid=sid)
+            rows[0]["cwd"] = str(repo)
+            write_rows(self.claude.with_name(fname), rows)
+        seen_calls = self.root / "bot-retry-consolidate.jsonl"
+        ack_flag = self.root / "ack-enabled"
+        (self.root / "model-stub.py").write_text(f"""import json, pathlib, sys
+data = json.loads(sys.stdin.read().splitlines()[-1])
+if "turns" in data or "sessions" in data:
+    sessions = data.get("sessions", [data])
+    groups = []
+    for session in sessions:
+        t = session["turns"][0]
+        groups.append([{{"type": "user", "scope": "global", "claim": t["user"],
+            "evidence": {{"key": t["key"], "quote": t["user"].rstrip(".")}}}}])
+    print(json.dumps({{"candidates": groups if "sessions" in data else groups[0]}}))
+else:
+    with pathlib.Path({str(seen_calls)!r}).open("a") as handle:
+        handle.write(json.dumps(data["candidates"]) + "\\n")
+    if pathlib.Path({str(ack_flag)!r}).exists():
+        disps = [{{"id": c["candidate_id"], "disposition": "skip", "operation": 0}} for c in data["candidates"]]
+        print(json.dumps({{"operations": [{{"op": "skip", "reason": "handled"}}], "candidate_dispositions": disps}}))
+    else:
+        print(json.dumps({{"operations": [], "candidate_dispositions": []}}))
+""")
+        self.cli("run")
+        queued = read_rows(self.store.snapshot(), ".state/pending-candidates.jsonl")
+        self.assertEqual(len(queued), 2)
+        self.assertTrue(all(row["retries"] == 0 for row in queued))
+
+        t3 = self.root / "t3" / "userdata"
+        (t3 / "bots").mkdir(parents=True)
+        with closing(sqlite3.connect(t3 / "statev2.sqlite")) as db, db:
+            db.execute("CREATE TABLE orchestration_v2_projection_provider_threads (thread_id,provider,payload_json)")
+            db.executemany("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)", [
+                ("bot-colon", "claudeAgent", dump({"nativeThreadRef": {"nativeId": colon_sid}})),
+                ("user-thread", "claudeAgent", dump({"nativeThreadRef": {"nativeId": user_sid}})),
+            ])
+            db.execute("CREATE TABLE orchestration_v2_projection_provider_session_bindings (thread_id)")
+
+        # bots.sqlite missing -> both are t3-pending: keep in queue without incrementing retries or consolidating.
+        deferred = self.cli("run")
+        summary_deferred = json.loads(deferred.stdout.splitlines()[-1].removeprefix("summary "))
+        self.assertEqual(summary_deferred["deferred"].get("t3-pending"), 2)
+        queued_after_defer = read_rows(self.store.snapshot(), ".state/pending-candidates.jsonl")
+        self.assertEqual(len(queued_after_defer), 2)
+        self.assertTrue(all(row["retries"] == 0 for row in queued_after_defer))
+        self.assertEqual(len(seen_calls.read_text().splitlines()), 1)
+
+        # bots.sqlite restored: bot candidate dropped, ordinary user candidate settles and empties queue.
+        with closing(sqlite3.connect(t3 / "bots/bots.sqlite")) as db, db:
+            db.execute("CREATE TABLE threads (thread_id)")
+            db.execute("INSERT INTO threads VALUES ('bot-colon')")
+            db.execute("CREATE TABLE bots (work_thread_id,memory_thread_id,memory_state)")
+        ack_flag.write_text("1")
+        resolved = self.cli("run")
+        summary_resolved = json.loads(resolved.stdout.splitlines()[-1].removeprefix("summary "))
+        self.assertEqual(summary_resolved["skips"].get("excluded-pending-candidate"), 1)
+        self.assertFalse(summary_resolved["deferred"].get("t3-pending"))
+        consolidate_batches = [json.loads(line) for line in seen_calls.read_text().splitlines()]
+        self.assertEqual(len(consolidate_batches), 2)
+        self.assertEqual([c["claim"] for c in consolidate_batches[1]], ["Prefer user session updates."])
+        self.assertEqual(read_rows(self.store.snapshot(), ".state/pending-candidates.jsonl"), [])
+
+    def test_pending_candidate_defers_when_cwd_unreadable_and_skips_parent_repo(self):
+        parent = self.root / "unrelated-parent"
+        parent.mkdir()
+        subprocess.run(["git", "-C", str(parent), "init", "-q"], check=True)
+        (parent / "README.md").write_text("UNRELATED PARENT DOC")
+        stale_sub = parent / "old-checkout"
+        stale_sub.mkdir()
+        real_clone = self.root / "real-checkout"
+        real_clone.mkdir()
+        subprocess.run(["git", "-C", str(real_clone), "init", "-q"], check=True)
+        (real_clone / "README.md").write_text("REAL CLONE DOC")
+
+        # Seed a pending candidate under real_clone and aliases with stale_sub (inside parent) before real_clone.
+        rows = claude_rows("Prefer exact repo root checks.", sid="repo-root-session")
+        rows[0]["cwd"] = str(real_clone)
+        write_rows(self.claude, rows)
+        seen_contexts = self.root / "repo-root-contexts.jsonl"
+        (self.root / "model-stub.py").write_text(f"""import json, pathlib, sys
+data = json.loads(sys.stdin.read().splitlines()[-1])
+if "turns" in data:
+    t = data["turns"][0]
+    print(json.dumps({{"candidates": [{{"type": "project", "scope": "topic:real-checkout",
+        "claim": "Prefer exact repo root checks.", "why": "Avoid unrelated parent repos.",
+        "evidence": {{"key": t["key"], "quote": "Prefer exact repo root checks"}}}}]}}))
+else:
+    with pathlib.Path({str(seen_contexts)!r}).open("a") as handle:
+        handle.write(json.dumps(data["contexts"]) + "\\n")
+    print(json.dumps({{"operations": [], "candidate_dispositions": []}}))
+""")
+        self.cli("run")
+        # Inject stale_sub ahead of real_clone in aliases and confirm real_clone still wins (R3).
+        files = self.store.snapshot()
+        aliases = json.loads(files[".state/aliases.json"])
+        aliases["keys"] = {str(stale_sub): "real-checkout", str(real_clone): "real-checkout"}
+        files[".state/aliases.json"] = dump(aliases) + "\n"
+        batch = "20261231T000000.00000000.00000001"
+        files[f".state/batches/{batch}.json"] = dump({"notes": [], "reports": []}) + "\n"
+        self.store.commit(files, batch, self.store.head())
+        self.cli("run")
+        contexts = [json.loads(line) for line in seen_contexts.read_text().splitlines()]
+        self.assertEqual(len(contexts), 2)
+        self.assertEqual(contexts[1]["real-checkout"]["repository_docs"]["README.md"], "REAL CLONE DOC")
+
+        # Simulate PermissionError when checking .no-memory on queued candidate's cwd (R1): must defer, not consolidate.
+        from pathlib import Path
+        from unittest.mock import patch
+        from collect import live_repo
+        from pipeline import run as run_pipeline
+        orig_exists = Path.exists
+        def deny(p, *args, **kwargs):
+            if str(p).startswith(str(real_clone)):
+                raise PermissionError(13, "Permission denied", str(p))
+            return orig_exists(p, *args, **kwargs)
+        live_repo.cache_clear()
+        self.addCleanup(live_repo.cache_clear)
+        with patch.dict(os.environ, self.env), patch.object(Path, "exists", deny):
+            summary = run_pipeline(self.store, self.config, NOW, 0.0, False)
+        self.assertEqual(summary["deferred"].get("unreadable"), 1)
+        self.assertEqual(summary["consolidate_calls"], 0)
+        self.assertEqual(len(read_rows(self.store.snapshot(), ".state/pending-candidates.jsonl")), 1)

@@ -312,7 +312,7 @@ def evidence_for(item, changes, reports, repos, config):
                                             "-M", revision, "--")[:5000]
         claude = path(config.get("claude_dir") or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
         encoded = re.sub(r"[^A-Za-z0-9-]", "-", root)
-        native = fragment(str(claude.resolve()), f"projects/{encoded}/memory/MEMORY.md")
+        native = fragment(str(claude), f"projects/{encoded}/memory/MEMORY.md")
         if native:
             result["native_memory"] = native
     return result

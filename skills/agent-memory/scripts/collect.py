@@ -22,8 +22,18 @@ BOT_WORKSPACES = ["*/userdata/bots/*"]
 PROVIDERS = {"claudeAgent": "claude", "codex": "codex", "antigravity": "agy"}
 
 
+def t3_userdata_path(config):
+    t3_override = config.get("t3_userdata") or os.environ.get("T3_USERDATA")
+    t3_path = path(t3_override or str(path(os.environ.get("T3CODE_HOME") or "~/.t3") / "userdata"))
+    return t3_path, bool(t3_override)
+
+
 def path(value):
-    return Path(os.path.expandvars(value)).expanduser().resolve()
+    expanded = Path(os.path.expandvars(value)).expanduser()
+    try:
+        return expanded.resolve()
+    except OSError:
+        return Path(os.path.normpath(str(expanded)))
 
 
 def readonly(db, suffix=""):
@@ -142,9 +152,9 @@ class BotSessions:
                              if provider in PROVIDERS and isinstance(native, str) and native}
             if ids is not None:
                 for thread, provider, native in rows:
-                    if thread not in ids:
+                    if thread not in ids or provider not in PROVIDERS:
                         continue
-                    if provider not in PROVIDERS or not isinstance(native, str) or not native:
+                    if not isinstance(native, str) or not native:
                         raise MemoryError("T3 bot 线程缺少可识别的原生会话映射")
                     self.native.add((PROVIDERS[provider], native))
                 if (ids & bound) - {r[0] for r in rows}:
@@ -173,7 +183,12 @@ class BotSessions:
 
 @lru_cache(maxsize=1024)
 def live_repo(cwd):
-    if not cwd or not Path(cwd).is_dir():
+    if not cwd:
+        return "", ""
+    try:
+        if not Path(cwd).is_dir():
+            return "", ""
+    except OSError:
         return "", ""
     common = inspect_git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     top = inspect_git(cwd, "rev-parse", "--show-toplevel") if common else ""
@@ -256,7 +271,11 @@ def topic_for(cwd, state, config):
         known = set(saved.values()) | {str(path(v)) for v in config.get("known_repos", [])}
         for repository in sorted(known):
             saved.setdefault(repository, repository)
-            for file in (Path(repository) / ".git" / "worktrees").glob("*/gitdir"):
+            try:
+                worktree_files = list((Path(repository) / ".git" / "worktrees").glob("*/gitdir"))
+            except OSError:
+                worktree_files = []
+            for file in worktree_files:
                 try:
                     worktree = Path(file.read_text().strip()).parent
                     saved[str(worktree)] = repository
@@ -266,13 +285,21 @@ def topic_for(cwd, state, config):
             if cwd == prefix or cwd.startswith(prefix.rstrip("/") + "/"):
                 root = saved[prefix]
                 break
-        if not root and not Path(cwd).exists():
+        try:
+            cwd_exists = Path(cwd).exists()
+        except OSError:
+            cwd_exists = False
+        if not root and not cwd_exists:
             matches = [p for p in known if Path(p).parent == Path(cwd).parent
                        and Path(cwd).name.startswith(Path(p).name + "-")]
             if len(matches) == 1:
                 root = matches[0]
     if not root:
         return "", ""
+    prior = keys.get(root)
+    if prior and live_repo(root)[1] != root:
+        roots[top or cwd] = root
+        return prior, top or root
     remote = inspect_git(root, "config", "--get", "remote.origin.url")
     if not remote:
         remotes = inspect_git(root, "remote").splitlines()
@@ -292,25 +319,38 @@ def excluded_cwd(cwd, patterns):
     if not cwd or not Path(cwd).is_absolute():
         return False
     original = Path(os.path.normpath(cwd))
-    resolved = original.resolve()
+    try:
+        resolved = original.resolve()
+    except OSError:
+        resolved = original
     return any(fnmatchcase(str(ancestor), pattern)
                for directory in {original, resolved} for ancestor in (directory, *directory.parents)
                for pattern in patterns)
 
 
-def has_no_memory_marker(cwd):
+def no_memory_status(cwd):
+    """Return 'no-memory', 'unreadable', or '' for .no-memory ancestor checks."""
     if not cwd or not Path(cwd).is_absolute():
-        return False
+        return ""
     original = Path(os.path.normpath(cwd))
-    resolved = original.resolve()
+    unreadable = False
+    try:
+        resolved = original.resolve()
+    except OSError:
+        resolved = original
+        unreadable = True
     for directory in {original, resolved}:
         for ancestor in (directory, *directory.parents):
             try:
                 if (ancestor / ".no-memory").exists():
-                    return True
+                    return "no-memory"
             except OSError:
-                continue
-    return False
+                unreadable = True
+    return "unreadable" if unreadable else ""
+
+
+def has_no_memory_marker(cwd):
+    return no_memory_status(cwd) == "no-memory"
 
 
 def path_id(raw_path):
@@ -328,10 +368,9 @@ def guessed_key(session):
     return session.source + ":" + (session.id or stem)
 
 
-def collect(config, sources, pending, aliases, since, now, dispatch_roots, model_sessions=()):
-    t3_override = config.get("t3_userdata") or os.environ.get("T3_USERDATA")
-    t3_path = path(t3_override or str(path(os.environ.get("T3CODE_HOME") or "~/.t3") / "userdata"))
-    bots = BotSessions(t3_path, bool(t3_override))
+def collect(config, sources, pending, aliases, since, now, dispatch_roots, model_sessions=(), bots=None):
+    t3_path, t3_configured = t3_userdata_path(config)
+    bots = bots if bots is not None else BotSessions(t3_path, t3_configured)
     delegated = dispatch_ids(dispatch_roots)
     exclusion = config.get("exclude_cwd_globs", ["/tmp", os.environ.get("TMPDIR", "")])
     exclusion = [os.path.normpath(os.path.expanduser(os.path.expandvars(glob))) for glob in exclusion if glob]
@@ -388,8 +427,8 @@ def collect(config, sources, pending, aliases, since, now, dispatch_roots, model
             reason = "bot-workspace"
         if not reason and excluded_cwd(state.get("cwd", session.cwd), exclusion):
             reason = "excluded-cwd"
-        if not reason and has_no_memory_marker(state.get("cwd", session.cwd)):
-            reason = "no-memory"
+        if not reason:
+            reason = no_memory_status(state.get("cwd", session.cwd))
         if not reason and stat.st_mtime > now - config.get("quiet_seconds", 3600):
             reason = "active"
         if reason:

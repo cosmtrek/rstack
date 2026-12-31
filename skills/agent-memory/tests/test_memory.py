@@ -17,11 +17,13 @@ sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from collect import collect, live_repo, topic_for
+from collect import (BotSessions, collect, excluded_cwd, has_no_memory_marker, live_repo,
+                     no_memory_status, path, topic_for)
 from common import MARKER, MemoryError, dump
 from filter import scrub
-from pipeline import identifier
+from pipeline import identifier, repo_context
 from publish import Store, apply_operations, parse_entry, read_rows, render_entry, set_state, validate_files
+from review import known_repos
 from sessions import Session, codex_retro_tool, read_session
 
 
@@ -106,6 +108,7 @@ class Fixture(unittest.TestCase):
         self.home.mkdir()
         self.config = {"quiet_seconds":0, "dispatch_home":str(self.home),
                        "claude_dir":str(self.root/"claude"), "codex_dir":str(self.root/"codex"),
+                       "exclude_cwd_globs":[str(scratch)],
                        "model_retries":0, "output_token_reserve":1000, "consolidation_reserve":1000}
         self.claude = Path(self.config["claude_dir"]) / "projects" / "workspace" / "session.jsonl"
         config_folder = self.home / "config"
@@ -659,6 +662,92 @@ class CollectionTests(Fixture):
         self.assertEqual(counts["no-memory"], 1)
         self.assertEqual({s["key"] for s in sessions}, {"claude:real-session"})
         self.assertNotIn("claude:eval-session", next_pending)
+
+    def test_t3_bot_provider_mapping_ignores_non_native_providers(self):
+        def make_t3(name, threads, provider_rows):
+            t3 = self.root / name
+            (t3 / "bots").mkdir(parents=True)
+            with closing(sqlite3.connect(t3 / "bots/bots.sqlite")) as db, db:
+                db.execute("CREATE TABLE threads (thread_id)")
+                db.executemany("INSERT INTO threads VALUES (?)", [(tid,) for tid in threads])
+                db.execute("CREATE TABLE bots (work_thread_id,memory_thread_id,memory_state)")
+            with closing(sqlite3.connect(t3 / "statev2.sqlite")) as db, db:
+                db.execute("CREATE TABLE orchestration_v2_projection_provider_threads (thread_id,provider,payload_json)")
+                db.executemany(
+                    "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)",
+                    [(tid, provider, dump(payload)) for tid, provider, payload in provider_rows],
+                )
+                db.execute("CREATE TABLE orchestration_v2_projection_provider_session_bindings (thread_id)")
+            return t3
+
+        t3 = make_t3("t3-ok", ["bot-acp", "bot-claude"], [
+            ("bot-acp", "acpRegistry_dsh", {"nativeThreadRef": {"nativeId": "acp-native-1"}}),
+            ("bot-claude", "claudeAgent", {"nativeThreadRef": {"nativeId": "claude-native-1"}}),
+        ])
+        bots = BotSessions(t3, True)
+        self.assertTrue(bots.reliable)
+        self.assertEqual(bots.native, {("claude", "claude-native-1")})
+        self.assertEqual(bots.classify("claude", "claude-native-1", "/work/app"), "t3-bot")
+        self.assertEqual(bots.classify("agy", "acp-native-1", "/work/app"), "")
+
+        bad_root = make_t3("t3-bad-missing-native", ["bot-bad"], [
+            ("bot-bad", "antigravity", {"nativeThreadRef": {}}),
+        ])
+        with self.assertRaises(MemoryError):
+            BotSessions(bad_root, True)
+
+    def test_inaccessible_repo_paths_do_not_crash_with_permission_error(self):
+        live = self.root / "live-repo"
+        live.mkdir()
+        subprocess.run(["git", "-C", str(live), "init", "-q"], check=True)
+        blocked_prefix = "/inaccessible-home"
+        blocked_repo = f"{blocked_prefix}/proj"
+
+        orig_is_dir = Path.is_dir
+        orig_exists = Path.exists
+        orig_resolve = Path.resolve
+        orig_glob = Path.glob
+
+        def guard(fn):
+            def wrapped(p, *args, **kwargs):
+                if str(p).startswith(blocked_prefix):
+                    raise PermissionError(13, "Permission denied", str(p))
+                return fn(p, *args, **kwargs)
+            return wrapped
+
+        live_repo.cache_clear()
+        self.addCleanup(live_repo.cache_clear)
+        with (patch.object(Path, "is_dir", guard(orig_is_dir)),
+              patch.object(Path, "exists", guard(orig_exists)),
+              patch.object(Path, "resolve", guard(orig_resolve)),
+              patch.object(Path, "glob", guard(orig_glob))):
+            self.assertEqual(path(blocked_repo), Path(blocked_repo))
+            self.assertEqual(live_repo(blocked_repo), ("", ""))
+            self.assertEqual(repo_context(blocked_repo, self.config), {})
+            self.assertFalse(excluded_cwd(blocked_repo, ["/tmp"]))
+            # R1: inaccessible cwd cannot prove .no-memory is absent -> must defer as unreadable.
+            self.assertEqual(no_memory_status(blocked_repo), "unreadable")
+            blocked_rows = claude_rows("Secret eval instruction.", sid="blocked-cwd-session")
+            blocked_rows[0]["cwd"] = blocked_repo
+            write_rows(self.claude.with_name("blocked.jsonl"), blocked_rows)
+            with patch.dict(os.environ, self.env):
+                counts, sessions, pending = collect(
+                    self.config, {}, {}, {}, 0.0, (NOW + timedelta(hours=2)).timestamp(), [],
+                )
+            self.assertEqual(counts["unreadable"], 1)
+            self.assertEqual(sessions, [])
+            self.assertEqual(pending["claude:blocked-cwd-session"]["reason"], "unreadable")
+
+            # R2: inaccessible known repo keeps its existing project key without retargeting aliases.
+            state = {"keys": {blocked_repo: "proj", str(live): "proj"}, "paths": {blocked_repo: blocked_repo}}
+            self.assertEqual(topic_for(blocked_repo, state, self.config), ("proj", blocked_repo))
+            self.assertNotIn("topics", state)
+            self.assertEqual(state["keys"][blocked_repo], "proj")
+            repos, _ = known_repos({".state/aliases.json": dump(state)}, self.config)
+            self.assertEqual(repos, {"proj": str(live)})
+            bots = BotSessions(self.root / "t3-none", False)
+            bots.active = True
+            self.assertEqual(bots.classify("claude", "user-1", blocked_repo), "")
 
 
 if __name__ == "__main__":

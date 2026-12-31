@@ -15,8 +15,8 @@ import subprocess
 import tempfile
 from uuid import uuid4
 
-from collect import (BOT_WORKSPACES, collect, dispatch_ids, excluded_cwd, has_no_memory_marker, live_repo, path,
-                     topic_for)
+from collect import (BOT_WORKSPACES, BotSessions, collect, dispatch_ids, excluded_cwd, live_repo,
+                     no_memory_status, path, t3_userdata_path, topic_for)
 from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path
 from filter import clean, scrub
 from publish import (PENDING_CANDIDATES, TYPES, apply_operations, append_report, entry_items, entry_project, migrate_aliases,
@@ -376,8 +376,11 @@ def repo_context(repo, config):
     for directory in sorted({main, top}):
         encoded = re.sub(r"[^A-Za-z0-9-]", "-", directory)
         memory = claude / "projects" / encoded / "memory"
-        sources.append({scrub(str(file)): read_private(file, NATIVE_FILE_BYTES)
-                        for file in sorted(memory.glob("*.md"))})
+        try:
+            md_files = sorted(memory.glob("*.md"))
+        except OSError:
+            md_files = []
+        sources.append({scrub(str(file)): read_private(file, NATIVE_FILE_BYTES) for file in md_files})
     rules = {}
     names = ["AGENTS.md", "CLAUDE.md", "README.md", "DESIGN.md", "docs/README.md"]
     for filename in names:
@@ -719,27 +722,38 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         since = min(since, datetime.fromisoformat(runs[-1]["time"]).timestamp())
     own_sessions = {session for row in runs for session in row.get("model_sessions", ())}
     known_cwds = {key: row.get("cwd", "") for key, row in sources.items() if isinstance(row.get("cwd"), str)}
+    bots = BotSessions(*t3_userdata_path(config))
     stats, candidates, pending = collect(config, sources, pending, aliases, since, now.timestamp(), dispatch_roots,
-                                         own_sessions)
+                                         own_sessions, bots=bots)
+    deferred_pending_candidates = set()
     if pending_candidates:
         exclusion = config.get("exclude_cwd_globs", ["/tmp", os.environ.get("TMPDIR", "")])
         exclusion = [os.path.normpath(os.path.expanduser(os.path.expandvars(glob))) for glob in exclusion if glob]
         delegated = dispatch_ids(dispatch_roots)
         for cid, row in list(pending_candidates.items()):
             ev_key = row["candidate"]["evidence"]["key"]
-            parts = ev_key.split(":")
-            session_key = ":".join(parts[:2]) if len(parts) >= 2 else ""
-            src, sid = (parts[0], parts[1]) if len(parts) >= 2 else ("", "")
+            src, sep1, rest = ev_key.partition(":")
+            sid, sep2, _ = rest.rpartition(":")
+            if not (sep1 and sep2):
+                src, sid = "", ""
+            session_key = f"{src}:{sid}" if src and sid else ""
             cwd = (sources.get(session_key, {}).get("cwd") or known_cwds.get(session_key, "")) if session_key else ""
             removed_by_collect = session_key in known_cwds and session_key not in sources
+            bot_reason = bots.classify(src, sid, cwd) if src and sid else ""
+            marker_status = no_memory_status(cwd) if cwd else ""
             if (removed_by_collect
+                    or bot_reason in ("t3-bot", "t3-workspace")
+                    or marker_status == "no-memory"
                     or (src, sid) in delegated
                     or (src == "codex" and sid in own_sessions)
                     or (cwd and (excluded_cwd(cwd, BOT_WORKSPACES)
-                                 or excluded_cwd(cwd, exclusion)
-                                 or has_no_memory_marker(cwd)))):
+                                 or excluded_cwd(cwd, exclusion)))):
                 pending_candidates.pop(cid, None)
                 summary["skips"]["excluded-pending-candidate"] += 1
+            elif bot_reason == "t3-pending" or marker_status == "unreadable":
+                deferred_pending_candidates.add(cid)
+                reason_key = "t3-pending" if bot_reason == "t3-pending" else "unreadable"
+                summary["deferred"][reason_key] = summary["deferred"].get(reason_key, 0) + 1
     summary["collect"] = dict(stats)
     print("collect " + dump(dict(stats)), flush=True)
     print("filter " + dump({"eligible_sessions": stats["eligible"], "complete_turns": stats["complete_turns"]}),
@@ -778,13 +792,19 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         moves = migrate_aliases(files, topic_aliases)
         if moves:
             aliases.setdefault("entry_moves", {}).update(moves)
-    known_topics = {key: repo for repo, key in aliases.get("keys", {}).items() if "[REDACTED]" not in repo}
+    known_topics = {}
+    for repo, key in aliases.get("keys", {}).items():
+        if "[REDACTED]" in repo:
+            continue
+        if key not in known_topics or (live_repo(known_topics[key])[1] != known_topics[key] and live_repo(repo)[1] == repo):
+            known_topics[key] = repo
     for candidate in candidates:
         topic = candidate["topic"]
         if topic:
             topic = topic_aliases.get(topic, topic)
             candidate["topic"] = candidate["state"]["topic"] = topic
-            known_topics[topic] = candidate["repo"]
+            if topic not in known_topics or live_repo(candidate["repo"])[1] == candidate["repo"]:
+                known_topics[topic] = candidate["repo"]
     pick_limit = config.get("max_sessions", 40)
     picks = select_sessions(candidates, pick_limit, ready)
     distilled = []
@@ -797,7 +817,9 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
                 reasons[session["key"]] = rule_status
         picks = []
     else:
-        for row in pending_candidates.values():
+        for cid, row in pending_candidates.items():
+            if cid in deferred_pending_candidates:
+                continue
             item = row["candidate"]
             if until is not None and item["said_at"] and datetime.fromisoformat(item["said_at"]).timestamp() >= until:
                 continue

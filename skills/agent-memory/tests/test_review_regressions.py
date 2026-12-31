@@ -380,15 +380,17 @@ with store.locked():
         self.assertEqual({row["key"] for row in candidates},{"claude:source-1","claude:source-3"})
 
     def test_D1_default_temporary_roots_exclude_independently_of_entrypoint(self):
-        for i, cwd in enumerate(("/tmp/chief-fixture", str(self.root / "scratch/chief-fixture"))):
+        custom_tmp = "/non-tmp-scratch"
+        for i, cwd in enumerate(("/tmp/chief-fixture", f"{custom_tmp}/chief-fixture", "/workspace/ordinary")):
             rows = claude_rows(sid=f"temp-{i}")
             rows[0].update(entrypoint="t3-code", cwd=cwd)
             write_rows(self.claude.with_name(f"t-{i}.jsonl"), rows)
-        with patch.dict(os.environ, {**self.env, "TMPDIR": str(self.root / "scratch")}):
-            counts, candidates, _ = collect(self.config, {}, {}, {}, NOW.timestamp()-86400,
+        default_config = {k: v for k, v in self.config.items() if k != "exclude_cwd_globs"}
+        with patch.dict(os.environ, {**self.env, "TMPDIR": custom_tmp}):
+            counts, candidates, _ = collect(default_config, {}, {}, {}, NOW.timestamp()-86400,
                                               datetime.now().timestamp(), [])
         self.assertEqual(counts["excluded-cwd"], 2)
-        self.assertFalse(candidates)
+        self.assertEqual({row["key"] for row in candidates}, {"claude:temp-2"})
 
     def test_bot_workspaces_in_any_t3_home_are_excluded(self):
         workspace = "/srv/dev-home/userdata/bots/bot-1/workspace/memory"
