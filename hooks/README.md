@@ -13,9 +13,9 @@ Antigravity (agy) and Claude Code run both hooks live. Codex runs `pretool_guard
 
 ## Writing Guard Rules
 
-- **Store rules privately.** Set `$RSTACK_RULES` to a JSON file or copy `guard_rules.example.json` to `$RSTACK_HOME/config/guard_rules.json` and edit it there. If the file is missing or unreadable, `pretool_guard.py` uses its built-in examples. A readable private file replaces those examples. Rules with invalid regexes are skipped individually. Keep rules from your own retrospectives private and change the repository only for improvements to the matching mechanism.
+- **Store rules privately.** Set `$RSTACK_RULES` to a JSON file or copy `guard_rules.example.json` to `$RSTACK_HOME/config/guard_rules.json` and edit it there. When the file is missing, the guard silently uses its built-in `force-push-main` rule. It warns to stderr and uses the same default if the file is unreadable, contains invalid JSON, or supplies a non-list rule set. A valid private list replaces the default, and `[]` or `{"rules": []}` disables all rules. Invalid rule entries are skipped individually. Keep rules from your own retrospectives private and change the repository only for improvements to the matching mechanism.
 - **Default to `ask`.** Use `deny` when the operation will fail. Explain the correct action and the override in the message.
-- **User confirmation.** A command ending with `# confirmed-by-user` is allowed and logged. Agents may add it only after explicit user approval.
+- **User confirmation.** After explicit user approval, append `# confirmed-by-user` as the final unquoted shell comment, starting on a new line or after whitespace. Only whitespace may follow the comment. The guard allows and logs the match when the comment is present.
 - **Match narrowly.** Rules match command positions, such as line starts and positions after shell operators, with optional `timeout` or `env` prefixes. The guard isolates heredoc bodies, quoted or escaped shell syntax, and comments, and joins shell line continuations. It still checks recognized CPU-count substitutions in double quotes.
 - **Help exemption.** Rules default to `exempt_help: true`. Only `-h` or `--help` before the argument terminator `--` in the matched command can exempt it. Use `"exempt_help": false` to guard help invocations too.
 - **Allow on error.** The script exits 0 on exceptions. Settings specify a five-second timeout.
@@ -23,16 +23,15 @@ Antigravity (agy) and Claude Code run both hooks live. Codex runs `pretool_guard
 - **Install at user level.** Leave repository and plugin hooks in place. Other hooks retain the right to deny.
 - **Log matches.** Each match writes rule, decision, session, and selftest to `$RSTACK_HOME/state/hooks/hits.jsonl`. Command text and working directories are excluded. agent-retro tracks matches, overrides as a proxy for false positives, and runs of zero hits. Fix excessive false positives and remove rules with persistently zero matches.
 - **Self-test each rule.** Include a `selftest` command that short-circuits with `false &&` and carries `# retro-selftest`. Run `python3 -I pretool_guard.py --selftests` to list active self-tests. agent-retro runs them individually with the Bash tool each cycle and expects a block and a log entry. Scans record them as `<rule>:selftest` and exclude them from real matches.
-- **Record the source.** Note which retrospective and problem produced each rule so its value can be reevaluated. Store provenance for private rules in `$RSTACK_HOME/agent-retro/ledger/changes.md`. The table lists the built-in examples.
+- **Record the source.** Note which retrospective and problem produced each rule so its value can be reevaluated. Store provenance for private rules in `$RSTACK_HOME/agent-retro/ledger/changes.md`. The `prod-config-cli` rule is available in [the example file](guard_rules.example.json).
 
 | ID | Decision | Matches | Source |
 |---|---|---|---|
-| force-push-main | ask | `git push --force` to main or master | Example |
-| prod-config-cli | deny | Production config changes via CLI, which approval controls reject | Example |
+| force-push-main | ask | `git push --force` to main or master | Built-in default |
 
 ## Delegation Nudge
 
-The default nudge threshold is 25 consecutive read-only calls (`NUDGE_THRESHOLD`). At twice that threshold (50 by default) and each subsequent interval, the stronger nudge asks the Lead to pause further investigation and delegate. It makes an exception for the last two or three steps and for non-delegable work such as multimodal-only or web-only research.
+The hook nudges once per read-only streak when the count reaches `NUDGE_THRESHOLD` (25 by default).
 
 A real shell invocation of `dispatch.sh`, a native delegation tool call (such as `delegate_task`), or a recognized write resets the count. Reading the dispatch script or mentioning it in quoted prose or a comment does not reset it. The hook skips subagents and sessions with `RSTACK_DISPATCHED=1`.
 

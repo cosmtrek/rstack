@@ -13,7 +13,9 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
+import tempfile
 import tomllib
 
 TABLE = "sandbox_workspace_write"
@@ -23,25 +25,41 @@ def grant(text, inbox):
     """Return the new config text, or None when nothing needs to change."""
     data = tomllib.loads(text)
     table = data.get(TABLE)
+    roots = []
     if table is None:
         block = f'[{TABLE}]\nwritable_roots = ["{inbox}"]\n'
         separator = "" if not text else ("\n" if text.endswith("\n") else "\n\n")
-        return text + separator + block
-    roots = table.get("writable_roots")
-    if roots is not None and inbox in roots:
-        return None
-    header = re.search(rf"^\[{TABLE}\][ \t]*\n", text, re.M)
-    if header is None:
-        raise SystemExit(f"无法定位 [{TABLE}]（可能是内联表），请手动把 {inbox} 加入 writable_roots")
-    if roots is None:
-        return text[:header.end()] + f'writable_roots = ["{inbox}"]\n' + text[header.end():]
-    line = re.compile(r"^(writable_roots[ \t]*=[ \t]*\[)(.*)\][ \t]*$", re.M)
-    found = line.search(text, header.end())
-    if found is None or "[" in found.group(2):
-        raise SystemExit(f"writable_roots 不是单行数组，请手动把 {inbox} 加进去")
-    inner = found.group(2).rstrip().rstrip(",")
-    inner = (inner + ", " if inner.strip() else "") + f'"{inbox}"'
-    return text[:found.start()] + found.group(1) + inner + "]" + text[found.end():]
+        updated = text + separator + block
+    else:
+        if not isinstance(table, dict) or not isinstance(table.get("writable_roots", []), list):
+            raise SystemExit("writable_roots 配置无效，请手动配置")
+        roots = table.get("writable_roots", [])
+        if inbox in roots:
+            return None
+        header = re.search(rf"^\[{TABLE}\][ \t]*\n", text, re.M)
+        if header is None:
+            raise SystemExit(f"无法定位 [{TABLE}]（可能是内联表），请手动把 {inbox} 加入 writable_roots")
+        if "writable_roots" not in table:
+            updated = text[:header.end()] + f'writable_roots = ["{inbox}"]\n' + text[header.end():]
+        else:
+            next_table = re.compile(r"^[ \t]*\[", re.M).search(text, header.end())
+            section_end = next_table.start() if next_table else len(text)
+            line = re.compile(r"^(writable_roots[ \t]*=[ \t]*\[)(.*)\][ \t]*$", re.M)
+            found = line.search(text, header.end(), section_end)
+            if found is None or "[" in found.group(2):
+                raise SystemExit(f"writable_roots 不是单行数组，请手动把 {inbox} 加进去")
+            inner = found.group(2).rstrip().rstrip(",")
+            inner = (inner + ", " if inner.strip() else "") + f'"{inbox}"'
+            updated = text[:found.start()] + found.group(1) + inner + "]" + text[found.end():]
+    try:
+        new_data = tomllib.loads(updated)
+    except tomllib.TOMLDecodeError:
+        raise SystemExit("更新后 TOML 无效，请手动配置") from None
+    if (new_data.get(TABLE) != {**(table or {}), "writable_roots": [*roots, inbox]}
+            or {key: value for key, value in new_data.items() if key != TABLE}
+            != {key: value for key, value in data.items() if key != TABLE}):
+        raise SystemExit("更新未能保留原有 TOML 配置，请手动配置")
+    return updated
 
 
 def agy_rules(memory):
@@ -102,13 +120,26 @@ def main():
     if updated is None:
         print(f"Codex 已允许写入：{inbox}")
         return
-    tomllib.loads(updated)  # never write a config Codex cannot parse
+    mode = 0o600
     if config.exists():
+        mode = stat.S_IMODE(config.stat().st_mode)
         backup = config.with_name(config.name + ".bak-agent-memory")
         if not backup.exists():
             shutil.copy2(config, backup)
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(updated)
+    destination = config.resolve()
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
+                                     prefix=".config-", delete=False) as temporary:
+        temp_path = Path(temporary.name)
+        try:
+            temporary.write(updated)
+            temporary.flush()
+            os.fchmod(temporary.fileno(), mode)
+            os.fsync(temporary.fileno())
+            temporary.close()
+            os.replace(temp_path, destination)
+        finally:
+            temp_path.unlink(missing_ok=True)
     print(f"Codex 沙箱可写：{inbox}（{config}）")
 
 

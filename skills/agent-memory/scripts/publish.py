@@ -11,11 +11,12 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from uuid import uuid4
 
-from common import MemoryError, atomic_write, dump, git_env, jsonl, private_path, sync_dir
+from common import MemoryError, atomic_write, dump, git_env, inspect_git, jsonl, private_path, sync_dir
 from filter import clean, scrub
 
 
@@ -71,6 +72,10 @@ def split_body(body):
     statement, _, how = body.partition(HOW)
     claim, _, why = statement.partition(WHY)
     return claim, why, how
+
+
+def digest(text):
+    return sha256(text.encode()).hexdigest()
 
 
 def entry_items(files):
@@ -188,8 +193,12 @@ def migrate_aliases(files, aliases):
             current = state.get(new, {})
             if (prior.get("last_reviewed") or "") > (current.get("last_reviewed") or ""):
                 prior, current = current, prior
-            state[new] = {**prior, **current, "aliases": normalize_review_aliases(
+            merged = {**prior, **current, "aliases": normalize_review_aliases(
                 [*current.get("aliases", []), *prior.get("aliases", [])])}
+            # Keep the hash with the status it was recorded for, including legacy status without a hash.
+            if "status" in current and "old_hash" not in current:
+                merged.pop("old_hash", None)
+            state[new] = merged
         files[REVIEW_STATE] = dump(state) + "\n"
     return moves
 
@@ -205,7 +214,7 @@ def scope_project(scope, known_topics):
 
 
 def apply_operations(files, operations, evidence, tombstones, aliases, today, batch, *,
-                     known_topics=(), note_operations=None, accepted=None, times=None):
+                     known_topics=(), note_operations=None, accepted=None, times=None, repo_heads=None):
     if aliases:
         migrate_aliases(files, aliases)
     directions = json.loads(files.get(".state/directions.json", "{}"))
@@ -214,6 +223,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
     blocked = {row["source_key"] for row in tombstones}
 
     acknowledged = note_operations or {}
+    repo_heads = repo_heads or {}
     for index, operation in enumerate(operations):
         trial = dict(files)
         trial_directions = dict(directions)
@@ -222,7 +232,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
         allowed = evidence | {key for key, target in acknowledged.items() if target == index}
         try:
             apply_operation(trial, trial_directions, operation, allowed, blocked, today, batch,
-                            delta, new_details, new_history, times or {}, known_topics)
+                            delta, new_details, new_history, times or {}, known_topics, repo_heads)
             if trial != files or trial_directions != directions:
                 rebuild_indexes(trial, trial_directions)
                 validate_index_limits(trial)
@@ -249,7 +259,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
 
 
 def apply_operation(files, directions, operation, evidence, blocked, today, batch, counts, details, history,
-                    times, known_topics):
+                    times, known_topics, repo_heads):
     # A slug is restricted to short kebab-case below, and English filenames such as
     # "delegate-reply-sends-confirmed-text" trip the long-token entropy check, so it is checked separately.
     unchecked = {key: value for key, value in operation.items() if key != "slug"} if isinstance(operation, dict) else None
@@ -304,6 +314,7 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
             return
     if kind == "archive":
         del files[old]
+        reset_entry_review(files, old)
         counts[kind] += 1
         history.append({"op": kind, "path": old, "sources": sources})
         return
@@ -360,6 +371,8 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
     if scrub(target) != target or scrub(body) != body:
         raise MemoryError("新条目路径或正文复扫发现凭证")
     files[target] = render_entry(fields, body)
+    if kind in ("update", "supersede") or project in repo_heads:
+        reset_entry_review(files, old, target, repo_head=repo_heads.get(project))
     if direction is not None:
         directions[project] = direction
     counts[kind] += 1
@@ -450,8 +463,84 @@ def normalize_review_aliases(aliases):
     return list(labels.values())[:32]
 
 
+def report_target(row, files, aliases):
+    original = row["target"]
+    target = original
+    moves = aliases.get("entry_moves", {})
+    visited = set()
+    while target not in files and target in moves and target not in visited:
+        visited.add(target)
+        target = moves[target]
+    if target in files:
+        return target
+    topic = aliases.get("topics", {}).get(entry_project(original))
+    if topic:
+        renamed = f"projects/{topic}/{Path(original).name}"
+        if renamed in files:
+            return renamed
+    return original
+
+
+def initial_state(store, files, aliases=None):
+    if REVIEW_STATE in files:
+        return review_entries(json.loads(files[REVIEW_STATE]))
+    filename = store.safe(REVIEW_STATE)
+    try:
+        fd = os.open(filename, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise MemoryError("旧复核状态无法读取") from None
+    try:
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            limit = 16 * 1024 * 1024
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise MemoryError("旧复核状态必须为普通文件")
+            raw = handle.read(limit + 1)
+        if len(raw.encode()) > limit:
+            raise MemoryError("旧复核状态过大")
+        state = review_entries(json.loads(raw))
+    except (OSError, ValueError, UnicodeError):
+        raise MemoryError("旧复核状态格式无效") from None
+    for row in state.values():
+        if isinstance(row, dict):
+            row.setdefault("status", "ok")
+    validate_review_state(state)
+    if clean(state) != state:
+        raise MemoryError("旧复核状态复扫发现凭证")
+    migrated = {}
+    for target, row in state.items():
+        moved = report_target({"target": target}, files, aliases or {}) if aliases else target
+        migrated[moved] = {**row, "aliases": normalize_review_aliases(row.get("aliases", []))}
+    return migrated
+
+
+def repo_head(repo):
+    head = inspect_git(repo, "rev-parse", "--verify", "HEAD") if repo else ""
+    return head if OID.fullmatch(head) else None
+
+
+def reset_entry_review(files, target, replacement=None, *, repo_head=None):
+    state = review_entries(json.loads(files.get(REVIEW_STATE, "{}")))
+    prior = state.pop(target, None)
+    if prior is None and not repo_head:
+        return
+    if replacement is not None:
+        prior = prior or {}
+        aliases = prior.get("aliases")
+        baseline = repo_head or prior.get("repo_head")
+        if aliases or baseline:
+            row = {"status": "ok", "old_hash": digest(files[replacement])}
+            if aliases:
+                row["aliases"] = aliases
+            if baseline:
+                row["repo_head"] = baseline
+            state[replacement] = row
+    files[REVIEW_STATE] = dump(state) + "\n"
+
+
 def validate_review_state(data):
-    allowed = {"last_reviewed", "repo_head", "status", "note", "suggestion", "aliases"}
+    allowed = {"last_reviewed", "repo_head", "status", "note", "suggestion", "aliases", "old_hash"}
     for target, row in review_entries(data).items():
         if not ENTRY.fullmatch(target) or not isinstance(row, dict) or row.keys() - allowed:
             raise MemoryError("复核状态条目无效")
@@ -466,6 +555,8 @@ def validate_review_state(data):
             raise MemoryError("复核仓库版本无效")
         if row.get("status") not in ("ok", "needs-verify"):
             raise MemoryError("复核状态无效")
+        if "old_hash" in row and (not isinstance(row["old_hash"], str) or not REVIEW_HASH.fullmatch(row["old_hash"])):
+            raise MemoryError("复核条目版本无效")
         if "note" in row and not single(row["note"], 1000):
             raise MemoryError("复核备注无效")
         if "suggestion" in row and row["suggestion"] not in ("suggest-update", "suggest-archive", "suggest-supersede"):
@@ -602,6 +693,9 @@ class Store:
 
     def snapshot(self, revision=None):
         revision = self.head() if revision is None else revision
+        return self.snapshot_selected(revision, lambda _: True)
+
+    def snapshot_selected(self, revision, predicate):
         if not revision:
             return {}
         result = {}
@@ -614,7 +708,8 @@ class Store:
                 raise MemoryError("私有 Git 提交包含未知文件")
             if mode != "100644" or kind != "blob":
                 raise MemoryError("私有 Git 提交包含不支持的文件类型")
-            objects.append((name, oid))
+            if predicate(name):
+                objects.append((name, oid))
         if not objects:
             return result
         env = git_env()

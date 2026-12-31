@@ -216,12 +216,13 @@ class SearchAndContext(Fixture):
                                          known_topics={topic, "other"})
         self.assertEqual(counts["add"], len(fields))
         files[f".state/batches/{batch}.json"] = dump({"notes": []})
-        self.store.commit(files, batch, "")
-        review_path = self.store.root / ".state" / "review-state.json"
         review = dump({"entries": {f"projects/{topic}/flight-manual.md": {
             "aliases": ["Falcon"], "status": "needs-verify",
         }}})
-        review_path.write_text(review)
+        files[".state/review-state.json"] = review
+        self.store.commit(files, batch, "")
+        review_path = self.store.root / ".state" / "review-state.json"
+        review_path.write_text("{}")
         head = self.store.head()
         lines = self.cli("find", "Schedule FALCON").stdout.splitlines()
         self.assertEqual([line.split("\t")[0] for line in lines],
@@ -238,7 +239,7 @@ class SearchAndContext(Fixture):
         combined = self.cli("find", "--topic", topic, "--global", "falcon").stdout
         self.assertEqual(len(combined.splitlines()), 3)
         self.assertEqual(self.store.head(), head)
-        self.assertEqual(review_path.read_text(), review)
+        self.assertEqual(review_path.read_text(), "{}")
 
     def test_consolidation_keeps_relevant_bodies_as_projects_grow(self):
         fields = {"name": "Old decision", "description": "When planning", "confirmed": "2025-01-02",

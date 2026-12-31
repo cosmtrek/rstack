@@ -125,13 +125,10 @@ def extract_commands(name, inp):
 MSG = ("[委派提醒] 本会话从上次派发或写操作以来已连续 {n} 次只读调用。"
        "按全局约定「读得多、改得多的活派出去」重新判断一次：剩下的取证还要读很多，就按约定的委派方式派出去"
        "（含 ≥2 个独立切面时默认同回合拆 2～4 路并发侦察）；几步内能收尾就继续。不用回复这条提醒。")
-MSG_HIGH = ("[委派提醒·升级] 本会话已连续 {n} 次只读调用且未派发，主会话继续深读的上下文成本极高。"
-            "除非明确只需最后 2～3 步收尾或属不可派发场景（如纯多模态/网页检索/无代码仓操作），否则立刻停止继续翻查，按全局委派约定把剩余取证拆成 1～4 路并发派出去。"
-            "不用回复这条提醒。")
 
 
 def _message(n):
-    return (MSG_HIGH if n >= THRESHOLD * 2 else MSG).format(n=n)
+    return MSG.format(n=n)
 
 
 def kind(name, inp):
@@ -147,22 +144,22 @@ def kind(name, inp):
 
 
 def _read_state(path):
-    """返回 (count, nudged_bucket)。兼容旧的单整数格式。"""
+    """返回 (count, nudged)。兼容旧的单整数和多档计数格式。"""
     try:
         with open(path, encoding="utf-8") as f:
             raw = f.read().strip()
         if "," in raw:
             a, b = raw.split(",", 1)
-            return int(a), int(b)
+            return int(a), int(int(b) > 0)
         n = int(raw or 0)
-        return n, n // THRESHOLD
+        return n, int(n >= THRESHOLD)
     except (OSError, ValueError):
         return 0, 0
 
 
-def _write_state(path, count, bucket):
+def _write_state(path, count, nudged):
     with open(path, "w", encoding="utf-8") as f:
-        f.write(f"{count},{bucket}")
+        f.write(f"{count},{nudged}")
 
 
 def _log_hit(sid, n, host=None):
@@ -185,10 +182,9 @@ def _main_agy(d, selftest=False):
     path = os.path.join(STATE, f"agy-{sid}")
     event = d.get("hookEventName") or ""
     if event == "PreInvocation":
-        n, bucket = _read_state(path)
-        cur_bucket = n // THRESHOLD
-        if n >= THRESHOLD and cur_bucket > bucket:
-            _write_state(path, n, cur_bucket)
+        n, nudged = _read_state(path)
+        if n >= THRESHOLD and not nudged:
+            _write_state(path, n, 1)
             if not selftest:
                 _log_hit(sid, n, host="agy")
             print(json.dumps({
@@ -200,12 +196,11 @@ def _main_agy(d, selftest=False):
     if event == "PostToolUse" or isinstance(d.get("toolCall"), dict):
         tc = d.get("toolCall") or {}
         k = kind(tc.get("name", ""), tc.get("args") or {})
-        if k != "skip":
-            n, bucket = _read_state(path)
-            if k == "reset":
-                _write_state(path, 0, 0)
-            else:
-                _write_state(path, n + 1, bucket)
+        if k == "reset":
+            _write_state(path, 0, 0)
+        elif k == "read":
+            n, nudged = _read_state(path)
+            _write_state(path, n + 1, nudged)
         print("{}")
         return
     print("{}")
@@ -232,10 +227,13 @@ def main(selftest=False):
     os.umask(0o077)
     os.makedirs(STATE, exist_ok=True)
     path = os.path.join(STATE, sid)
-    n, _ = _read_state(path)
-    n = 0 if k == "reset" else n + 1
-    _write_state(path, n, n // THRESHOLD)
-    if n and n % THRESHOLD == 0:
+    if k == "reset":
+        _write_state(path, 0, 0)
+        return
+    n, nudged = _read_state(path)
+    n += 1
+    _write_state(path, n, int(nudged or n >= THRESHOLD))
+    if n >= THRESHOLD and not nudged:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                                  "additionalContext": _message(n)}}, ensure_ascii=False))
         if not selftest:

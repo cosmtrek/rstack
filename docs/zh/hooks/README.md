@@ -13,12 +13,13 @@ Antigravity（agy）与 Claude Code 实时执行两个 hook；Codex 在存在 `h
 
 ## 守卫规则怎么写
 
-- **规则放私有文件**：`$RSTACK_RULES` 指定的 JSON，否则 `$RSTACK_HOME/config/guard_rules.json`（复制 `guard_rules.example.json` 再改）；
-  都没有或读不了时用 `pretool_guard.py` 里的内置示例。有私有文件就只用私有规则，示例不叠加；正则写坏的单条规则会被跳过。
+- **规则放私有文件**。使用 `$RSTACK_RULES` 指定的 JSON 文件，或复制 `guard_rules.example.json` 到 `$RSTACK_HOME/config/guard_rules.json` 后编辑。
+  文件缺失时静默采用内置的 `force-push-main` 规则。文件不可读、JSON 损坏或规则集不是列表时，向标准错误输出警告并采用同一默认规则。
+  有效的私有列表会替换默认规则，`[]` 或 `{"rules": []}` 会禁用全部规则。无效的单条规则会被跳过。
   从复盘里长出来的规则都和环境有关，只写进私有文件；仓库里只改匹配机制本身。
 
 - **默认 ask，确定会失败才 deny。** deny 的提示里写清怎么做才对（修复提示），并说明豁免方式。
-- **豁免**：命令末尾加 `# confirmed-by-user` 视为用户已确认，直接放行并记日志。agent 只能在用户明确同意后加。
+- **豁免**。用户明确同意后，在命令末尾另起一行或在空白字符后添加不带引号的 shell 注释 `# confirmed-by-user`。注释之后只能有空白字符。守卫放行并记录此次命中。
 - **匹配写窄**：在行首、shell 操作符之后等命令位置匹配，可带 `timeout` 或 `env` 前缀。守卫隔离 heredoc 正文、引号或转义中的 shell 语法和注释，并拼接续行。双引号内可识别的 CPU 核数命令替换仍会检查。
 - **帮助参数豁免**：规则默认 `exempt_help: true`。仅匹配命令自身在参数终止符 `--` 之前的 `-h` 或 `--help` 可豁免。设置 `"exempt_help": false` 可让规则同样检查帮助调用。
 - **出错放行**：脚本任何异常都 exit 0；settings 里 timeout 5 秒。
@@ -28,17 +29,16 @@ Antigravity（agy）与 Claude Code 实时执行两个 hook；Codex 在存在 `h
   豁免比例（≈误拦率）、连续零命中；误拦高就改，长期零命中就删。
 - **自测**：每条规则带一个 `selftest` 命令（用 `false &&` 短路、带 `# retro-selftest` 标记），`python3 -I pretool_guard.py --selftests`
   列出当前生效规则的自测命令；agent-retro 每期用 Bash 工具逐条跑一次，期望被拦并写日志；扫描时记为 `<rule>:selftest`，不算真实命中。
-- **来源**：每条规则记一行来源（哪一期复盘、什么问题），方便以后判断还要不要留。私有规则的来源记在私有台账（`$RSTACK_HOME/agent-retro/ledger/changes.md`），
-  下表只列内置示例。
+- **来源**。每条规则记一行来源（哪一期复盘、什么问题），方便以后判断还要不要留。私有规则的来源记在私有台账（`$RSTACK_HOME/agent-retro/ledger/changes.md`）。
+  `prod-config-cli` 规则见[示例文件](../../../hooks/guard_rules.example.json)。
 
 | id | 决策 | 拦什么 | 来源 |
 |---|---|---|---|
-| force-push-main | ask | `git push --force` 到 main / master（示例） | 示例 |
-| prod-config-cli | deny | 用 CLI 改 prod 配置（示例，一定被管控拒绝） | 示例 |
+| force-push-main | ask | `git push --force` 到 main / master | 内置默认规则 |
 
 ## 委派提醒（delegate-nudge）
 
-主会话连续只读调用达到阈值（默认 25，`NUDGE_THRESHOLD` 可调）时收到提醒。从两倍阈值（默认 50）起，每满一个阈值触发升级提醒，要求暂停深读、委派剩余调查。只差两三步收尾，或纯多模态、纯网页检索等无法委派的工作可继续。
+每段连续只读调用达到 `NUDGE_THRESHOLD`（默认 25）时，主会话收到一次提醒。
 
 shell 中实际调用 `dispatch.sh`、调用原生委派工具（如 `delegate_task`）或发生可识别的写操作时，计数清零。读取派发脚本，或在引用文本和注释里提到它，不会清零。子代理和 `RSTACK_DISPATCHED=1` 的会话跳过提醒。
 

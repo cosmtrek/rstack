@@ -19,8 +19,9 @@ from collect import (BOT_WORKSPACES, BotSessions, collect, dispatch_ids, exclude
                      no_memory_status, path, t3_userdata_path, topic_for)
 from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path
 from filter import clean, scrub
-from publish import (PENDING_CANDIDATES, TYPES, apply_operations, append_report, entry_items, entry_project, migrate_aliases,
-                     read_rows, scope_project, set_state, validate_candidate_body, validate_files,
+from publish import (PENDING_CANDIDATES, REVIEW_STATE, TYPES, apply_operations, append_report, entry_items,
+                     entry_project, initial_state, migrate_aliases, read_rows, repo_head, scope_project, set_state,
+                     validate_candidate_body, validate_files,
                      validate_pending_candidate)
 
 
@@ -1020,9 +1021,27 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
     accepted = set()
     evidence = {row["evidence"]["key"] for row in distilled}
     times = {row["evidence"]["key"]: row["said_at"] for row in distilled if row.get("said_at")}
+    scopes = {op["scope"] for op in operations if isinstance(op, dict) and isinstance(op.get("scope"), str)}
+    review_repos = {project: repo for repo, project in sorted(aliases.get("keys", {}).items())
+                    if f"topic:{project}" in scopes and os.path.isabs(repo) and scrub(repo) == repo
+                    and live_repo(repo)[1] == repo}
+    repo_heads = {project: oid for project, repo in review_repos.items() if (oid := repo_head(repo))}
+    imported_review = None
+    if operations and REVIEW_STATE not in files:
+        try:
+            legacy = initial_state(store, files, aliases)
+        except MemoryError:
+            # Keep unreadable legacy state available for diagnosis by explicit review.
+            repo_heads.clear()
+        else:
+            if legacy:
+                imported_review = files[REVIEW_STATE] = dump(legacy) + "\n"
     counts, details, history = apply_operations(files, operations, evidence, tombstones, {}, today, batch,
                                                  known_topics=known_topics,
-                                                 note_operations=note_acks, accepted=accepted, times=times)
+                                                 note_operations=note_acks, accepted=accepted, times=times,
+                                                 repo_heads=repo_heads)
+    if imported_review is not None and files.get(REVIEW_STATE) == imported_review:
+        del files[REVIEW_STATE]
     if consolidated:
         settle_candidates(pending_candidates, distilled, candidate_acks, accepted, skips, details)
     if pending_candidates or PENDING_CANDIDATES in before:

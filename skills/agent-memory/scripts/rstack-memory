@@ -16,8 +16,8 @@ from common import MemoryError, atomic_write, dump, jsonl, private_path
 from filter import scrub
 from pipeline import identifier, run
 from review import applied_head, report, resolve_entry, review
-from publish import (BATCH, ENTRY, Store, REVIEW_STATE, append_report, entry_items, entry_project, parse_entry, read_rows,
-                     rebuild_indexes, review_entries, set_state, split_body)
+from publish import (BATCH, ENTRY, Store, REVIEW_STATE, append_report, digest, entry_items, entry_project, parse_entry,
+                     read_rows, rebuild_indexes, reset_entry_review, review_entries, set_state, split_body)
 
 
 def options(home):
@@ -75,19 +75,15 @@ def find(store, words, *, here=False, topic=None, include_global=False):
     if not terms:
         raise MemoryError("find 需要至少一个关键词")
     head = applied_head(store)
-    files = store.snapshot(head)
+    files = store.snapshot_selected(head, lambda name: ENTRY.fullmatch(name) or name in {
+        REVIEW_STATE, ".state/aliases.json",
+    })
     aliases = json.loads(files.get(".state/aliases.json", "{}"))
     if here:
         topic, _ = topic_for(os.getcwd(), aliases, options(store.home))
         include_global = True
     topic = aliases.get("topics", {}).get(topic, topic)
-    raw_review = files.get(REVIEW_STATE)
-    if raw_review is None:
-        review_path = store.safe(REVIEW_STATE)
-        raw_review = review_path.read_text() if review_path.is_file() else "{}"
-        if store.head() != head:
-            raise MemoryError("记忆 Git HEAD 已变化")
-    review_state = review_entries(json.loads(raw_review))
+    review_state = review_entries(json.loads(files.get(REVIEW_STATE, "{}")))
     ranked = []
     for name, (fields, body) in entry_items(files).items():
         project = entry_project(name)
@@ -108,7 +104,8 @@ def find(store, words, *, here=False, topic=None, include_global=False):
                     break
         if any(hits):
             rank = (-sum(hits), here and project != topic, *(-count for count in hits), name)
-            verify = " [待核实]" if state.get("status") == "needs-verify" else ""
+            verify = " [待核实]" if (state.get("status") == "needs-verify"
+                                    and ("old_hash" not in state or state["old_hash"] == digest(files[name]))) else ""
             line = f"{fields['name']}\t{fields['confirmed']}{verify}\t{fields['description']}\t{store.root / name}"
             ranked.append((rank, line))
     for _, line in sorted(ranked):
@@ -203,6 +200,7 @@ def revert(store, target, now):
     else:
         target = resolve_entry(store, files, target)
         removals[target] = files.pop(target)
+        reset_entry_review(files, target)
     if not removals and not restored and not changed_directions:
         raise MemoryError("批次中没有可撤回的条目")
     for name, value in removals.items():
@@ -278,14 +276,21 @@ def rescan(store, target, now):
 
 
 def status(store):
-    files = store.snapshot()
+    head = store.head()
+    applied = store.safe(".state/applied") if head else None
+    try:
+        reconciled = not head or (applied.is_file() and applied.read_text().strip() == head)
+    except FileNotFoundError:
+        reconciled = False
+    files = store.snapshot(head)
     print(dump({
         "entries": len(entry_items(files)),
         "sources": len(read_rows(files, ".state/sources.jsonl")),
         "pending": len(read_rows(files, ".state/pending.jsonl")),
         "inbox": sum(1 for _ in store.notes()),
         "withdrawn_sources": len(read_rows(files, ".state/tombstones.jsonl")),
-        "head": store.head() or None,
+        "head": head or None,
+        "reconciled": reconciled,
     }))
 
 
@@ -327,6 +332,12 @@ def main():
     if args.command == "find":
         find(store, args.query, here=args.here, topic=args.topic, include_global=args.include_global)
         return
+    if args.command == "report":
+        report(store, options(home), now, args.entry, args.reason, args.evidence)
+        return
+    if args.command == "status":
+        status(store)
+        return
     if args.command == "run":
         try:
             since = datetime.fromisoformat(args.since.replace("Z", "+00:00")) if args.since else now - timedelta(days=1)
@@ -341,9 +352,6 @@ def main():
         review(store, options(home), now, dry=True, topic=args.topic, force=args.force)
         return
     with store.locked():
-        if args.command == "report":
-            report(store, options(home), now, args.entry, args.reason, args.evidence)
-            return
         store.recover()
         if args.command == "run":
             summary = run(store, config, now, since.timestamp(), False,
@@ -362,8 +370,6 @@ def main():
             revert(store, args.target, now)
         elif args.command == "rescan":
             rescan(store, args.batch, now)
-        else:
-            status(store)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Regression coverage for the implementation review and live dry-run findings."""
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
+import fcntl
 from io import StringIO
 import json
 import os
@@ -10,7 +11,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from test_memory import Fixture, NOW, SCRIPTS, STUB, claude_rows, model_op, write_rows
+from test_memory import ENTRY, Fixture, NOW, SCRIPTS, STUB, claude_rows, model_op, write_rows
 from collect import collect, topic_for
 from common import dump, jsonl
 from pipeline import identifier, run
@@ -335,11 +336,86 @@ with store.locked():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("Interrupted projection")
             projected_temps.append(path)
-        self.cli("status")
+        marker = self.store.root / ".state/applied"
+        self.assertFalse(marker.exists())
+        root_temps = list(self.store.root.glob(".write-*"))
+        with (self.home / ".memory.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = subprocess.run([sys.executable, "-I", str(SCRIPTS / "rstack-memory"), "status"],
+                                    env=self.env, text=True, capture_output=True, timeout=10, check=True)
+        status = json.loads(result.stdout)
+        self.assertFalse(status["reconciled"])
+        self.assertEqual(status["head"], self.store.head())
+        self.assertFalse(marker.exists())
+        self.assertTrue(all(path.exists() for path in root_temps + projected_temps))
+        self.cli("run", "--no-review")
+        self.assertTrue(json.loads(self.cli("status").stdout)["reconciled"])
         self.assertFalse(list(self.store.root.glob(".write-*")))
         self.assertTrue(all(not path.exists() for path in projected_temps))
         self.assertEqual(concurrent.read_text(), "In-progress note")
         self.assertIn("MEMORY.md", self.store.snapshot())
+
+    def test_report_only_writes_inbox_while_publish_lock_is_held(self):
+        files, batch, head = self.batch()
+        code = """
+import os, runpy, sys
+from pathlib import Path
+script, entry, inbox = sys.argv[1:]
+inbox = Path(inbox)
+def check_write(event, args):
+    if event == "open":
+        path, _, flags = args
+        paths = [path] if isinstance(path, (str, bytes)) and path != os.devnull and (
+            flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)) else ()
+    elif event == "os.rename":
+        paths = args[:2]
+    elif event in ("os.mkdir", "os.remove", "os.rmdir"):
+        paths = args[:1]
+    else:
+        return
+    assert all(Path(os.fsdecode(path)).is_relative_to(inbox) for path in paths), (event, paths)
+sys.addaudithook(check_write)
+sys.argv = [script, "report", entry, "--reason", "Check wording"]
+runpy.run_path(script, run_name="__main__")
+"""
+        inbox = self.store.root / "inbox"
+        with self.store.locked():
+            head = self.store.commit(files, batch, head)
+            result = subprocess.run([sys.executable, "-IB", "-c", code, str(SCRIPTS / "rstack-memory"),
+                                     ENTRY, str(inbox)], env=self.env, cwd=self.root,
+                                    capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rid = result.stdout.strip()
+        self.assertTrue((inbox / "reports" / f"{rid}.json").is_file())
+        self.assertEqual(self.store.head(), head)
+
+    def test_orphan_reports_get_a_revertible_cleanup_batch_without_model_calls(self):
+        files, batch, head = self.batch()
+        with self.store.locked():
+            self.store.commit(files, batch, head)
+        rid = self.cli("report", ENTRY, "--reason", "Check wording").stdout.strip()
+        inbox = self.store.root / f"inbox/reports/{rid}.json"
+        self.cli("revert", ENTRY)
+        before = self.store.snapshot()
+        head = self.store.head()
+        self.stub("raise AssertionError('orphan must not reach the model')")
+        preview = json.loads(self.cli("review", "--dry-run").stdout.removeprefix("review "))
+        self.assertEqual(preview, {"selected": 0, "calls": 0, "reports": 1, "dry_run": True})
+        self.assertEqual(self.store.head(), head)
+        self.assertTrue(inbox.exists())
+        result = json.loads(self.cli("review").stdout.removeprefix("review "))
+        self.assertEqual(result, {"selected": 0, "calls": 0, "reports": 1, "dry_run": False})
+        self.assertFalse((self.home / "memory-budget.json").exists())
+        self.assertFalse(inbox.exists())
+        batch = self.store.git("log", "-1", "--format=%(trailers:key=Memory-Batch,valueonly)").strip()
+        manifest = json.loads(self.store.snapshot()[f".state/batches/{batch}.json"])
+        self.assertEqual(manifest["kind"], "review")
+        self.assertEqual(manifest["reports"], [rid])
+        self.cli("revert", batch)
+        after = self.store.snapshot()
+        self.assertEqual({name: value for name, value in after.items() if not name.startswith(".state/batches/")},
+                         {name: value for name, value in before.items() if not name.startswith(".state/batches/")})
+        self.assertFalse(inbox.exists())
 
     def test_R11_corrupt_middle_line_resynchronizes_partial_tail_stays_pending(self):
         first = claude_rows("Prefer this incomplete turn.")[:1]

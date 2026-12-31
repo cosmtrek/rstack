@@ -1,7 +1,6 @@
 """Collect bounded review evidence and publish advisory state."""
 from collections import Counter, defaultdict
 from datetime import date, timedelta
-from hashlib import sha256
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -12,10 +11,10 @@ import sys
 from collect import live_repo, path, topic_for
 from common import MemoryError, atomic_write, dump, inspect_git
 from filter import PRIVATE_KEY, REDACTED, clean, scrub
-from pipeline import Budget, Model, identifier, keywords, read_rules
+from pipeline import Budget, Model, identifier, read_rules
 from publish import (BATCH, ENTRY, OID, REVIEW_HASH, REVIEW_STATE, REVIEW_VERDICTS, append_report,
-                     entry_items, entry_project, markdown, normalize_review_aliases, review_entries, single,
-                     validate_files, validate_review_state)
+                     digest, entry_items, entry_project, initial_state, markdown, normalize_review_aliases,
+                     repo_head, report_target, single, validate_files)
 
 
 DOCS = {"SKILL.md", "AGENTS.md", "CLAUDE.md", "DESIGN.md", "README.md"}
@@ -51,10 +50,6 @@ def resolve_entry(store, files, target):
     return target
 
 
-def digest(text):
-    return sha256(text.encode()).hexdigest()
-
-
 def valid_reason(value):
     return (isinstance(value, str) and bool(value.strip()) and len(value.encode()) <= 4096
             and all(ord(char) >= 32 or char in "\n\t" for char in value))
@@ -87,17 +82,12 @@ def read_reports(store):
 
 def report(store, config, now, target, reason, evidence):
     head = applied_head(store)
-    files = store.snapshot(head)
+    files = store.snapshot_selected(head, ENTRY.fullmatch)
     target = resolve_entry(store, files, target)
     reason, evidence = scrub(reason.strip()), scrub(evidence.strip())
     if not valid_reason(reason) or (evidence and not single(evidence, 1024)):
         raise MemoryError("report 需要原因（最多 4096 字节）和可选单行依据（最多 1024 字符）")
     old_hash = digest(files[target])
-    aliases = json.loads(files.get(".state/aliases.json", "{}"))
-    for row in read_reports(store):
-        if (report_target(row, files, aliases), row["old_hash"], row["evidence"]) == (target, old_hash, evidence):
-            print(row["id"])
-            return
     rid = identifier(now)
     row = {"id": rid, "target": target, "old_hash": old_hash, "reason": reason, "evidence": evidence}
     cwd = os.getcwd()
@@ -117,66 +107,9 @@ def known_repos(files, config):
         root = str(path(candidate))
         if live_repo(root)[0] and scrub(root) == root:
             topic_for(root, state, config)
-    repos = {topic: root for root, topic in state.get("keys", {}).items()
+    repos = {topic: root for root, topic in sorted(state.get("keys", {}).items())
              if os.path.isabs(root) and scrub(root) == root and live_repo(root)[1] == root}
     return repos, state
-
-
-def report_target(row, files, aliases):
-    original = row["target"]
-    target = original
-    moves = aliases.get("entry_moves", {})
-    visited = set()
-    while target not in files and target in moves and target not in visited:
-        visited.add(target)
-        target = moves[target]
-    if target in files:
-        return target
-    topic = aliases.get("topics", {}).get(entry_project(original))
-    if topic:
-        renamed = f"projects/{topic}/{Path(original).name}"
-        if renamed in files:
-            return renamed
-    return original
-
-
-def initial_state(store, files, aliases=None):
-    if REVIEW_STATE in files:
-        return review_entries(json.loads(files[REVIEW_STATE]))
-    filename = store.safe(REVIEW_STATE)
-    try:
-        fd = os.open(filename, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return {}
-    except OSError:
-        raise MemoryError("旧复核状态无法读取") from None
-    try:
-        with os.fdopen(fd, encoding="utf-8") as handle:
-            limit = 16 * 1024 * 1024
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                raise MemoryError("旧复核状态必须为普通文件")
-            raw = handle.read(limit + 1)
-        if len(raw.encode()) > limit:
-            raise MemoryError("旧复核状态过大")
-        state = review_entries(json.loads(raw))
-    except (OSError, ValueError, UnicodeError):
-        raise MemoryError("旧复核状态格式无效") from None
-    for row in state.values():
-        if isinstance(row, dict):
-            row.setdefault("status", "ok")
-    validate_review_state(state)
-    if clean(state) != state:
-        raise MemoryError("旧复核状态复扫发现凭证")
-    migrated = {}
-    for target, row in state.items():
-        moved = report_target({"target": target}, files, aliases or {}) if aliases else target
-        migrated[moved] = {**row, "aliases": normalize_review_aliases(row.get("aliases", []))}
-    return migrated
-
-
-def repo_head(repo):
-    head = inspect_git(repo, "rev-parse", "--verify", "HEAD") if repo else ""
-    return head if OID.fullmatch(head) else None
 
 
 def diff_paths(repo, old, head):
@@ -203,8 +136,9 @@ def expired(text, today, reviewed=""):
     return False
 
 
-def choose(files, state, reports, repos, now, config, topic, force):
+def choose(files, state, reports, repos, now, config, topic, force, *, automatic=False):
     heads = {project: repo_head(root) for project, root in repos.items()}
+    baselines = {}
     diffs = {}
     fast, slow = [], []
     cooldown = now.date() - timedelta(days=min(config.get("review_cooldown_days", 7),
@@ -215,23 +149,29 @@ def choose(files, state, reports, repos, now, config, topic, force):
             continue
         prior = state.get(target, {})
         head, old = heads.get(project), prior.get("repo_head")
+        if head and not old:
+            confirmed = fields["confirmed"]
+            baseline_key = (project, confirmed)
+            if baseline_key not in baselines:
+                baselines[baseline_key] = inspect_git(
+                    repos[project], "rev-list", "-1", f"--before={confirmed}T23:59:59Z", head, "--")
+            old = baselines[baseline_key]
+            if old and old != head:
+                prior = {**prior, "repo_head": old}
         key = (project, old, head)
         if head and key not in diffs:
             diffs[key] = diff_paths(repos[project], old, head)
         changes = diffs.get(key, [])
         text = fields["description"] + "\n" + body
-        terms = keywords(text)
-        drift = any(name.casefold() in text.casefold()
-                    or keywords(str(PurePosixPath(name).with_suffix(""))) & terms for name in changes)
+        drift = any(re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w./-])", text, re.I) for name in changes)
         reviewed = prior.get("last_reviewed", "")
         rank = 0 if reports[target] else 1 if drift else 2 if expired(body, now.date(), reviewed) else None
         item = {"target": target, "old_hash": digest(files[target]), "entry": files[target],
                 "project": project, "repo_head": head, "previous": prior}
         if rank is not None:
             fast.append((rank, target, item, changes))
-        else:
-            if force or not reviewed or reviewed <= cooldown.isoformat():
-                slow.append((reviewed, target, item, changes))
+        elif not automatic and (force or not reviewed or reviewed <= cooldown.isoformat()):
+            slow.append((reviewed, target, item, changes))
     rotation = sorted(slow)[:config.get("review_rotation_limit", 4)]
     return [(item, changes) for _, _, item, changes in
             (sorted(fast) + rotation)[:config.get("review_max_entries", 8)]]
@@ -324,7 +264,7 @@ def unique_rows(rows, key):
             and ids[row[key]] == 1)
 
 
-def settle(answer, selected, state, today):
+def settle(answer, selected, state, today, report_members):
     review_fields = {"target", "old_hash", "verdict", "note", "verification", "aliases"}
     report_fields = {"id", "target", "old_hash", "disposition"}
     reviews, dispositions = answer.get("reviews"), answer.get("report_dispositions")
@@ -359,7 +299,7 @@ def settle(answer, selected, state, today):
         labels = normalize_review_aliases([*previous.get("aliases", []), *aliases])
         status = "ok" if verdict == "ok" else "needs-verify"
         result = {"last_reviewed": today, "repo_head": item["repo_head"] or previous.get("repo_head"),
-                  "status": status, "note": note.strip(), "aliases": labels}
+                  "status": status, "old_hash": item["old_hash"], "note": note.strip(), "aliases": labels}
         if verdict.startswith("suggest-"):
             result["suggestion"] = verdict
         state[target] = result
@@ -377,8 +317,25 @@ def settle(answer, selected, state, today):
         if reviewed and row.get("old_hash") == report["old_hash"]:
             expected = "checked" if reviewed == report["old_hash"] else "stale"
             if row.get("disposition") == expected:
-                consumed.append(row["id"])
+                consumed.extend(report_members[row["id"]])
     return details, consumed, invalid
+
+
+def publish_review(store, files, head, now, state, details, consumed, invalid, *, dry):
+    batch = identifier(now)
+    today = now.date().isoformat()
+    counts = {"review": len(details), "reports": len(consumed)}
+    if details:
+        files[REVIEW_STATE] = dump(state) + "\n"
+    append_report(files, today, counts, details, {"kind": "review", "invalid_reviews": invalid})
+    files[f".state/batches/{batch}.json"] = dump({
+        "kind": "review", "reports": sorted(consumed), "notes": [], "sources": [],
+        "operations": [], "counts": counts, "time": now.isoformat(),
+    }) + "\n"
+    if dry:
+        validate_files(files)
+    else:
+        store.commit(files, batch, head)
 
 
 def review(store, config, now, *, dry=False, topic=None, force=False, automatic=False):
@@ -389,13 +346,32 @@ def review(store, config, now, *, dry=False, topic=None, force=False, automatic=
     files = store.snapshot(head)
     repos, aliases = known_repos(files, config)
     state = initial_state(store, files, aliases)
+    topics = aliases.get("topics", {})
+    topic = topics.get(topic, topic)
     reports = defaultdict(list)
+    representatives, report_members = {}, defaultdict(list)
+    orphans = []
     for row in read_reports(store):
-        reports[report_target(row, files, aliases)].append(row)
-    topic = aliases.get("topics", {}).get(topic, topic)
-    choices = choose(files, state, reports, repos, now, config, topic, force)
+        target = report_target(row, files, aliases)
+        rid = row["id"]
+        if not ENTRY.fullmatch(target) or target not in files:
+            project = entry_project(target) if ENTRY.fullmatch(target) else None
+            if topic is None or topics.get(project, project) == topic:
+                orphans.append(rid)
+            continue
+        locator = dump((row.get("topic") or "", row.get("repo") or ""))
+        key = (target, row["old_hash"], row["reason"], row["evidence"], locator)
+        if key not in representatives:
+            representatives[key] = rid
+            reports[target].append(row)
+        report_members[representatives[key]].append(rid)
+    choices = choose(files, state, reports, repos, now, config, topic, force, automatic=automatic)
     if not choices:
-        summary(selected=0, calls=0)
+        if orphans:
+            publish_review(store, files, head, now, state, [], orphans, 0, dry=dry)
+            summary(selected=0, calls=0, reports=len(orphans), dry_run=dry)
+        else:
+            summary(selected=0, calls=0)
         return
     today = now.date().isoformat()
     dispatch = path(config.get("dispatch_home") or str(store.home))
@@ -451,19 +427,9 @@ def review(store, config, now, *, dry=False, topic=None, force=False, automatic=
     if answer is None:
         summary(selected=len(selected), calls=0, skipped="budget")
         return
-    details, consumed, invalid = settle(answer, selected, state, today)
-    if details:
-        batch = identifier(now)
-        counts = {"review": len(details), "reports": len(consumed)}
-        files[REVIEW_STATE] = dump(state) + "\n"
-        append_report(files, today, counts, details, {"kind": "review", "invalid_reviews": invalid})
-        files[f".state/batches/{batch}.json"] = dump({
-            "kind": "review", "reports": sorted(consumed), "notes": [], "sources": [],
-            "operations": [], "counts": counts, "time": now.isoformat(),
-        }) + "\n"
-        if dry:
-            validate_files(files)
-        else:
-            store.commit(files, batch, head)
+    details, consumed, invalid = settle(answer, selected, state, today, report_members)
+    consumed.extend(orphans)
+    if details or consumed:
+        publish_review(store, files, head, now, state, details, consumed, invalid, dry=dry)
     summary(selected=len(selected), calls=1, accepted=len(details), reports=len(consumed),
             invalid_reviews=invalid, dry_run=dry)

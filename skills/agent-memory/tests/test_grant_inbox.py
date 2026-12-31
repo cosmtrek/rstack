@@ -1,12 +1,14 @@
 from pathlib import Path
 import sys
+import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from grant_inbox import grant, grant_agy
+from grant_inbox import grant, grant_agy, main
 
 INBOX = "/srv/rstack/memory/inbox"
 
@@ -43,6 +45,29 @@ class GrantInboxTests(unittest.TestCase):
         text = '[sandbox_workspace_write]\nwritable_roots = [\n  "/srv/a",\n]\n'
         with self.assertRaises(SystemExit):
             grant(text, INBOX)
+
+    def test_multiline_array_does_not_match_the_following_table(self):
+        text = '[sandbox_workspace_write]\nwritable_roots = [\n  "/srv/a",\n]\n[other]\nwritable_roots = []\n'
+        with self.assertRaisesRegex(SystemExit, "不是单行数组"):
+            grant(text, INBOX)
+        self.assertEqual(tomllib.loads(text)["other"]["writable_roots"], [])
+
+    def test_failed_replace_preserves_config_and_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.toml"
+            original = '[features]\nhooks = true\n'
+            config.write_text(original)
+            with patch.object(sys, "argv", ["grant_inbox.py", INBOX, str(config)]):
+                with patch("grant_inbox.os.replace", side_effect=OSError("interrupted")) as replace:
+                    with self.assertRaisesRegex(OSError, "interrupted"):
+                        main()
+                self.assertEqual(Path(replace.call_args.args[0]).parent, config.parent)
+                self.assertEqual(config.read_text(), original)
+                self.assertEqual(config.with_suffix(".toml.bak-agent-memory").read_text(), original)
+                self.assertEqual(list(config.parent.glob(".config-*")), [])
+                main()
+            self.assertEqual(roots(config.read_text()), [INBOX])
+            self.assertEqual(config.with_suffix(".toml.bak-agent-memory").read_text(), original)
 
 
 class GrantAgyTests(unittest.TestCase):

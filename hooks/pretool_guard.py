@@ -3,20 +3,19 @@
 
 规则（见同目录 README.md）：
 - 默认 decision=ask；只有「一定会失败」的操作才 deny。
-- 匹配写窄；命令里带 `# confirmed-by-user` 视为用户已确认，直接放行（仍记日志）。
+- 匹配写窄；命令以 `# confirmed-by-user` shell 注释结尾才视为用户已确认，直接放行（仍记日志）。
 - 出错就放行：任何异常都 exit 0，不影响正常命令。
 - 每次命中写一行到 $RSTACK_HOME/state/hooks/hits.jsonl（RSTACK_HOME 默认 ~/.rstack），供 agent-retro 统计命中率和误拦率。
-- 规则来源：$RSTACK_RULES 指定的 JSON 文件，否则 $RSTACK_HOME/config/guard_rules.json；都没有（或读不了）就用下面的内置示例。
+- 规则来源：$RSTACK_RULES 指定的 JSON 文件，否则 $RSTACK_HOME/config/guard_rules.json；都没有（或读不了）就用内置默认规则。
   环境相关的规则只写进私有文件，不进公开仓库。格式见 guard_rules.example.json。
 - `--selftests`：逐行打印当前生效规则的 selftest 命令，供 agent-retro 每期自测。
 """
-import json, os, re, sys, time
+import json, os, re, shlex, sys, time
 
 RSTACK_HOME = os.path.expanduser(os.environ.get("RSTACK_HOME") or "~/.rstack")
 
-# 每条规则来自一次复盘：某个命令「一定会失败」或「代价高到必须先问」。下面两条是内置示例；
-# 你自己复盘出来的规则写进 $RSTACK_HOME/config/guard_rules.json（私有，不进仓库），有它就不用这里的示例。
-EXAMPLE_RULES = [
+# 缺少有效私有配置时，保留通用的高代价操作确认规则。
+DEFAULT_RULES = [
     {
         "id": "force-push-main",
         # 强推主干：一定是高代价操作，但偶尔确实要做，所以 ask 而不是 deny
@@ -27,20 +26,15 @@ EXAMPLE_RULES = [
         # agent-retro 每期用 Bash 工具跑一次，期望被拦且写日志；false 短路，hook 失效也不会真执行
         "selftest": "false && git push --force origin main  # retro-selftest",
     },
-    {
-        "id": "prod-config-cli",
-        # 示例：某个配置中心的 prod 环境只能在网页上改，CLI 一定被拒，所以 deny 并给出正确做法
-        "pattern": r"mycli\s+config\s+(?:create|update)\b(?=[^\n;&|]*--env[ =]prod\b)",
-        "decision": "deny",
-        "reason": "prod 配置用 CLI 改一定会被审批管控拒绝。把要改的 key、值、说明整理成表交给用户在网页上改。"
-                  "如果用户明确说管控已放开，在命令末尾加 `# confirmed-by-user` 重跑。",
-        "selftest": "false && mycli config update app.key --env prod  # retro-selftest",
-    },
 ]
 OVERRIDE = "# confirmed-by-user"
 # 只在命令执行位置匹配：行首、;、&&、||、|、( 之后，可带 timeout / env 前缀
 CMD_POS = r"(?:^|[;&|(]|\btimeout\s+\S+\s+|\benv\s+(?:\S+=\S+\s+)*)\s*"
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?\n.*?^\s*\2\s*$", re.S | re.M)
+HEREDOC_START = re.compile(
+    r"""<<(-?)[ \t]*((?:'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[^\n]|[^ \t\n;&|()<>\\'"])+)"""
+)
+ANSI_QUOTE = re.compile(r"\$'(?:[^'\\]|\\[\s\S])*'")
 SHELL_LITERAL = re.compile(r"""'[^']*'|(?<![^\s;&|(])#[^\n]*|\\(?:\r?\n|[^\r\n])""")
 LITERAL_SYNTAX = re.compile(r"""[\s;&|()<>"'\\#]""")
 NPROC_EXPANSION = re.compile(r"\$\(\s*(?:nproc|getconf\s+_NPROCESSORS_ONLN)\s*\)")
@@ -60,17 +54,47 @@ def _unescape_double_quoted(raw):
     return re.sub(r'\\(["\\$`])', r"\1", raw)
 
 
-def executable_text(cmd):
-    cmd = HEREDOC.sub("<<HEREDOC", cmd)
+def _skip_heredoc_bodies(cmd, pos, heredocs):
+    for delimiter, strip_tabs, quoted in heredocs:
+        continued = ""
+        while pos < len(cmd):
+            line_end = cmd.find("\n", pos)
+            if line_end == -1:
+                return len(cmd)
+            line = continued + cmd[pos:line_end]
+            pos = line_end + 1
+            if not quoted and (len(line) - len(line.rstrip("\\"))) % 2:
+                continued = line[:-1]
+                continue
+            continued = ""
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+    return pos
+
+
+def _scan_shell(cmd, *, check_override=False):
+    if not check_override:
+        cmd = HEREDOC.sub("<<HEREDOC", cmd)
     substitutions = []
+    override = False
 
     def scan(pos, closing=None):
+        nonlocal override
         parts = []
+        heredocs = []
         depth = 0
         while pos < len(cmd):
             ch = cmd[pos]
             if ch == closing and depth == 0:
-                return "".join(parts), pos + 1
+                return "".join(parts), len(cmd) if heredocs else pos + 1
+            if check_override and ch == "`":
+                _, pos = scan(pos + 1, "`")
+                parts.append("·")
+                continue
+            if check_override and cmd.startswith(("${", "$(("), pos):
+                _, pos = scan(pos + 2, "}" if cmd[pos + 1] == "{" else ")")
+                parts.append("·")
+                continue
             if cmd.startswith("$(", pos) and not cmd.startswith("$((", pos):
                 body, pos = scan(pos + 2, ")")
                 # Match each substitution as a command without exposing its syntax to the enclosing word.
@@ -90,7 +114,7 @@ def executable_text(cmd):
                 parts.append(LITERAL_SYNTAX.sub("·", ch))
             else:
                 if ch == '"':
-                    nested = bool(NESTED_SHELL.search("".join(parts)))
+                    nested = not check_override and bool(NESTED_SHELL.search("".join(parts)))
                     start = pos + 1
                     body, pos = scan(start, '"')
                     if nested:
@@ -98,6 +122,47 @@ def executable_text(cmd):
                         substitutions.append(executable_text(_unescape_double_quoted(raw_inner)))
                     parts.append(body or "·")
                     continue
+                if check_override:
+                    if cmd.startswith("$'", pos):
+                        quoted = ANSI_QUOTE.match(cmd, pos)
+                        if not quoted:
+                            return "".join(parts), len(cmd)
+                        parts.append("·")
+                        pos = quoted.end()
+                        continue
+                    if cmd.startswith("<<<", pos):
+                        parts.append("<<<")
+                        pos += 3
+                        continue
+                    if cmd.startswith("<<", pos):
+                        start = HEREDOC_START.match(cmd, pos)
+                        if not start or "$" in start[2]:
+                            return "".join(parts), len(cmd)
+                        try:
+                            delimiter, = shlex.split(start[2])
+                        except ValueError:
+                            return "".join(parts), len(cmd)
+                        heredocs.append((delimiter, bool(start[1]), delimiter != start[2]))
+                        parts.append("·")
+                        pos = start.end()
+                        continue
+                    if ch == "\n" and heredocs:
+                        pos = _skip_heredoc_bodies(cmd, pos + 1, heredocs)
+                        heredocs.clear()
+                        parts.append("\n")
+                        continue
+                    if ch == "#":
+                        prior = parts[-1][-1] if parts else "\n"
+                        # Inside parameter expansions, # is shell syntax, not a comment.
+                        if closing != "}" and prior in " \t\n;&|()<>":
+                            if closing is None and not heredocs and prior in " \t\n":
+                                override = cmd[pos:].rstrip() == OVERRIDE
+                            line_end = cmd.find("\n", pos)
+                            pos = len(cmd) if line_end == -1 else line_end
+                        else:
+                            parts.append(ch)
+                            pos += 1
+                        continue
                 match = SHELL_LITERAL.match(cmd, pos)
                 if match:
                     token = match.group()
@@ -105,11 +170,13 @@ def executable_text(cmd):
                         parts.append("#")
                     elif not token.startswith("\\") or not token.endswith("\n"):
                         body = token[1:] if token.startswith("\\") else token[1:-1]
-                        if token.startswith("'") and NESTED_SHELL.search("".join(parts)):
+                        if not check_override and token.startswith("'") and NESTED_SHELL.search("".join(parts)):
                             substitutions.append(executable_text(body))
                         parts.append(LITERAL_SYNTAX.sub("·", body) or "·")
                     pos = match.end()
                     continue
+                if check_override and ch == "'":
+                    return "".join(parts), len(cmd)
                 if closing == ")":
                     if ch == "(":
                         depth += 1
@@ -120,7 +187,16 @@ def executable_text(cmd):
         return "".join(parts), pos
 
     outer, _ = scan(0)
-    return "\n;\n".join([outer, *substitutions])
+    return "\n;\n".join([outer, *substitutions]), override
+
+
+def executable_text(cmd):
+    return _scan_shell(cmd)[0]
+
+
+def has_user_override(cmd):
+    """Recognize confirmation only as the final outer shell comment."""
+    return cmd.rstrip().endswith(OVERRIDE) and _scan_shell(cmd, check_override=True)[1]
 
 
 def matched_rule(cmd, rules):
@@ -144,16 +220,20 @@ LOG = os.path.join(RSTACK_HOME, "state", "hooks", "hits.jsonl")
 
 
 def load_rules():
-    """私有规则文件优先：顶层是规则列表，或 {"rules": [...]}。读不了、格式不对就回退内置示例；单条规则坏了只跳过那一条。"""
+    """私有列表优先，包括显式空列表。单条规则无效时只跳过该条。"""
     path = os.environ.get("RSTACK_RULES") or os.path.join(RSTACK_HOME, "config", "guard_rules.json")
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as f:
             data = json.load(f)
-    except Exception:
-        return EXAMPLE_RULES
+    except FileNotFoundError:
+        return DEFAULT_RULES
+    except (OSError, ValueError, RecursionError):
+        print("pretool_guard: cannot read or parse private rules; using defaults", file=sys.stderr)
+        return DEFAULT_RULES
     rules = data.get("rules") if isinstance(data, dict) else data
     if not isinstance(rules, list):
-        return EXAMPLE_RULES
+        print("pretool_guard: private rules must be a list; using defaults", file=sys.stderr)
+        return DEFAULT_RULES
     ok = []
     for r in rules:
         try:
@@ -196,7 +276,7 @@ def main():
         sid = data.get("session_id")
     r = matched_rule(cmd, load_rules())
     if r:
-        overridden = OVERRIDE in cmd
+        overridden = has_user_override(cmd)
         entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "rule": r["id"],
                  "decision": "allow-override" if overridden else r["decision"],
                  "session": sid, "selftest": "# retro-selftest" in cmd}

@@ -368,7 +368,7 @@ def analyze(since_ts, until_ts=float("inf"), agy_extra=None, retro_cuts=None):
             n += 1; sess += 1
             if n > max_streak:
                 max_streak = n
-            if n % nudge.THRESHOLD == 0:
+            if n == nudge.THRESHOLD:
                 p = dict(at=i, result=None, o=None, after=None, host=host, src=src)
                 nudges.append(p); pend.append(p)
         for p in pend:
