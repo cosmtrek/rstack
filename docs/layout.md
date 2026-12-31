@@ -15,23 +15,23 @@ skills/
     SKILL.md                 Delegation criteria, cross-harness usage, and boundaries
     DESIGN.md                Rationale and cross-model routing design
     config.example.json      Private config template for Lead, CLI/model/effort, and cross-family routing
-    references/              Brief template, constraints, design review, code review, and reporting
+    references/              Brief template, common and code-only envelopes, reviews, and reporting
     scripts/dispatch.sh      Assemble dispatches for recon, implementation, design/code review, and independent evaluation; log results
+    scripts/dispatch_helper.py  Git-write conflict checks, model routing, and headless output extraction
     scripts/ledger.py        Core runtime ledger: auto / note / scored / list (delegates stats & efficiency to analytics.py)
     scripts/analytics.py     Offline delegation stats, token share, parallelism, and dispatch timing analysis
     scripts/timing.py        Compatibility wrapper forwarding to analytics.py
     tests/                   Unit tests
   agent-retro/
-    SKILL.md                 Eight-step process, including delegation effectiveness and efficiency
+    SKILL.md                 Four steps to verify, triage, trace and confirm, then apply and archive
     DESIGN.md                Method and lessons learned
     config.example.json      Scan configuration for CLIs, workflows, skill directories, and aliases
-    references/tune.md       Evaluate the retrospective itself
+    references/tune.md       On-demand checklist for the retrospective itself
     scripts/scan.py          Scan sessions and the delegation ledger into metrics, samples, and turns.tsv
-    scripts/skill_stats.py   Skill inventory, usage by session, and suggested actions for scan.py
+    scripts/skill_stats.py   Skill inventory, session usage, and three objective sentinels
     scripts/turn.py          Inspect the turn before an intervention or missed delegation
     scripts/agy_log.py       Compatibility wrapper forwarding to lib/rstack_shared/sessions.py
-    scripts/replay.py        Counterfactual replays and model judging
-    scripts/tune_due.py      Check whether the retrospective process is due for evaluation
+    scripts/replay.py        Targeted live-workspace replays and model judging
     scripts/rstack_paths.py  Compatibility wrapper forwarding to lib/rstack_shared/paths.py
     replays/README.md        Replay format and workflow
     replays/examples/        Example replay tasks
@@ -41,16 +41,16 @@ skills/
     SKILL.md                 Lookup, verification, correction, and maintenance
     DESIGN.md                Incremental distillation, review, credential filtering, atomic publication
     scripts/                 Session reading, distillation, consolidation, review.py, and rstack-memory
-    prompts/                 JSON protocols for distill, consolidate, and review
+    prompts/                 Distill, consolidate, and review protocols plus shared rules in types.md
     systemd/                 Daily service and timer
     tests/                   Unit tests
     config.example.json      Private configuration template
 hooks/
   README.md                  Hook setup and usage
-  pretool_guard.py           PreToolUse guard with private rules or built-in examples and self-tests
+  pretool_guard.py           PreToolUse guard with private rules or the built-in force-push-main rule and self-tests
   guard_rules.example.json  Guard rule format
-  posttool_delegate_nudge.py Nudge after N read-only calls, using shared classification across harnesses
-  install_hooks.py           Merge hooks into Antigravity (`hooks.json`) and Claude Code (`settings.json`)
+  posttool_delegate_nudge.py Nudge once per consecutive read-only streak, using shared classification across harnesses
+  install_hooks.py           Merge hooks into Antigravity and Claude Code plus the guard into existing Codex hooks.json
 global/
   AGENTS.example.md          Shared instructions for the three skills
 docs/

@@ -17,7 +17,7 @@ Scanning and delegation use built-in defaults. To customize model routing or rul
 
 English and Chinese documentation is available. Skill instructions are maintained in English. Some CLI arguments, ledger enums, internal markers, and diagnostics use Chinese literals. Preserve documented protocol values verbatim.
 
-The built-in `scan.py` patterns for user interventions and assistant self-corrections primarily match Chinese. Before running `/agent-retro` on English sessions, copy [the example config](../skills/agent-retro/config.example.json) to `$RSTACK_HOME/config/agent-retro.json` and adapt its English patterns to reduce undercounting of user interventions. Assistant self-correction detection still uses the built-in pattern.
+Read all short user messages in `turns.tsv`. Built-in patterns mostly match Chinese and only provide optional hints for manual triage. Use [the example config](../skills/agent-retro/config.example.json) to add patterns for the languages you review.
 
 ## Environment Variables
 
@@ -28,9 +28,9 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | `LEAD_CLI` / `LEAD_MODEL` | Override the Lead harness and model for logging and cross-model review | Detected from the session, falling back to `agent-lead.json` |
 | `TIMEOUT` | Dispatch timeout in seconds | Configured `timeout` or 1800 |
 | `DELEGATE_WRITABLE` | Additional writable directories for delegation (also configurable via `writable_dirs`) | None |
-| `NUDGE_THRESHOLD` | Consecutive read-only calls before a nudge. Escalation starts at twice this threshold | 25 |
+| `NUDGE_THRESHOLD` | Consecutive read-only calls before one nudge per streak | 25 |
 | `RSTACK_HOME` | Private root for config, retrospectives, and logs | `~/.rstack` |
-| `RSTACK_RULES` | Guard rules file | `$RSTACK_HOME/config/guard_rules.json`, or built-in examples |
+| `RSTACK_RULES` | Guard rules file | `$RSTACK_HOME/config/guard_rules.json`, or the built-in `force-push-main` rule |
 | `AGENT_RETRO_DIR` | Retrospective directory | `$RSTACK_HOME/agent-retro` |
 | `AGENT_RETRO_CONFIG` | `scan.py` configuration | `$RSTACK_HOME/config/agent-retro.json` |
 | `AGY_BRAIN_DIRS` | Extra agy brain directories, colon-separated, with glob support | None (already scans `${GEMINI_HOME:-~/.gemini}/*/brain`) |
@@ -43,7 +43,7 @@ The built-in `scan.py` patterns for user interventions and assistant self-correc
 | Skill or component | Antigravity (agy) | Codex | Claude Code |
 |---|---|---|---|
 | `agent-lead` Lead session | Yes | Yes | Yes |
-| `agent-lead` execution via `dispatch.sh` | Stateless, read-only recon, design review, code review, and independent evaluation | All stages, including sandboxed implementation and `RESUME` | Stateless, read-only recon, design review, code review, and independent evaluation |
+| `agent-lead` execution via `dispatch.sh` | Stateless, read-only recon, design review, code review, and independent evaluation | All stages, including sandboxed implementation and `RESUME` | Maintenance mode for stateless read-only stages |
 | `agent-retro` skill | Installed at `~/.gemini/config/skills` | Yes | Yes |
 | `agent-memory` skill and `rstack-memory` | `settings.json` permits `note`/`find`/`report` and memory reads | Inbox added to `writable_roots` | Yes |
 | Global instructions (link to a common file manually) | `~/.gemini/GEMINI.md` | `~/.codex/AGENTS.md` | `~/.claude/CLAUDE.md` |
@@ -92,10 +92,10 @@ This public repository holds general mechanisms and fixes. Keep environment-spec
 $RSTACK_HOME/
   config/
     agent-lead.json     Lead models, per-stage cli/model/effort, cross-model review routing, writable_dirs
-    agent-retro.json    scan.py settings: CLIs, workflow categories, ID forms, intervention phrases, agy_brain_dirs, skill_dirs and skill_aliases
+    agent-retro.json    scan.py settings: CLIs, workflow categories, optional entity and cheat sheet fields, triage hints, agy_brain_dirs, skill_dirs and skill_aliases
     agent-memory.json   Memory models, budgets, session sources, aliases
     guard_rules.json    Replaces the built-in guard rules. See hooks/guard_rules.example.json
-    envelope.local.md   Local constraints appended to references/envelope.md
+    envelope.local.md   Local constraints appended after the common and applicable code envelopes
     denylist.txt        Extra terms for check_public.sh (project names, internal domains, etc.), one per line
   agent-retro/          Retrospective results: <year>-W<week>/, metrics.jsonl, ledger/, replays/
   memory/               Shared memory Git repository and inbox/

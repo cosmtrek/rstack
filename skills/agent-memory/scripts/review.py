@@ -14,7 +14,7 @@ from filter import PRIVATE_KEY, REDACTED, clean, scrub
 from pipeline import Budget, Model, identifier, read_rules
 from publish import (BATCH, ENTRY, OID, REVIEW_HASH, REVIEW_STATE, REVIEW_VERDICTS, append_report,
                      digest, entry_items, entry_project, initial_state, markdown, normalize_review_aliases,
-                     repo_head, report_target, single, validate_files)
+                     prepare_publish, repo_head, report_target, single, validate_files)
 
 
 DOCS = {"SKILL.md", "AGENTS.md", "CLAUDE.md", "DESIGN.md", "README.md"}
@@ -322,6 +322,7 @@ def settle(answer, selected, state, today, report_members):
 
 
 def publish_review(store, files, head, now, state, details, consumed, invalid, *, dry):
+    prepare_publish(files)
     batch = identifier(now)
     today = now.date().isoformat()
     counts = {"review": len(details), "reports": len(consumed)}

@@ -1,7 +1,7 @@
 """Exercise retro against isolated, synthetic host transcripts."""
 
 import argparse
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import datetime as dt
 import importlib.util
 import io
@@ -136,6 +136,104 @@ class RetroTest(unittest.TestCase):
         turn = self.command('turn', f'cx:{sid}|01-03 12:00|Codex fixture')
         self.assertIn(f'Codex fixture {sid}', turn)
 
+    def test_scan_v14_keeps_short_messages_and_only_objective_rates(self):
+        short = 'x' * 300
+        long = 'y' * 301
+        messages = ['不对，检查原文件', '进度怎么样', '好的', short, long]
+        with self.codex('shortturn001').open('a', encoding='utf-8') as transcript:
+            for message in messages:
+                transcript.write(json.dumps({'type': 'response_item', 'timestamp': STAMP, 'payload': {
+                    'type': 'message', 'role': 'user', 'content': message,
+                }}) + '\n')
+
+        self.command('scan', *self.scan_args)
+        metrics, turns = self.reports()
+        self.assertEqual(load_script('scan').METRICS_VERSION, 14)
+        self.assertEqual(metrics['metrics_version'], 14)
+        self.assertEqual(set(metrics['rates']), {
+            'help_lookup_per_1k_tools', 'denied_per_1k_tools', 'tool_error_per_1k_tools',
+        })
+        self.assertTrue({'self_correction', 'intervention_correction',
+                         'intervention_observability', 'empty_confirm'}.isdisjoint(metrics))
+        tags = {message: tag for *_, tag, message in (row.split('\t') for row in turns.splitlines())}
+        self.assertEqual(tags['不对，检查原文件'], '纠正?')
+        self.assertEqual(tags['进度怎么样'], '追问?')
+        self.assertEqual(tags['好的'], '空确认')
+        self.assertEqual(tags[short], '')
+        self.assertNotIn(long, tags)
+        samples = (self.out / 'samples.md').read_text(encoding='utf-8')
+        self.assertNotIn('```json', samples)
+        self.assertNotIn('"metrics_version"', samples)
+        self.assertIn('指标 v14', samples)
+
+    def test_scan_entities_and_cheatsheet_require_configuration(self):
+        for index in range(3):
+            with self.claude(f'flow-{index}').open('a', encoding='utf-8') as transcript:
+                transcript.write(json.dumps({
+                    'type': 'assistant', 'cwd': str(self.cwd), 'timestamp': STAMP,
+                    'message': {'content': [
+                        {'type': 'tool_use', 'name': 'Bash', 'input': {
+                            'command': 'cat > run.sh <<EOF\n# Authorization: example\nEOF\ngh run --help --task-id demo1234',
+                        }},
+                        {'type': 'tool_use', 'name': 'Skill', 'input': {'skill': 'cli-cheatsheet'}},
+                    ]},
+                }) + '\n')
+        config = self.root / 'scan-settings.json'
+        self.env['AGENT_RETRO_CONFIG'] = str(config)
+        for cfg in ({}, {'entity_regex': '', 'cheatsheet_skill': ''},
+                    {'entity_regex': r'(--task-id \S+)', 'cheatsheet_skill': 'cli-cheatsheet'}):
+            with self.subTest(cfg=cfg):
+                config.write_text(json.dumps(cfg), encoding='utf-8')
+                self.command('scan', *self.scan_args)
+                metrics, _ = self.reports()
+                self.assertEqual(metrics['flows']['adhoc_wrappers'], {'scripts': 3, 'sessions': 3})
+                self.assertEqual(metrics['help']['sessions'], 3)
+                if cfg.get('entity_regex'):
+                    self.assertEqual(metrics['flows']['repeated_entities'][0][:3],
+                                     ['--task-id demo1234', 3, 3])
+                    self.assertEqual(metrics['help']['sessions_loaded_cheatsheet'], 3)
+                else:
+                    self.assertNotIn('repeated_entities', metrics['flows'])
+                    self.assertNotIn('sessions_loaded_cheatsheet', metrics['help'])
+
+    def test_skill_stats_keeps_objective_sentinels_and_reads_v7_through_v13(self):
+        skill_stats = load_script('skill_stats')
+        since = dt.datetime.fromisoformat(SINCE).timestamp()
+        until = dt.datetime.fromisoformat(UNTIL).timestamp()
+        prior = self.jsonl(self.root / 'prior.jsonl', [
+            {'metrics_version': version, 'since': '2024-11-01T00:00:00+00:00', 'until': SINCE,
+             **({'skill_usage': {'recent': 1}} if version == 7 else
+                {'skills': {'used_last': {'recent': '2025-01-02'}, 'co_used': []}})}
+            for version in range(7, 14)
+        ])
+        history = skill_stats.history(prior, since)
+        self.assertEqual([row['used'] for row in history], [['recent']] * 7)
+        inventory = {}
+        for name in ('idle', 'bundle:unused', 'long', 'explicit', 'recent'):
+            inventory[name] = {
+                'scope': 'plugin' if ':' in name else 'personal', 'plugin': 'bundle' if ':' in name else None,
+                'hosts': {'codex'}, 'repos': set(), 'mtime': 0, 'lines': 10,
+                'description': 'd' * 400 if name == 'long' else '', 'path': str(self.root / name),
+            }
+        stats = skill_stats.SkillStats({})
+        for index in range(5):
+            session = f'cx:{index}'
+            stats.user(session, '/explicit' if index < 4 else 'Ordinary request')
+            stats.use('explicit', session, since, 'load')
+            if index < 2:
+                stats.use('long', session, since, 'load')
+        with patch.object(skill_stats, 'inventory', return_value=(inventory, set())):
+            report = stats.report({}, [], since, until, history)
+        self.assertTrue({'similar_descriptions', 'co_used'}.isdisjoint(report))
+        for row in report['by_skill'].values():
+            self.assertNotIn('corrected_after_auto', row)
+        self.assertEqual(report['by_skill']['explicit']['explicit'], 4)
+        self.assertEqual(report['by_skill']['explicit']['auto'], 1)
+        self.assertEqual(report['by_skill']['explicit']['by_host'], {'cx': 5})
+        self.assertEqual({(row['skill'], row['action']) for row in report['candidates']}, {
+            ('idle', '清除'), ('bundle', '停用插件'), ('long', '缩短描述'), ('explicit', '改描述'),
+        })
+
     def test_scan_excludes_automated_sessions_and_sidechain_records(self):
         self.codex('interactive1')
         self.codex('exec00000001', source='exec')
@@ -246,12 +344,60 @@ class RetroTest(unittest.TestCase):
 
     def test_replay_resolves_questions_from_current_retro_dir(self):
         replay = load_script('replay')
-        question = {'id': 'synthetic', 'prompt': 'Inspect the fixture.'}
+        question = {'id': 'synthetic', 'prompt': 'Inspect the fixture.', 'expected': 'Fixture is present.'}
         replay_file = Path(self.env['AGENT_RETRO_DIR']) / 'replays' / 'synthetic.json'
         replay_file.parent.mkdir(parents=True)
         replay_file.write_text(json.dumps(question), encoding='utf-8')
         with patch.dict(os.environ, self.env, clear=True):
             self.assertEqual(replay.load_questions(argparse.ArgumentParser()), [question])
+
+    def test_replay_rejects_vacuous_assertions(self):
+        replay = load_script('replay')
+        replay_file = Path(self.env['AGENT_RETRO_DIR']) / 'replays' / 'vacuous.json'
+        replay_file.parent.mkdir(parents=True)
+        for fields in ({}, {'expected': '  ', 'must_contain': [], 'must_not_contain': []},
+                       {'must_contain': ['']}, {'must_not_contain': [' ']}):
+            with self.subTest(fields=fields), patch.dict(os.environ, self.env, clear=True):
+                replay_file.write_text(json.dumps({'id': 'vacuous', 'prompt': 'Inspect.', **fields}), encoding='utf-8')
+                with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                    replay.load_questions(argparse.ArgumentParser())
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('vacuous.json', stderr.getvalue())
+                self.assertRegex(stderr.getvalue(), '有效断言|非空正则')
+
+    def test_replay_only_updates_selected_rows_and_status_uses_current_run(self):
+        replay = load_script('replay')
+        case_dir = Path(self.env['AGENT_RETRO_DIR']) / 'replays'
+        case_dir.mkdir(parents=True)
+        for case_id in ('first', 'second', 'third'):
+            (case_dir / f'{case_id}.json').write_text(json.dumps({
+                'id': case_id, 'prompt': 'Inspect.', 'must_not_contain': ['regression'],
+            }), encoding='utf-8')
+        summary = self.out / 'replays' / 'summary.json'
+        summary.parent.mkdir(parents=True)
+        stale = {'id': 'second', 'pass': None, 'reason': 'old result'}
+        unrelated = {'id': 'first', 'pass': False, 'judge': 'keep this result'}
+        summary.write_text(json.dumps([unrelated, stale]), encoding='utf-8')
+
+        def run_case(q, *_):
+            return {'id': q['id'], 'pass': True}
+
+        previous_umask = os.umask(0o077)
+        try:
+            with (
+                patch.dict(os.environ, self.env, clear=True),
+                patch.object(sys, 'argv', ['replay.py', '--out', str(self.out), '--only', 'second,third']),
+                patch.object(replay.shutil, 'which', return_value='codex'),
+                patch.object(replay, 'run', side_effect=run_case) as run,
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                self.assertEqual(replay.main(), 0)
+                self.assertEqual([call.args[0]['id'] for call in run.call_args_list], ['second', 'third'])
+                self.assertIn('通过 2/2', stdout.getvalue())
+        finally:
+            os.umask(previous_umask)
+        self.assertEqual(json.loads(summary.read_text(encoding='utf-8')),
+                         [unrelated, {'id': 'second', 'pass': True}, {'id': 'third', 'pass': True}])
 
 
 if __name__ == '__main__':

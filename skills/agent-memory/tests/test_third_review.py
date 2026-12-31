@@ -10,7 +10,7 @@ from test_memory import Fixture, NOW, claude_rows, codex_message, write_rows
 from collect import collect
 from filter import scrub
 from pipeline import select_sessions
-from publish import read_rows
+from publish import read_rows, read_sources
 
 
 ROLLOUTS = ("rollout-2026-12-01T10-00-00-019ae0b1-3f9e-7c42-9b1e-5d7a3c2e8f41",  # check-public:ignore
@@ -31,14 +31,14 @@ class ThirdReview(Fixture):
     def test_subagent_transcript_keeps_parent_progress(self):
         write_rows(self.claude, claude_rows())
         self.cli("run")
-        before = read_rows(self.store.snapshot(), ".state/sources.jsonl")
+        before = read_sources(self.store.snapshot())
         self.assertEqual(len(before), 1)
         subagent = self.claude.parent / "session-one" / "subagents" / "agent-1.jsonl"
         write_rows(subagent, claude_rows("Helper work.", sid="session-one", sidechain=True))
         for _ in range(2):
             summary = self.summary(self.cli("run"))
             self.assertEqual(summary["distill_calls"], 0)
-        self.assertEqual(read_rows(self.store.snapshot(), ".state/sources.jsonl"), before)
+        self.assertEqual(read_sources(self.store.snapshot()), before)
 
     def test_redacted_codex_paths_do_not_share_progress(self):
         folder = Path(self.config["codex_dir"]) / "sessions"

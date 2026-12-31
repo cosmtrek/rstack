@@ -18,9 +18,7 @@ Write the claim first. Use `**Why:**` for the rationale and `**How to apply:**` 
 - `project` covers project preferences, reasons invisible in code, rejected options and reopening conditions, cross-repository or environment agreements, release and operations boundaries, ownership, and goals or deadlines with absolute dates. Rationale is required and application guidance is optional.
 - `reference` covers hosts, dashboards, channels, accounts, entry commands, and important pitfalls. Lists of around 15 lines are fine. Put longer procedures in repository documentation. Both sections are optional.
 
-Maintainers can preview with `rstack-memory run --dry-run`, inspect the read-only `rstack-memory status` (including the `reconciled` flag), and undo with `rstack-memory revert <batch|entry-path>`. After fixing a publishing problem, use `rstack-memory rescan <batch>` to reread sessions that produced no published entry on the next run with `--since`. Use `rstack-memory run --since <start> --until <date>` for chronological day-by-day backfills.
-
-Private data lives in `${RSTACK_HOME:-$HOME/.rstack}/memory`. The publisher maintains entries and indexes. Candidates without a validated disposition stay with publisher state and get up to three retries, ahead of new candidates. `--dry-run` previews entry and index changes and summary statistics without writing queue state. See [DESIGN.md](DESIGN.md) when changing the pipeline or configuration.
+Use `rstack-memory status` to check the store and `rstack-memory revert <batch|entry-path>` to undo a batch or withdraw an entry. See [DESIGN.md](DESIGN.md) for publishing and recovery.
 
 ## Verify Before Use and Correct During Work
 

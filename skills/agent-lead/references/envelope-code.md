@@ -1,0 +1,7 @@
+## Fixed Code Constraints (Appended by the Script)
+
+- **Before editing for a `代码` deliverable, including resume repairs, check the contract and side effects with read-only commands.** Compare repository instructions and existing interfaces in the module for omitted validation, authorization, scope, error handling, layer boundaries, and incompatible invariants. Verify actual types, callers, side effects, and dependency behavior even when the brief names a specific implementation. Follow comparable interfaces and report gaps you can resolve within scope. Stop with evidence if the gap changes acceptance or conflicts with a hard invariant.
+- **Before fixing review findings or regressions, trace the impact.** Inventory consumers and reverse paths for shared structures, policy, state, or callbacks. Verify how the proposed repair affects them and preserve their established behavior.
+- For a `代码` deliverable, prefer reusing existing boundaries or deleting redundant paths. Stop and report the trade-off before introducing unrequested persistent state, locks, version fields, or compatibility layers that expand the contract’s behavioral, persistence, or compatibility commitments.
+- For a `代码` deliverable, commit or push only when explicitly authorized under Business Risk or by an `allow-git-write` marker, and stay within the authorized target and scope.
+- Do not weaken tests, alter assertions, or skip test cases just to make verification pass.

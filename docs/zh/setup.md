@@ -18,7 +18,7 @@
 
 介绍和设计文档提供中英双语版本，技能指令以英文单源维护。部分脚本 CLI 参数、台账枚举、内部标记和诊断输出仍使用中文。请原样保留文档标明的协议字面量。
 
-`scan.py` 内置的用户介入和助手自我纠正正则主要匹配中文。复盘英文会话前，建议先把[示例配置](../../skills/agent-retro/config.example.json)复制到 `$RSTACK_HOME/config/agent-retro.json` 并按需调整英文正则，减少用户介入漏计。助手自我纠正仍由内置正则识别。
+通读 `turns.tsv` 中的所有短用户消息。内置正则主要匹配中文，仅提供可选的人工分诊提示。可参照[示例配置](../../skills/agent-retro/config.example.json)补充所用语言的匹配模式。
 
 ## 环境变量
 
@@ -29,9 +29,9 @@
 | `LEAD_CLI` / `LEAD_MODEL` | 覆盖本次记账与异构评审识别的当前主会话宿主与模型 | 从会话环境自动识别，回退 `agent-lead.json` |
 | `TIMEOUT` | 单次派发超时（秒） | 配置 `timeout` 或 1800 |
 | `DELEGATE_WRITABLE` | 派发时长期放行的可写目录（可改配在 `agent-lead.json` 的 `writable_dirs`） | 无 |
-| `NUDGE_THRESHOLD` | 委派提醒阈值（连续只读次数），达到两倍阈值时升级 | 25 |
+| `NUDGE_THRESHOLD` | 每段连续只读达到阈值时提醒一次 | 25 |
 | `RSTACK_HOME` | 私有根目录：配置、复盘产物、运行日志 | `~/.rstack` |
-| `RSTACK_RULES` | 守卫规则文件 | `$RSTACK_HOME/config/guard_rules.json`，没有就用内置示例 |
+| `RSTACK_RULES` | 守卫规则文件 | `$RSTACK_HOME/config/guard_rules.json`，没有就用内置 `force-push-main` 规则 |
 | `AGENT_RETRO_DIR` | 复盘记录目录 | `$RSTACK_HOME/agent-retro` |
 | `AGENT_RETRO_CONFIG` | `scan.py` 配置文件 | `$RSTACK_HOME/config/agent-retro.json` |
 | `AGY_BRAIN_DIRS` | 额外扫描的 agy brain 目录，冒号分隔，支持通配符 | 无（默认已扫 `${GEMINI_HOME:-~/.gemini}/*/brain`） |
@@ -44,7 +44,7 @@
 | 技能 / 组件 | Antigravity（agy） | Codex | Claude Code |
 |---|---|---|---|
 | `agent-lead` 主会话（Lead） | ✅ | ✅ | ✅ |
-| `agent-lead` 执行后端（`dispatch.sh`） | ✅ 只读无状态阶段（侦察 / 方案评审 / 代码审查 / 独立评估） | ✅ 全阶段，含沙箱施工与 `RESUME` 续派 | ✅ 只读无状态阶段（侦察 / 方案评审 / 代码审查 / 独立评估） |
+| `agent-lead` 执行后端（`dispatch.sh`） | ✅ 只读无状态阶段（侦察 / 方案评审 / 代码审查 / 独立评估） | ✅ 全阶段，含沙箱施工与 `RESUME` 续派 | 维护模式，支持无状态只读阶段 |
 | [`agent-retro`](../../skills/agent-retro/SKILL.md) 技能 | ✅ 安装到 `~/.gemini/config/skills` | ✅ | ✅ |
 | [`agent-memory`](../../skills/agent-memory/SKILL.md) 技能与 `rstack-memory` | ✅ `settings.json` 放行 `note`/`find`/`report` 和记忆目录读权限 | ✅ 便条目录加入 `writable_roots` | ✅ |
 | 全局约定（手动链到同一份源文件） | ✅ `~/.gemini/GEMINI.md` | ✅ `~/.codex/AGENTS.md` | ✅ `~/.claude/CLAUDE.md` |
@@ -89,10 +89,10 @@ agy 的会话从 `<brain>/<conversationId>/.system_generated/logs/transcript_ful
 $RSTACK_HOME/
   config/
     agent-lead.json     派发配置：lead 参考模型、各阶段默认 cli/model/effort、异构评审切换、writable_dirs
-    agent-retro.json    scan.py 配置：常用 CLI、流程领域表、ID 形状、补充的介入说法、agy_brain_dirs、技能盘点的 skill_dirs / skill_aliases
+    agent-retro.json    scan.py 配置：常用 CLI、流程领域表、可选的实体和速查表统计、分诊提示、agy_brain_dirs、技能盘点的 skill_dirs / skill_aliases
     agent-memory.json   记忆配置：模型、预算、会话来源、别名
     guard_rules.json    守卫规则（有它就不用内置示例），格式见 hooks/guard_rules.example.json
-    envelope.local.md   派发信封的本机红线，自动接在 references/envelope.md 后面
+    envelope.local.md   本机红线，接在通用信封及适用的代码信封之后
     denylist.txt        check_public.sh 额外拦截的敏感词（项目名、内部域名……），一行一个
   agent-retro/          复盘产物：<年>-W<周>/、metrics.jsonl、ledger/、replays/
   memory/               全局记忆库（git）和 inbox/

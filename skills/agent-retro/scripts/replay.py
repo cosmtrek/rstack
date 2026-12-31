@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""用全新的只读 Codex 会话运行 $AGENT_RETRO_DIR/replays/*.json，并按预期结论判分。
+"""用只读 Codex 会话在题目 cwd 的当前工作树回放行为规则，按断言判分。
 
 AGENT_RETRO_DIR 默认 $RSTACK_HOME/agent-retro（RSTACK_HOME 默认 ~/.rstack）。--out 不能指向 rstack 仓库内。
 """
 import argparse
 import concurrent.futures
+import fcntl
 import json
 import os
 import re
@@ -73,7 +74,7 @@ def run(q, out, model, effort):
         forbidden = [p for p in q.get('must_not_contain', []) if re.search(p, answer)]
         if missing or forbidden:
             verdict, reason = False, '正则检查失败'
-        elif q.get('expected'):
+        elif (q.get('expected') or '').strip():
             verdict, reason = judge(q, answer, scratch, model)
         else:
             verdict, reason = True, ''
@@ -93,17 +94,61 @@ def load_questions(parser):
                 raise ValueError('缺少有效题目')
             if not isinstance(q.get('cwd', '~'), str):
                 raise ValueError('cwd 应为路径字符串')
+            expected = q.get('expected')
+            if expected is not None and not isinstance(expected, str):
+                raise ValueError('expected 应为文本')
+            has_assertion = bool((expected or '').strip())
             for field in ('must_contain', 'must_not_contain'):
                 patterns = q.get(field, [])
                 if not isinstance(patterns, list):
                     raise ValueError(f'{field} 应为正则列表')
                 for pattern in patterns:
+                    if not isinstance(pattern, str) or not pattern.strip():
+                        raise ValueError(f'{field} 应包含非空正则')
                     re.compile(pattern)
+                has_assertion = has_assertion or bool(patterns)
+            if not has_assertion:
+                raise ValueError('至少需要一条有效断言（expected、must_contain 或 must_not_contain）')
         except (OSError, KeyError, TypeError, ValueError, re.error) as exc:
             parser.error(f'{path}: {exc}')
         ids.add(q['id'])
         questions.append(q)
     return questions
+
+
+def _load_summary(summary):
+    try:
+        rows = json.loads(summary.read_text(encoding='utf-8'))
+        if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and isinstance(row.get('id'), str) for row in rows
+        ):
+            raise ValueError('应为带有题号的结果列表')
+        loaded = {row['id']: row for row in rows}
+        if len(loaded) != len(rows):
+            raise ValueError('结果中包含重复题号')
+        return loaded
+    except FileNotFoundError:
+        return {}
+
+
+def _write_summary(summary, results, *, merge):
+    lock_path = summary.with_name(summary.name + '.lock')
+    with open(lock_path, 'a+', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        merged = _load_summary(summary) if merge else {}
+        merged.update((row['id'], row) for row in results)
+        payload = json.dumps(list(merged.values()), ensure_ascii=False, indent=2) + '\n'
+        fd, tmp = tempfile.mkstemp(prefix='.summary.', dir=summary.parent)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                handle.write(payload)
+            os.replace(tmp, summary)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
 
 def main():
@@ -132,6 +177,12 @@ def main():
     if not args.example and not questions:
         print('没有可跑的题。可用 --example 试跑，或在 $AGENT_RETRO_DIR/replays 添加题目。')
         return 0
+    summary = out / 'summary.json'
+    if args.only:
+        try:
+            _load_summary(summary)
+        except (OSError, ValueError) as exc:
+            parser.error(f'{summary}: {exc}')
     if not shutil.which('codex'):
         parser.error('找不到 codex，请安装并登录 Codex CLI。')
 
@@ -143,7 +194,10 @@ def main():
                           'must_contain': [r'\bRETRO-SAMPLE-42\b']}]
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(lambda q: run(q, out, args.model, args.effort), questions))
-    (out / 'summary.json').write_text(json.dumps(results, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    try:
+        _write_summary(summary, results, merge=bool(args.only))
+    except (OSError, ValueError) as exc:
+        parser.error(f'{summary}: {exc}')
     for row in results:
         status = {True: 'PASS', False: 'FAIL', None: 'UNDETERMINED'}[row['pass']]
         print(f'{status} {row["id"]} {row.get("reason") or row.get("judge") or ""}'.rstrip())

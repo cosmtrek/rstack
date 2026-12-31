@@ -26,7 +26,7 @@ def _load(name, rel=None):
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
 sk = _load('skill_stats')
 
-METRICS_VERSION = 13
+METRICS_VERSION = 14
 # v2: 按记录时间戳筛选、覆盖统计；v3: 用户消息分推进/介入，读 hook 命中日志
 # v4: 默认排除复盘会话；介入正则只做预标注，另出 turns.tsv 供人工判读；新增空确认、技能使用、
 #     help 会话是否加载过速查技能、报错细分、每千次工具调用比率；Codex 拦截只认明确的拒绝文本；样本按会话轮流取
@@ -44,6 +44,7 @@ METRICS_VERSION = 13
 # v11: 新增侦察与施工并行度、疑似错失并行线索及主会话同回合扇出指标
 # v12: 收紧 SELF_CORR 与 USER_CORR 误报（排除报告正文中的「收回/自我更正」与用户自纠/宽泛「只需要」）；skill_stats 跳过 scratch/tmp 临时仓
 # v13: 统一共享会话发现与过滤（纳入 Codex 归档与默认 T3 agy 路径，排除派发/exec/sdk-cli/子代理/T3 Bot 会话，主会话 token 应用 retro_cuts）
+# v14: 移除正则介入和自纠 KPI；重复实体和速查技能加载字段仅在显式配置时输出。
 
 def load_config():
     configured = os.environ.get('AGENT_RETRO_CONFIG')
@@ -173,7 +174,8 @@ class Flows:
         # 不成族的通用构建 / 测试 / 运行命令；config.json 的 flow_skip 可补充（程序名正则）
         self.flow_skip = extend(cfg, r'^(?:git|go|gofmt|bun|npm|pnpm|node|npx|make|ci\.sh|vitest|pytest|python3?|cargo|tsc|eslint|dispatch\.sh|ledger\.py)$', 'flow_skip', full=True)
         # 跨会话反复手写的 ID / 坐标（群 id、环境名、资源 id……），每次都要重新查就说明缺一个入口。按你的环境改 entity_regex（要有一个捕获组）。
-        self.entity = re.compile(cfg.get('entity_regex') or r'\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|--(?:task|run|job)[_-]id[ =]\S{4,})')
+        entity_regex = cfg.get('entity_regex')
+        self.entity = re.compile(entity_regex) if isinstance(entity_regex, str) and entity_regex.strip() else None
         # 临时手写的接口包装脚本：写了 .sh / .py 文件、内容里带鉴权头。多了说明缺一个统一的调用工具
         self.wrapper = re.compile(r'(?:cat|tee)\s*>\s*\S+\.(?:sh|py)\b[\s\S]{0,4000}?(?:' + (cfg.get('wrapper_regex') or r'Authorization:|Bearer |-Token:') + ')', re.I)
     def session(self, src): self.env = {}; self.src = src; self.cur = None
@@ -213,11 +215,17 @@ class Flows:
         wrappers = collections.Counter()
         for e in self.eps:
             for d, sig, cmd, _ in e['calls']:
-                for m in set(self.entity.findall(cmd)): ents[m][0].add(e['src']); ents[m][1][d or sig.split(' ')[0]] += 1
+                if self.entity is not None:
+                    for entity in set(self.entity.findall(cmd)):
+                        ents[entity][0].add(e['src'])
+                        ents[entity][1][d or sig.split(' ')[0]] += 1
                 if self.wrapper.search(cmd): wrappers[e['src']] += 1
-        ent_rows = sorted(([k, len(v[0]), sum(v[1].values()), v[1].most_common(2)] for k, v in ents.items() if len(v[0]) >= 3), key=lambda r: -r[1])
-        return {'top': rows[:top], 'repeated_entities': ent_rows[:12],
-                'adhoc_wrappers': {'scripts': sum(wrappers.values()), 'sessions': len(wrappers)}}
+        report = {'top': rows[:top], 'adhoc_wrappers': {'scripts': sum(wrappers.values()), 'sessions': len(wrappers)}}
+        if self.entity is not None:
+            ent_rows = ([k, len(v[0]), sum(v[1].values()), v[1].most_common(2)]
+                        for k, v in ents.items() if len(v[0]) >= 3)
+            report['repeated_entities'] = sorted(ent_rows, key=lambda r: -r[1])[:12]
+        return report
 
 class Acc:
     def __init__(self, cfg):
@@ -231,7 +239,8 @@ class Acc:
         # 统计 `<cli> <子命令> --help` 的 CLI 列表，可按速查技能覆盖范围配置。
         help_clis = cfg.get('help_clis') or ['gh', 'kubectl', 'docker', 'aws', 'gcloud']
         self.help_pattern = re.compile(r'((?:' + '|'.join(map(re.escape, help_clis)) + r')\s+[\w+.-]+(?:\s+[\w+.-]+)?)\s+(?:--help|-h\b)')
-        self.cheatsheet = cfg.get('cheatsheet_skill')  # CLI 速查技能名；help 会话里加载过它的比例说明速查有没有被用上
+        cheatsheet = cfg.get('cheatsheet_skill')
+        self.cheatsheet = cheatsheet.strip() if isinstance(cheatsheet, str) else ''
         self.B = collections.defaultdict(lambda: {'count': 0, 'samples': collections.defaultdict(list)})
         self.M = collections.Counter(); self.C = collections.defaultdict(lambda: {'sessions': set(), 'branches': set()})
         self.turns = []; self.skills = collections.Counter(); self.errk = collections.Counter()
@@ -247,17 +256,16 @@ class Acc:
         if branch: self.C[k]['branches'].add(branch)
     def user(self, ts, kind, src, text):
         # 介入 = 纠正 agent 或追问进度 / 卡顿；拍板、补需求、改范围算推进。正则只是预标注，判读看 turns.tsv
-        # 长消息多是 agent 写给子线程的任务说明（在子会话里以 user 身份出现），不算人的输入
         self.M['user_turns'] += 1
         t = text.strip()
-        if len(t) > 300: self.S.user(src, t, ''); return
+        self.S.user(src, t)
+        if len(t) > 300: return
         tag = ''
         if not RELAY_USER.match(t):
-            if self.empty_ok.match(t): tag = '空确认'; self.add('empty_confirm', t, src)
-            elif self.user_corr.search(t): tag = '纠正?'; self.add('intervention_correction', t, src)
-            elif self.user_obs.search(t): tag = '追问?'; self.add('intervention_observability', t, src)
+            if self.empty_ok.match(t): tag = '空确认'
+            elif self.user_corr.search(t): tag = '纠正?'
+            elif self.user_obs.search(t): tag = '追问?'
         self.turns.append((ts, kind, src, tag, t.replace('\t', ' ').replace('\n', ' ⏎ ')))
-        self.S.user(src, t, tag)
     def skill(self, name, src, ts=None, how='load'):
         self.skills[name] += 1; self.S.use(name, src, ts, how)
         if self.cheatsheet and name == self.cheatsheet: self.sheet_sess.add(src)
@@ -436,7 +444,7 @@ def spread(samples, n=20):
             if not v: pools.remove((src, v))
     return out
 
-KEYS = ('self_correction', 'intervention_correction', 'intervention_observability', 'empty_confirm', 'help_lookup', 'denied', 'tool_error')
+TOOL_METRICS = ('help_lookup', 'denied', 'tool_error')
 
 def write_parallelism(w, parallelism, fanout):
     w.write('\n### 派发轮次并行度（按开始时间归期，按完整耗时计算）\n\n'
@@ -575,17 +583,19 @@ def main():
     }
     cov = {k: {'sessions': len(v['sessions']), 'branches': sorted(v['branches'])} for k, v in sorted(A.C.items(), key=lambda kv: -len(kv[1]['sessions']))}
     sess = {s for v in A.C.values() for s in v['sessions']}
-    counts = {k: A.B[k]['count'] for k in KEYS}; tc = max(A.M['tool_calls'], 1); ut = max(A.M['user_turns'], 1)
+    counts = {k: A.B[k]['count'] for k in TOOL_METRICS}
+    tc = max(A.M['tool_calls'], 1)
+    help_metrics = {'sessions': len(A.help_sess), 'top': A.help_cmd.most_common(15)}
+    if A.cheatsheet:
+        help_metrics['sessions_loaded_cheatsheet'] = len(A.help_sess & A.sheet_sess)
     metrics = {
         'metrics_version': METRICS_VERSION, 'since': a.since,
         'until': a.until or dt.datetime.fromtimestamp(until).strftime('%Y-%m-%dT%H:%M'),
         'sessions': {'claude': sum(s.startswith('cl:') for s in sess), 'codex': sum(s.startswith('cx:') for s in sess),
                      'agy': sum(s.startswith('ag:') for s in sess)},
         'excluded_retro_sessions': sorted(A.excluded), 'excluded_agy_subagents': sub, 'user_turns': A.M['user_turns'], 'tool_calls': A.M['tool_calls'], **counts,
-        'rates': {  # 跨周比较用比率：工具类按每千次工具调用，对话类按每百条用户消息
-            **{k + '_per_1k_tools': round(counts[k] * 1000 / tc, 1) for k in ('self_correction', 'help_lookup', 'denied', 'tool_error')},
-            **{k + '_per_100_turns': round(counts[k] * 100 / ut, 1) for k in ('intervention_correction', 'intervention_observability', 'empty_confirm')}},
-        'help': {'sessions': len(A.help_sess), 'sessions_loaded_cheatsheet': len(A.help_sess & A.sheet_sess), 'top': A.help_cmd.most_common(15)},
+        'rates': {k + '_per_1k_tools': round(count * 1000 / tc, 1) for k, count in counts.items()},
+        'help': help_metrics,
         'skill_usage': dict(A.skills.most_common()), 'error_kinds': dict(A.errk.most_common()),
         'hook_hits': hook_hits(W), 'flows': A.F.report(), 'lead': lead_metrics,
         'skills': A.S.report(cfg, sorted(r for r in A.roots if os.path.isdir(r)), since, until,
@@ -600,14 +610,23 @@ def main():
         for ts, kind, src, tag, t in sorted(A.turns):
             w.write(f"{dt.datetime.fromtimestamp(ts).strftime('%m-%d %H:%M')}\t{kind}\t{src}\t{tag}\t{t}\n")
     with open(os.path.join(a.out, 'samples.md'), 'w') as w:
-        w.write(f"# 扫描样本 {a.since} ~ {metrics['until']}\n\n```json\n{json.dumps({k: v for k, v in metrics.items() if k != 'coverage'}, ensure_ascii=False, indent=2)}\n```\n")
-        for k in KEYS:
-            w.write(f"\n## {k}（{counts[k]}）\n\n" + '\n'.join('- ' + s for s in spread(A.B[k]['samples'])) + '\n')
+        w.write(f"# 扫描样本 {a.since} ~ {metrics['until']}\n\n"
+                f"指标 v{METRICS_VERSION}，{sum(metrics['sessions'].values())} 个会话，"
+                f"{metrics['user_turns']} 条用户消息，{metrics['tool_calls']} 次工具调用。\n\n"
+                "完整指标见 `metrics.json`。短消息与预标注见 `turns.tsv`。\n")
+        for k in (*TOOL_METRICS, 'self_correction'):
+            bucket = A.B[k]
+            if bucket['samples']:
+                w.write(f"\n## {k} 样本\n\n" + '\n'.join('- ' + s for s in spread(bucket['samples'])) + '\n')
+        if metrics['hook_hits']:
+            w.write('\n## Hook 命中\n\n' + '\n'.join(f'- {key}：{count}' for key, count in metrics['hook_hits'].items()) + '\n')
         w.write('\n## 高频高成本流程（实例数 × 平均步数，不看成败）\n\n| 领域 | 实例 | 会话 | 总步 | 均步 | 最大 | 分钟 | help | 专用工具采用率 | 常见签名 |\n|---|---|---|---|---|---|---|---|---|---|\n')
         for r in metrics['flows']['top']:
             w.write(f"| {r['domain']} | {r['instances']} | {r['sessions']} | {r['steps']} | {r['mean_steps']} | {r['max_steps']} | {r['minutes']} | {r['help']} | {'-' if r['tool_share'] is None else r['tool_share']} | {'; '.join(f'{s}×{n}' for s, n in r['top_sigs'])} |\n")
         w.write('\n最费步的一次（看完整轨迹用 turn.py）：\n\n' + '\n'.join(f"- {r['domain']}〔{r['example']['src']}〕{r['example']['user']} → {' / '.join(r['example']['seq'])}" for r in metrics['flows']['top'][:6]) + '\n')
-        w.write('\n跨 ≥3 个会话反复出现的 ID / 坐标（每次都要重新查或手写）：\n\n' + '\n'.join(f'- {k}：{n} 个会话 {c} 次，{t}' for k, n, c, t in metrics['flows']['repeated_entities']) + '\n')
+        entities = metrics['flows'].get('repeated_entities')
+        if entities:
+            w.write('\n跨 ≥3 个会话反复出现的 ID / 坐标（每次都要重新查或手写）：\n\n' + '\n'.join(f'- {k}：{n} 个会话 {c} 次，{t}' for k, n, c, t in entities) + '\n')
         w.write(f"\n临时手写的带鉴权请求包装脚本：{metrics['flows']['adhoc_wrappers']}\n")
         L = metrics['lead']; LT = L['efficiency']['tokens']; LTM = L['timing']
         share = '-' if LT['dispatch_input_share'] is None else f"{LT['dispatch_input_share']:.0%}"
@@ -650,11 +669,11 @@ def main():
         write_parallelism(w, L['efficiency']['parallelism'], LTM['fanout'])
         S = metrics['skills']
         w.write(f"\n## 技能盘点（清单 {S['installed']} 个，本期用过 {S['used']} 个，历史 {S['history_days']} 天）\n\n"
-                '| 技能 | 范围 | 会话 | 宿主 | 点名 / 自动 | 自动后被纠正 | 描述字数 | 每周会话 |\n|---|---|---|---|---|---|---|---|\n')
+                '| 技能 | 范围 | 会话 | 宿主 | 点名 / 自动 | 描述字数 | 每周会话 |\n|---|---|---|---|---|---|---|\n')
         for n, r in S['by_skill'].items():
             if r['sessions']:
                 w.write(f"| {n} | {r['scope']} | {r['sessions']} | {' '.join(f'{k}{v}' for k, v in r['by_host'].items())} | {r['explicit']} / {r['auto']} "
-                        f"| {r['corrected_after_auto']} | {r['desc_chars']} | {' '.join(f'{k[-3:]}:{v}' for k, v in r['weekly'].items())} |\n")
+                        f"| {r['desc_chars']} | {' '.join(f'{k[-3:]}:{v}' for k, v in r['weekly'].items())} |\n")
         w.write('\n候选（提示，进确认表前看描述、正文和会话原文）：\n\n' + '\n'.join(f"- {c['action']}：{c['skill']}，{c['why']}" for c in S['candidates']) + '\n')
         w.write(f"\n清单外出现的名字（内置、已删除、非标准目录或路径误匹配）：{S['unlisted']}\n")
     brief = {k: v for k, v in metrics.items() if k not in ('coverage', 'flows', 'skills', 'lead')}

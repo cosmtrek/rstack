@@ -25,7 +25,7 @@
 - 还剩一类漏派：请求的字面更贴某个专项技能（比如「排查下这个问题」更像一个排查技能），模型只加载那个技能，委派判断根本没被读到。
   一开始的修法是在每个专项技能里都写一遍派发分支，很快变成强依赖。最终的做法是：
   - 派发判断只在**全局约定**写一处（见仓库 `global/AGENTS.example.md`），专项技能只写怎么做、不点名执行方；
-  - 用 hook 与复盘双兜底：Antigravity（agy）和 Claude Code 的主会话默认连读 25 次时收到提醒，50 次起每满 25 次收到升级提醒（`hooks/posttool_delegate_nudge.py`）；
+  - 用 hook 与复盘双兜底：Antigravity（agy）和 Claude Code 的主会话每段连续只读默认在第 25 次收到一次提醒（`hooks/posttool_delegate_nudge.py`）。Codex 通过已有的 `hooks.json` 实时运行命令守卫。守卫默认回退到 `force-push-main`，`prod-config-cli` 规则见示例文件。
     所有三端（agy / Codex / Claude Code）主会话事后统一由 `scripts/timing.py` 和每周 `agent-retro` 复算只读连读与「≥60 次只读且 0 次派发」的漏派会话。
 - 阈值怎么定：用 `scripts/timing.py` 回放历史会话，看不同阈值能覆盖多少「≥60 次调用却没派」的会话、会多触发多少次。
   当时 25 次覆盖了 26/27，30 次覆盖 24/27；侦察派早了没有观察到返工代价，于是取 25。
@@ -61,7 +61,9 @@
 
 ## 6. 脚本层面踩过的坑
 
-都已在 `scripts/dispatch.sh` 里处理，换执行者时值得逐条检查：
+`dispatch.sh` 组装派发流程，`dispatch_helper.py` 负责 Git 写入冲突检查、读取配置和选择模型路由、提取无头输出。路径、会话和工具分类由 `lib/rstack_shared/` 共享，技能可直接使用共用实现。
+
+新开侦察、施工或独立评估会话时使用[通用信封](../../../../skills/agent-lead/references/envelope.md)，其中包括 `结论` 交付的只读约束。仅 `代码` 交付追加[代码信封](../../../../skills/agent-lead/references/envelope-code.md)。`RESUME=` 用于同阶段的 Codex 会话，侦察转施工用 `TASK=` 新开会话。
 
 - 派发后又改 brief：dispatch 已经拷走旧版。→ brief 拷进 run 目录，以 run 目录里的为准。
 - 用前台 `&` 启动再自写 `while pgrep -f <run目录>` 等待：`pgrep -f` 匹配到等待脚本自己，空等一小时。→ 一律后台调用、等通知。
@@ -76,13 +78,16 @@
 
 ## 7. 记账口径
 
+`ledger.py` 负责运行时记录与评定，`analytics.py` 负责离线统计、效率和时机分析，`timing.py` 保留为时机报告的兼容入口。
+
 - **按任务聚合**，不按派发轮次：返工沿用原 task_id（`RESUME` 或 `TASK=`），否则一个需求返工三次会被记成三个「一次通过」。
   反过来，新派撞上已有 task_id（同一天同标签）会被拒绝：避免无关任务共用同一个台账编号。
 - **周报窗口**：任务按首轮落在哪期归哪期，只看期末之前的轮次，同一窗口重算结果不变。往期首派、本期又返工的任务单列 `reopened`；
   不单列的话，跨期返工哪一期都不计，一次通过率会系统性偏高。
 - **评定漏记要拦在续派前**：首轮很快停下的轮次最容易漏记（Lead 补完契约就直接续派），而它们正是契约缺口的主要样本。
-  所以上一轮没记评定时 `RESUME` / `TASK=` 拒绝；`--gap` 枚举之外另收 `--gap-detail` 自由文本，
+  上一轮没评定时，`RESUME=` 和关联同一任务的 `TASK=` 派发都需要显式设置 `ALLOW_UNSCORED=1` 才能继续。`--gap` 枚举之外另收 `--gap-detail` 自由文本，
   因为实测 Lead 反复把具体缺口写进 `--cause` / `--gap` 被拒，且曾用 `>/dev/null 2>&1` 吞掉报错，台账静默缺条。
+- 顺利完成的首个有效侦察或施工轮次可只填 `--verdict pass`。其他阶段、后续轮次和异常结果提供 `--task`、`--comment` 及适用的结论、归因和缺口字段。`--level` 可省略。
 - 已评定的代码审查或方案评审可用 `$DG/ledger.py note <run> --missed <N> [--comment "..."]` 回填累计漏报数并追加备注。
 - 台账写入共用一把文件锁：并行派发结束时的 `auto` 追加和 `note` 的整表改写交错，会把刚追加的记录覆盖掉；整表改写走临时文件加原子替换。
 - 一次通过 = 只派一轮、pass、复核后没手修。复核后自己补改过要老实记 `--hand-fixed`。
@@ -109,7 +114,7 @@
 
 - 复杂方案在拍板前交由不同模型族评审，以减少与 Lead 重叠的盲区。方案评审与独立评估共用异构路由，Lead 为 agy 时默认切到高推理档的 Codex `astra`。默认配置和覆盖方式见 [config.example.json](../../../../skills/agent-lead/config.example.json) 与[安装与配置](../../setup.md#支持的-harness)。派发会记录识别到或配置的 Lead 宿主和模型，供 `ledger.py stats --by-lead` 和每周 `agent-retro` 对比契约质量与一次通过率。
 - 施工（有状态写代码 + `RESUME` 续派）默认仍固定走 `codex`，因为 `codex` 的 `workspace-write` 沙箱与 `writable_roots` 边界最稳；
-  `agy` 与 `claude` 在 `dispatch.sh` 里承担无状态只读阶段（方案评审、代码审查、单轮侦察、独立评估），并设 `RSTACK_DISPATCHED=1` 阻止子会话递归派发。
+  `agy` 可承担无状态只读阶段，Claude 执行后端以维护模式保留同类兼容能力。`RSTACK_DISPATCHED=1` 阻止子会话递归派发。
 - 评审沿用审查的几条原则：拿方案和已拍板约束，不拿主管的推导；无状态不续派，才能配对比较；报告先经主管裁决。
 - 多加一条：**驳回要摆给用户看**。审查批评的是执行者的代码，评审批评的是主管自己的方案，主管裁决时天然倾向驳回；
   只记在台账里等于没有制衡。

@@ -1,6 +1,5 @@
 # Retrospective Tuning Log
 
-- Use `## <date> (<year>-W<week> 评估)` for conclusions from evaluating the retrospective itself (`references/tune.md`). Keep the literal Chinese suffix " 评估" — scripts/tune_due.py matches it.
-- Omit the suffix from routine changes to scan definitions, replay scripts, or procedures.
+Use a dated heading with the problem or scan change as its title. Record evaluations when a concrete problem calls for one, including the affected periods, evidence, decision, and verification method.
 
-For each entry, document the periods and evidence, the change, whether `METRICS_VERSION` changed, whether data before and after are directly comparable, and how to judge the adjustment next time.
+When a scan definition changes, record `METRICS_VERSION`, the affected fields, and which historical series remain comparable. Track changes needing later outcome verification as `待验证` in `ledger/changes.md`.

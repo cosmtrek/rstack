@@ -17,7 +17,8 @@ from filter import scrub
 from pipeline import identifier, run
 from review import applied_head, report, resolve_entry, review
 from publish import (BATCH, ENTRY, Store, REVIEW_STATE, append_report, digest, entry_items, entry_project, parse_entry,
-                     read_rows, rebuild_indexes, reset_entry_review, review_entries, set_state, split_body)
+                     prepare_publish, read_rows, read_sources, rebuild_indexes, reset_entry_review, review_entries,
+                     session_key_from_source, set_state, split_body)
 
 
 def options(home):
@@ -113,6 +114,10 @@ def find(store, words, *, here=False, topic=None, include_global=False):
 
 
 def revert_review(store, files, before, after, target, batch, head, now):
+    # A review can be the first publish after a format migration. Undo its
+    # review changes without restoring files retired by that migration.
+    prepare_publish(before)
+    prepare_publish(after)
     changed = {name for name in before.keys() | after.keys()
                if not name.startswith(".state/batches/") and before.get(name) != after.get(name)}
     for name in changed:
@@ -127,6 +132,7 @@ def revert_review(store, files, before, after, target, batch, head, now):
         "sources": [], "notes": [], "operations": [{"op": "revert", "target": target}],
         "counts": {"revert": len(changed)}, "time": now.isoformat(),
     }) + "\n"
+    prepare_publish(files)
     store.commit(files, batch, head)
     print("reverted " + batch)
 
@@ -219,7 +225,8 @@ def revert(store, target, now):
                 tombstones.append(row)
     files.update(restored)
     files[".state/tombstones.jsonl"] = jsonl(tombstones)
-    files[".state/directions.json"] = dump(directions) + "\n"
+    if changed_directions:
+        files[".state/directions.json"] = dump(directions) + "\n"
     rebuild_indexes(files, directions)
     counts = {"add": 0, "update": 0, "revert": max(len(removals), len(restored), len(changed_directions)), "conflict": 0}
     append_report(files, now.date().isoformat(), counts, [], {})
@@ -227,6 +234,7 @@ def revert(store, target, now):
         "sources": [], "notes": [], "operations": [{"op": "revert", "target": target}],
         "counts": counts, "time": now.isoformat(),
     }) + "\n"
+    prepare_publish(files)
     store.commit(files, batch, head)
     print("reverted " + batch)
 
@@ -253,11 +261,11 @@ def rescan(store, target, now):
     for batch_id in [target, *later]:
         manifest = f".state/batches/{batch_id}.json"
         if manifest in files:
-            published.update(":".join(key.split(":")[:2])
+            published.update(session_key_from_source(key)
                              for op in json.loads(files[manifest]).get("operations", [])
                              for key in op.get("sources", []))
     sessions = [key for key in record.get("sessions", []) if key not in published]
-    sources = {row["source"] + ":" + row["id"]: row for row in read_rows(files, ".state/sources.jsonl")}
+    sources = {row["source"] + ":" + row["id"]: row for row in read_sources(files)}
     dropped = [key for key in sessions if sources.pop(key, None) is not None]
     if not dropped:
         print("rescan 0")
@@ -271,6 +279,7 @@ def rescan(store, target, now):
         "sources": [], "notes": [], "operations": [{"op": "rescan", "target": target}],
         "counts": counts, "time": now.isoformat(),
     }) + "\n"
+    prepare_publish(files)
     store.commit(files, batch, head)
     print(f"rescan {len(dropped)}（下次运行时用 --since 覆盖这些会话的时间范围）")
 
@@ -285,7 +294,7 @@ def status(store):
     files = store.snapshot(head)
     print(dump({
         "entries": len(entry_items(files)),
-        "sources": len(read_rows(files, ".state/sources.jsonl")),
+        "sources": len(read_sources(files)),
         "pending": len(read_rows(files, ".state/pending.jsonl")),
         "inbox": sum(1 for _ in store.notes()),
         "withdrawn_sources": len(read_rows(files, ".state/tombstones.jsonl")),

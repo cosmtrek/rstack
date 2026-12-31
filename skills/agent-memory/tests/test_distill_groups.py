@@ -6,7 +6,7 @@ import subprocess
 from test_memory import Fixture, NOW, claude_rows, write_rows
 from common import dump
 from pipeline import HINT_BYTES
-from publish import read_rows
+from publish import read_rows, read_sources
 
 
 STUB = """import json, os, pathlib, sys
@@ -18,9 +18,7 @@ with (pathlib.Path(os.environ["RSTACK_HOME"]) / "calls").open("a") as log:
     print(json.dumps([prepared_bytes, data]), file=log)
 
 if "turns" not in data and "sessions" not in data:
-    print(json.dumps({"operations": [{"op": "skip", "reason": "already known"}],
-                      "candidate_dispositions": [{"id": c["candidate_id"], "disposition": "skip", "operation": 0}
-                                                 for c in data["candidates"]]}))
+    print(json.dumps({"operations": [{"op": "skip", "reason": "already known"}]}))
     sys.exit(0)
 
 grouped = "sessions" in data
@@ -83,7 +81,7 @@ class DistillGroups(Fixture):
         return result, summary, distill, [data for _, data in calls if "notes" in data]
 
     def states(self):
-        return {row["id"]: row for row in read_rows(self.store.snapshot(), ".state/sources.jsonl")}
+        return {row["id"]: row for row in read_sources(self.store.snapshot())}
 
     def test_same_topic_groups_and_later_runs_of_that_topic_keep_their_position(self):
         first, second = self.repo("first-project"), self.repo("second-project")

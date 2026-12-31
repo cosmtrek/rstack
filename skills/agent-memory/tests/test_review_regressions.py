@@ -15,7 +15,7 @@ from test_memory import ENTRY, Fixture, NOW, SCRIPTS, STUB, claude_rows, model_o
 from collect import collect, topic_for
 from common import dump, jsonl
 from pipeline import identifier, run
-from publish import apply_operations, read_rows
+from publish import apply_operations, read_sources, rebuild_indexes
 from sessions import Session, read_session
 
 
@@ -60,7 +60,7 @@ class ReviewRegressions(Fixture):
         self.stub(STUB.replace('data = json.loads', checks + '\ndata = json.loads'))
         result = self.cli("run")
         files = self.store.snapshot()
-        self.assertIn("Prefer compact reviews", read_rows(files, ".state/sources.jsonl")[0]["context"]["user"])
+        self.assertIn("Prefer compact reviews", read_sources(files)[0]["context"]["user"])
         committed = "\n".join(files.values()) + result.stdout + result.stderr
         for secret in secrets:
             self.assertNotIn(secret, committed)
@@ -76,7 +76,7 @@ class ReviewRegressions(Fixture):
             "{'id':ids[1],'disposition':'conflict','operation':1},"
             "{'id':ids[3],'disposition':'add','operation':2},"
             "{'id':'note:unknown','disposition':'skip','operation':0}]\n"
-            "    print(json.dumps({'operations':ops,'note_dispositions':replies,'candidate_dispositions':[]}))\n")
+            "    print(json.dumps({'operations':ops,'note_dispositions':replies}))\n")
         self.cli("run")
         ids.sort()
         consumed = set(self.batches()[0]["notes"])
@@ -89,10 +89,22 @@ class ReviewRegressions(Fixture):
         self.override_consolidate(
             "    note = sorted(data['notes'])[0]\n"
             "    print(json.dumps({'operations':[{'op':'skip','reason':'already known'}],"
-            "'note_dispositions':[{'id':note,'disposition':'skip','operation':0}],'candidate_dispositions':[]}))\n")
+            "'note_dispositions':[{'id':note,'disposition':'skip','operation':0}]}))\n")
         self.cli("run")
         self.assertEqual(self.batches()[0]["notes"], [ids[0]])
         self.assertEqual(set(dict(self.store.notes())), {ids[1]})
+
+    def test_note_survives_an_acknowledged_update_with_a_missing_target(self):
+        note = self.cli("note", "Update the review format.").stdout.strip()
+        self.override_consolidate(
+            "    note, = data['notes']\n"
+            "    op = {'op':'update','target':'global/review-format.md','scope':'global','sources':[note]}\n"
+            "    ack = {'id':note,'disposition':'update','operation':0}\n"
+            "    print(json.dumps({'operations':[op],'note_dispositions':[ack]}))\n")
+        result = self.cli("run")
+        self.assertEqual(self.summary(result)["skips"]["missing-target"], 1)
+        self.assertEqual(self.batches()[0]["notes"], [])
+        self.assertIn(note, dict(self.store.notes()))
 
     def test_R3_production_fallback_envelopes_without_dispatch_ids(self):
         # Layout matches dispatch.sh output: a blank line follows the resume title.
@@ -117,7 +129,7 @@ class ReviewRegressions(Fixture):
         write_rows(self.claude, first + second)
         result = self.cli("run")
         initial = self.store.snapshot()
-        row = read_rows(initial, ".state/sources.jsonl")[0]
+        row = read_sources(initial)[0]
         self.assertGreater(row["offset"], 120000)
         self.assertEqual(self.summary(result)["oversized_turns"], 1)
         self.assertIn(row["context"]["key"], row["seen"])
@@ -126,7 +138,7 @@ class ReviewRegressions(Fixture):
             run(self.store, self.config, tomorrow, (tomorrow - timedelta(days=1)).timestamp(), False)
         after = self.store.snapshot()
         self.assertIn("global/review-format.md", after)
-        self.assertEqual(len(read_rows(after, ".state/sources.jsonl")[0]["seen"]), 2)
+        self.assertEqual(len(read_sources(after)[0]["seen"]), 2)
 
     def test_R5_large_existing_library_accepts_short_note(self):
         files = {}
@@ -151,10 +163,14 @@ class ReviewRegressions(Fixture):
         batch = identifier(NOW)
         source = "claude:fixture:" + ("change" if update else "base")
         op = dict(model_op(source, claim=claim), name="Project direction", type="project",
-                  scope="topic:" + topic, direction=direction)
+                  scope="topic:" + topic)
         if update:
             op.update(op="update", target=f"projects/{topic}/project-direction.md")
         apply_operations(files, [op], {source}, [], {}, NOW.date().isoformat(), batch, known_topics={topic})
+        directions = json.loads(files.get(".state/directions.json", "{}"))
+        directions[topic] = direction
+        files[".state/directions.json"] = dump(directions)
+        rebuild_indexes(files, directions)
         files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
         self.store.commit(files, batch, head)
         return batch
@@ -204,6 +220,22 @@ class ReviewRegressions(Fixture):
         self.assertIn("rescan 1", self.cli("rescan", batch).stdout)
         since = (NOW - timedelta(days=1)).isoformat()
         self.assertEqual(self.summary(self.cli("run", "--since", since))["distill_calls"], 1)
+
+    def test_rescan_preserves_colon_session_published_in_a_later_batch(self):
+        published = "claude:team:published"
+        unread = "claude:team:unread"
+        rows = [{"source": "claude", "id": key.removeprefix("claude:"), "seen": [key + ":turn"],
+                 "path": str(file), "offset": 0}
+                for key, file in ((published, self.claude), (unread, self.claude.with_name("unread.jsonl")))]
+        batch = identifier(NOW)
+        files = {"MEMORY.md": "# Global memory\n\n", ".state/sources.jsonl": jsonl(rows),
+                 f".state/batches/{batch}.json": dump({"notes": [], "sessions": [published, unread]})}
+        self.legacy_commit(files, batch)
+        write_rows(self.claude, claude_rows(sid="team:published"))
+        self.cli("run", "--no-review")
+        self.assertIn(ENTRY, self.store.snapshot())
+        self.assertIn("rescan 1", self.cli("rescan", batch).stdout)
+        self.assertEqual([row["id"] for row in read_sources(self.store.snapshot())], ["team:published"])
 
     def test_R7_remote_change_back_publishes_using_current_topic(self):
         repo = self.root / "repository"
@@ -429,7 +461,7 @@ runpy.run_path(script, run_name="__main__")
             handle.write(b'{"type":')
         outcome = self.cli("run")
         files = self.store.snapshot()
-        state = read_rows(files, ".state/sources.jsonl")[0]
+        state = read_sources(files)[0]
         self.assertEqual(state["context"]["user"],"Prefer complete turns.")
         self.assertEqual(len(state["seen"]),1)
         self.assertIn("incomplete", files[".state/pending.jsonl"])
@@ -504,13 +536,16 @@ runpy.run_path(script, run_name="__main__")
             "'description':'When reviewing code','claim':'Keep it concise.','why':'Easier to scan.',"
             "'sources':[key]}\n"
             "    bad = dict(op, scope='topic:bot-team', name='Invalid topic')\n"
-            "    print(json.dumps({'operations':[bad,op],'note_dispositions':[],"
-            "'candidate_dispositions':[{'id':data['candidates'][0]['candidate_id'],'disposition':'add','operation':1}]}))\n")
+            "    malformed = dict(op, op='update', target='global/review-format.md', sources=[{}])\n"
+            "    retro = {'op':'to-retro','reason':'A recurring mistake'}\n"
+            "    print(json.dumps({'operations':[bad,op,malformed,retro],'note_dispositions':[]}))\n")
         outcome = self.cli("run")
         files = self.store.snapshot()
         self.assertIn("global/review-format.md", files)
         self.assertNotIn("projects/bot-team/invalid-topic.md", files)
-        self.assertEqual(self.summary(outcome)["skips"]["invalid-operation"], 1)
+        self.assertEqual(self.summary(outcome)["skips"]["invalid-operation"], 3)
+        self.assertEqual(len(read_sources(files)[0]["seen"]), 1)
+        self.assertFalse(any(name.startswith("retro-candidates/") for name in files))
         self.assertTrue(any("scope" in value for name,value in files.items() if name.startswith("log/")))
 
     def test_non_repository_session_can_publish_to_known_project_only(self):
@@ -539,9 +574,7 @@ else:
                  "how": candidate["how"],
                  "sources": [candidate["evidence"]["key"]]}
     print(json.dumps({"operations": [operation, dict(operation, scope="topic:invented", name="Other"),
-                                     dict(operation, scope="global")],
-                      "candidate_dispositions": [{"id": c["candidate_id"], "disposition": "add", "operation": i}
-                                                 for c, i in zip(data["candidates"], [0, 2])]}))
+                                     dict(operation, scope="global")]}))
 """)
         outcome = self.summary(self.cli("run"))
         self.assertEqual(outcome["skips"], {"invalid-candidate": 1, "invalid-operation": 1})

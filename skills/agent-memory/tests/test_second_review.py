@@ -10,9 +10,9 @@ from unittest.mock import patch
 from test_memory import Fixture, NOW, SCRIPTS, STUB, claude_rows, codex_event, codex_message, model_op, write_rows
 
 from collect import collect
-from common import MemoryError, dump
+from common import MemoryError, dump, jsonl
 from pipeline import identifier, inferred_candidates
-from publish import apply_operations, read_rows, set_state
+from publish import apply_operations, read_sources, set_state, validate_files
 
 
 class SecondReview(Fixture):
@@ -35,7 +35,7 @@ class SecondReview(Fixture):
         ])
         self.cli("run")
         files = self.store.snapshot()
-        row = next(iter(read_rows(files, ".state/sources.jsonl")))
+        row = next(iter(read_sources(files)))
         self.assertEqual(row["offset"], rollout.stat().st_size)
         keys = set(row["seen"])
         self.assertEqual(len(keys), 2)
@@ -56,11 +56,11 @@ class SecondReview(Fixture):
                              codex_event("task_started"), *users,
                              codex_message("assistant","Both noted.","final_answer"), codex_event("task_complete")])
         self.cli("run")
-        first = read_rows(self.store.snapshot(), ".state/sources.jsonl")[0]
+        first = read_sources(self.store.snapshot())[0]
         self.assertEqual(first["offset"], 0)
         self.assertEqual(len(first["seen"]), 1)
         self.cli("run")
-        second = read_rows(self.store.snapshot(), ".state/sources.jsonl")[0]
+        second = read_sources(self.store.snapshot())[0]
         self.assertEqual(second["offset"], rollout.stat().st_size)
         self.assertEqual(len(second["seen"]), 2)
         self.assertLess(set(first["seen"]), set(second["seen"]))
@@ -102,7 +102,7 @@ class SecondReview(Fixture):
         (self.store.root / "inbox" / first).write_text("Always omit this note.\n")
         (self.store.root / "inbox" / second).write_text("Process this later note.\n")
         stub = STUB.replace('    sources =', '''    if any("Always omit" in item for item in data["notes"].values()):
-        print(json.dumps({"operations": [], "note_dispositions": [], "candidate_dispositions": []}))
+        print(json.dumps({"operations": [], "note_dispositions": []}))
         sys.exit(0)
     sources =''')
         (self.root / "model-stub.py").write_text(stub)
@@ -123,7 +123,7 @@ class SecondReview(Fixture):
         write_rows(self.claude, claude_rows())
         output = self.cli("run")
         files = self.store.snapshot()
-        rows = {row["id"]: row for row in read_rows(files, ".state/sources.jsonl")}
+        rows = {row["id"]: row for row in read_sources(files)}
         self.assertEqual(rows["corrupt"]["context"]["user"], "Prefer valid later input.")
         self.assertEqual(len(rows["corrupt"]["seen"]), 1)
         self.assertIn("session-one", rows)
@@ -147,7 +147,7 @@ class SecondReview(Fixture):
         write_rows(self.claude, claude_rows())
         self.cli("run")
         updated = self.store.snapshot()
-        rows = {row["source"] + ":" + row["id"]:row for row in read_rows(updated, ".state/sources.jsonl")}
+        rows = {row["source"] + ":" + row["id"]:row for row in read_sources(updated)}
         self.assertIn("claude:session-one", rows)
         self.assertEqual({key: rows[key] for key in saved}, saved)
         self.assertNotIn(note, dict(self.store.notes()))
@@ -156,16 +156,43 @@ class SecondReview(Fixture):
     def test_R7_legacy_state_migrates_on_next_publish(self):
         row = {"source":"codex", "id":"historic", "path":"/fixture/archive.jsonl",
                "seen":["codex:historic:old"], "offset":123}
+        shard_row = dict(row, id="sharded", offset=456, seen=["codex:sharded:one", "codex:sharded:two"])
+        overlap = dict(shard_row, offset=23, seen=["codex:sharded:old", "codex:sharded:one"])
+        combined = dict(shard_row, seen=["codex:sharded:old", *shard_row["seen"]])
         batch = identifier(NOW)
-        files = {"MEMORY.md":"# Global memory\n\n",
-                 ".state/sources.jsonl": dump(row) + "\n",
-                 f".state/batches/{batch}.json":dump({"notes":[]})}
-        self.store.commit(files, batch, "")
+        files = {".state/directions.json": '{ "demo": "Static project description." }\n'}
+        op = dict(model_op(), type="project", scope="topic:demo", direction="Ignored model description")
+        apply_operations(files, [op], {"claude:fixture:1"}, [], {},
+                         NOW.date().isoformat(), batch, known_topics={"demo"})
+        set_state(files, {"codex:sharded": shard_row}, {}, {})
+        retired = {
+            ".state/sources.jsonl": jsonl([row, overlap]),
+            ".state/pending-candidates.jsonl": dump({"candidate": {}, "retries": 0}) + "\n",
+            "retro-candidates/2025-01-02.md": "# Historical retro candidates\n",
+        }
+        files.update(retired)
+        files[f".state/batches/{batch}.json"] = dump({"notes": []})
+        revision = self.legacy_commit(files, batch)
+        self.assertEqual(self.store.snapshot(revision), files)
+        self.assertCountEqual(read_sources(files), [row, combined])
+        for name, content in retired.items():
+            with self.subTest(name=name), self.assertRaisesRegex(MemoryError, "发布路径无效"):
+                validate_files({"MEMORY.md": "# Global memory\n\n", name: content})
+        self.store.recover()
+        for name, content in retired.items():
+            self.assertEqual((self.store.root / name).read_text(), content)
         write_rows(self.claude, claude_rows())
         self.cli("run")
         updated = self.store.snapshot()
-        self.assertNotIn(".state/sources.jsonl", updated)
-        self.assertIn(row, read_rows(updated, ".state/sources.jsonl"))
+        for name in retired:
+            self.assertNotIn(name, updated)
+            self.assertFalse((self.store.root / name).exists())
+        for watermark in (row, combined):
+            self.assertIn(watermark, read_sources(updated))
+        for name in (".state/directions.json", "projects/demo/MEMORY.md"):
+            self.assertEqual(updated[name], files[name])
+        self.assertIn("Static project description.", updated["MEMORY.md"])
+        self.assertEqual(self.store.snapshot(revision), files)
 
     def test_R8_first_note_alone_loads_validated_repository_context(self):
         repo = self.root / "fixture-repository"
@@ -211,9 +238,7 @@ else:
     assert "ship review stage" in context["recent_commits"]
     assert data["candidates"][0]["scope"] == "topic:" + key
     pathlib.Path({str(marker)!r}).touch()
-    print(json.dumps({{"operations": [{{"op": "skip", "reason": "already shipped"}}], "note_dispositions": [],
-                      "candidate_dispositions": [{{"id": c["candidate_id"], "disposition": "skip", "operation": 0}}
-                                                 for c in data["candidates"]]}}))
+    print(json.dumps({{"operations": [{{"op": "skip", "reason": "already shipped"}}], "note_dispositions": []}}))
 """)
         rows = claude_rows()
         rows[0]["cwd"] = str(current)
@@ -221,7 +246,7 @@ else:
         self.cli("run")
         self.assertTrue(marker.exists())
 
-    def test_D4_topic_direction_is_explicit_or_neutral(self):
+    def test_D4_topic_direction_uses_static_description_or_neutral_default(self):
         files = {}
         operation = dict(model_op(), type="project", scope="topic:demo", name="Review decision",
                          description="When checking this narrow feature")
@@ -231,8 +256,12 @@ else:
             direction_line = next(line for line in files[name].splitlines() if "相关决定与事实" in line)
             self.assertIn("demo", direction_line)
         self.assertNotIn("When checking this narrow feature", files["MEMORY.md"])
+        self.assertNotIn(".state/directions.json", files)
+        directions = files[".state/directions.json"] = '{"demo": "Historic description."}\n'
         operation.update(op="update", target="projects/demo/review-decision.md", direction="Build a readable demo.")
         apply_operations(files, [operation], {"claude:fixture:1"}, [], {}, today, batch, known_topics={"demo"})
+        self.assertEqual(files[".state/directions.json"], directions)
         for name in ("MEMORY.md", "projects/demo/MEMORY.md"):
-            self.assertIn("Build a readable demo.", files[name])
+            self.assertIn("Historic description.", files[name])
+            self.assertNotIn("Build a readable demo.", files[name])
             self.assertNotIn("相关决定与事实", files[name])

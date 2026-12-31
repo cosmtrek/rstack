@@ -16,7 +16,7 @@ The current day-to-day setup uses Antigravity (`agy`, for example `gemini-4-neon
 - Early instructions to delegate on large workloads seldom fired. Models decide incrementally and have no reliable way to predict workload or count their current context against a threshold.
 - Task types such as investigation, inventory, long proposals, branch comparisons, and caller discovery give more reliable triggers. Check on receipt, when an implementation decision is made, and when design discussion starts.
 - Specialized skills can trigger before delegation is considered. Adding dispatch rules to each creates tight coupling. Put the decision in `global/AGENTS.example.md` once and let specialized skills focus on how to do the work.
-- Use runtime nudges on Antigravity (agy) and Claude Code from `hooks/posttool_delegate_nudge.py` and retrospective coverage across all three harnesses via `scripts/timing.py` and agent-retro. The live hook nudges by default at 25 consecutive reads and escalates at 50 and every 25 thereafter. Retrospectives can replay other thresholds. Historical replay showed a threshold of 25 reached 26 of 27 missed sessions, compared with 24 of 27 at 30, with no observed cost from earlier recon.
+- Use runtime nudges on Antigravity (agy) and Claude Code from `hooks/posttool_delegate_nudge.py` and retrospective coverage across all three harnesses via `scripts/timing.py` and agent-retro. The live hook nudges once per streak at 25 consecutive reads by default. Codex runs the command guard through its existing `hooks.json`. The guard falls back to `force-push-main`, with `prod-config-cli` available in the example rules. Retrospectives can replay other thresholds. Historical replay showed a threshold of 25 reached 26 of 27 missed sessions, compared with 24 of 27 at 30, with no observed cost from earlier recon.
 
 ## 3. Most Rework Came from the Brief
 
@@ -44,6 +44,10 @@ Changing state such as authorization or configuration quickly makes an executor'
 
 ## 6. Dispatch Lessons
 
+`dispatch.sh` assembles the run. `dispatch_helper.py` handles Git-write conflict checks, configuration and routing, and headless output extraction. Shared helpers in `lib/rstack_shared/` provide path, session, and tool classification without cross-skill imports for those utilities.
+
+Fresh recon, implementation, and independent evaluation use [the common envelope](references/envelope.md), which includes the read-only rules for `结论`. Only `代码` receives [the code envelope](references/envelope-code.md) as well. Use `RESUME=` within the same Codex stage and start a fresh session with `TASK=` when moving from recon to implementation.
+
 - The brief is copied into the run directory. Review the copy the executor actually received.
 - A manual `pgrep -f <run-directory>` wait loop matched itself. Use background calls and completion notifications.
 - Bash reading a modified `dispatch.sh` mid-run caused failures and missing records. The script body sits in `main`.
@@ -56,9 +60,12 @@ Changing state such as authorization or configuration quickly makes an executor'
 
 ## 7. Ledger Definitions
 
+`ledger.py` owns runtime records and scoring. `analytics.py` handles offline statistics, efficiency, and timing. `timing.py` is the compatibility entry point for timing reports.
+
 - Group rounds by task. Rework keeps the original ID through `RESUME` or `TASK=`, so multiple attempts do not count as multiple first passes. Dispatch rejects a same-day label collision to keep unrelated rounds from sharing a task identity.
 - Attribute tasks to the window of their first round and count only rounds before the end of that window. Report prior tasks reopened this period under `reopened` or first-pass rates will be inflated.
-- Refuse resumption when the previous round lacks a score. Quickly stopped attempts, often the most important contract-gap evidence, easily go unscored. Use explicit `--gap` enums and `--gap-detail` for free text. Redirecting ledger errors previously hid missed notes.
+- Both `RESUME=` and a linked `TASK=` dispatch require a prior score unless `ALLOW_UNSCORED=1` is set. Quickly stopped attempts, often the most important contract-gap evidence, easily go unscored. Use explicit `--gap` enums and `--gap-detail` for free text. Redirecting ledger errors previously hid missed notes.
+- A clean first effective recon or implementation round can be scored with `--verdict pass` alone. Other rounds and stages require `--task` and `--comment` plus applicable verdict, cause, and gap fields. `--level` is optional.
 - For scored code or design reviews, `$DG/ledger.py note <run> --missed <N> [--comment "..."]` sets the cumulative miss count and optionally appends context.
 - Share a file lock between `auto` append and `note` rewrite. Replace the rewritten ledger atomically to avoid overwriting concurrent entries.
 - A first pass is one successful round without substantial Lead repairs. Use `--hand-fixed` for substantive repairs. Smoke labels beginning with `smoke` are omitted from efficiency measures.
@@ -84,7 +91,7 @@ Earlier reviews followed individual implementation rounds and included their bri
 
 Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. Design review and independent evaluation share cross-family routing and use Codex `astra` at high effort for an agy Lead. See [config.example.json](config.example.json) and the [setup guide](../../docs/setup.md#supported-harnesses) for defaults and overrides. Dispatch logs the detected or configured Lead CLI and model for `ledger.py stats --by-lead` and weekly quality comparisons.
 
-- Keep stateful implementation with Codex because its `workspace-write` and `writable_roots` provide clear boundaries. agy and Claude handle stateless read-only recon, design review, code review, and independent evaluation. `RSTACK_DISPATCHED=1` blocks recursive dispatch.
+- Keep stateful implementation with Codex because its `workspace-write` and `writable_roots` provide clear boundaries. agy handles stateless read-only stages alongside Codex. The Claude execution backend remains available in maintenance mode for stateless read-only work. `RSTACK_DISPATCHED=1` blocks recursive dispatch.
 - Review the proposal and settled constraints without the Lead's derivation. Start fresh each time and adjudicate findings before updating the design. Explain rejected findings to the user because the Lead is deciding on feedback about their own proposal.
 - agy plan mode allowed file writes and could stop for confirmation in headless mode. Allow and deny lists were brittle and could suppress output. Current agy dispatch uses the default automatic approval behavior, read-only instructions, and a post-run workspace comparison with warnings.
 - For agy, `-p` consumes the next argument as the prompt. Put the prompt last and use a file for long material. Require the final reply to include the report because the host tends to create artifacts and return only links. Parse with `\x1f` because `\t` is IFS whitespace and can shift fields when the session ID is empty.

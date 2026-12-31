@@ -116,7 +116,7 @@ def agent_lead(lang):
     s = SVG(1000, 650, tr('agent-lead：主会话当 Lead，契约派发与异构评审', 'agent-lead: Delegation by brief and cross-model review'), x_scale=1.18 if lang == "en" else 1)
     # 左侧入口
     s.box(40, 78, 140, 42, tr('新任务', 'New task'), style="plain")
-    s.box(40, 196, 140, 72, tr('读多了提醒', 'Read-only nudge'), [tr('连读 25 次提醒', 'Nudge at 25 reads'), tr('50 次起升级', 'Escalate from 50')], style="plain")
+    s.box(40, 196, 140, 72, tr('读多了提醒', 'Read-only nudge'), [tr('连读 25 次提醒', 'Nudge at 25 reads'), tr('每段连读仅一次', 'Once per streak')], style="plain")
     # 主会话 Lead
     s.group(200, 44, 760, 112, tr('主会话（Lead：agy / Codex / Claude Code）· 想清楚', 'Lead session (agy / Codex / Claude Code) · Plan and decide'))
     W, H, Y = 132, 66, 68
@@ -128,22 +128,22 @@ def agent_lead(lang):
     s.box(xs[4], Y, W, H, tr('裁决 · 交付', 'Adjudicate'), [tr('核实意见并交付', 'Resolve & deliver')], num="06", tsize=13.5)
     # 执行与独立视角
     s.group(200, 188, 760, 104, tr('执行与独立视角', 'Execution and independent review'), GRAY)
-    s.box(365, 212, 281, 62, tr('侦察 · 施工', 'Recon · Implementation'), [tr('dispatch.sh 后台派发（默认 Codex）', 'dispatch.sh · default: Codex')], num="03")
+    s.box(365, 204, 281, 76, tr('侦察 · 施工', 'Recon · Implementation'), [tr('通用信封；代码追加施工信封', 'Common envelope + code-only rules'), tr('侦察转施工：TASK= 新会话', 'Recon to implementation: TASK=')], num="03")
     s.box(748, 212, 198, 62, tr('盲审 · 评审 · 评估', 'Review · Design · Eval'), [tr('高档只读 · 异构模型族', 'High-effort · cross-family')], tsize=13.5)
     # 自迭代
     s.group(200, 324, 760, 112, tr('自迭代 · 越用越准', 'Iteration · Improve with use'), GRAY,
             label_offset=144 if lang == "en" else 12)
     s.box(216, 350, 216, 66, tr('调整', 'Adjust'), [tr('契约模板 · 模型路由 · 阈值', 'Brief template · routing · thresholds')], style="plain")
-    s.box(468, 350, 216, 66, tr('复盘', 'Retrospect'), ["stats --by-lead · agent-retro"], style="plain")
-    s.box(720, 350, 216, 66, tr('记账', 'Record'), [tr('自动记 Lead，note 记结论归因', 'Auto-log Lead. note: verdict and cause')], style="plain")
+    s.box(468, 350, 216, 72, tr('复盘', 'Retrospect'), [tr('analytics.py 离线统计', 'analytics.py · offline reports'), "timing.py · agent-retro"], style="plain")
+    s.box(720, 350, 216, 72, tr('记账', 'Record'), [tr('ledger.py 自动记录与评分', 'ledger.py · logging and scoring'), tr('顺利首轮：--verdict pass', 'Clean first round: --verdict pass')], style="plain")
 
     s.arrow([(180, 99), (214, 99)])
     s.arrow([(348, 101), (363, 101)])
     s.arrow([(646, 101), (661, 101)])
     s.arrow([(795, 101), (810, 101)])
     s.arrow([(180, 232), (196, 232), (196, 120), (214, 120)], GRAY, dashed=True, label=tr('提醒', 'Nudge'), lpos=(196, 176))
-    s.arrow([(430, 134), (430, 210)], label=tr('契约', 'Brief'), lpos=(430, 172))
-    s.arrow([(580, 212), (580, 136)], label=tr('结论 / 代码', 'Findings / code'), lpos=(580, 172))
+    s.arrow([(430, 134), (430, 202)], label=tr('契约', 'Brief'), lpos=(430, 172))
+    s.arrow([(580, 204), (580, 136)], label=tr('结论 / 代码', 'Findings / code'), lpos=(580, 172))
     s.arrow([(330, 350), (330, 136)], GRAY, dashed=True, label=tr('改进', 'Improve'), lpos=(330, 306))
     s.arrow([(774, 134), (774, 210)], label=tr('基线 / 方案', 'Diff / design'), lpos=(774, 172))
     s.arrow([(880, 212), (880, 136)], label=tr('意见 · 裁决', 'Feedback'), lpos=(880, 172))
@@ -173,113 +173,42 @@ def agent_retro(lang):
     def tr(zh, en):
         return en if lang == "en" else zh
 
-    s = SVG(1000, 962, tr('agent-retro：每周复盘，把 agent 的错误变成环境资产', 'agent-retro: Weekly review turns mistakes into improvements to the environment'), x_scale=1.3 if lang == "en" else 1)
-    # 输入
-    s.group(38, 45, 180, 270, tr('输入 · 本机会话记录', 'Inputs · Local session logs'), GRAY)
-    for i, (t, a) in enumerate([(tr('agy 会话', 'agy sessions'), tr('排除子代理会话', 'Exclude subagents')), ("Codex / Claude Code", tr('所有仓库与 worktree', 'All repos and worktrees')),
-                                (tr('委派台账', 'Delegation ledger'), tr('台账与每次派发产物', 'Ledger and run artifacts')), (tr('上期记录', 'Prior review'), tr('retro.md · 待验证改动', 'retro.md · pending checks'))]):
-        s.box(52, 64 + i * 61, 152, 54, t, [a], style="input", tsize=14)
-    # 循环
-    s.group(244, 45, 506, 270, tr('每周复盘循环', 'Weekly retrospective cycle'))
-    W, H = 112, 80
-    X = [258, 382, 506, 630]
-    row1 = [("01", tr('回填上期', 'Assess'), [tr('判定上期改动', 'Prior changes'), tr('有效或无效', 'Effective or not')]),
-            ("02", tr('收集数据', 'Collect'), [tr('scan.py 跑指标', 'scan.py metrics'), tr('人工判读介入', 'Classify manually')]),
-            ("03", tr('找失败点', 'Failures'), [tr('介入、无效震荡', 'Interventions, loops'), tr('高频高成本流程', 'Costly workflows')]),
-            ("04", tr('拐点归因', 'Trace'), [tr('turn.py 看轨迹', 'turn.py trace'), tr('填四问卡', 'Four questions')])]
-    row2 = [("05", tr('分诊选药', 'Triage'), tr(['感知 · 动作 · 反馈', '动态补丁优先'], ['Perception / action', 'Feedback · dynamic']), None),
-            ("06", tr('确认', 'Approve'), [tr('每期 ≤5 条补丁', 'Up to 5 patches'), tr('逐条采纳或驳回', 'Accept or reject')], tr('人拍板', 'Human approval')),
-            ("07", tr('落地验证', 'Test'), [tr('改技能仓库', 'Edit skill repo'), tr('回放题重放', 'Run replays')], None),
-            ("08", tr('记账汇报', 'Record'), ["retro.md", tr('台账 · 指标', 'Ledger · metrics')], None)]
-    for x, (n, t, l) in zip(X, row1):
-        s.box(x, 72, W, H, t, l, num=n, tsize=14)
-    for x, (n, t, l, b) in zip(reversed(X), row2):
-        s.box(x, 214, W, H, t, l, num=n, badge=b, tsize=14)
-    s.arrow([(218, 112), (256, 112)], GRAY)
-    for a, b in zip(X, X[1:]):
-        s.arrow([(a + W, 112), (b - 2, 112)])
-        s.arrow([(b, 254), (a + W + 2, 254)])
-    s.arrow([(686, 152), (686, 212)])
-    s.arrow([(314, 214), (314, 154)], dashed=True, label=tr('下周回填', 'Next review'), lpos=(314, 184))
-    # 产出
-    s.group(776, 45, 186, 270, tr('产出 · 环境资产', 'Outputs · Environment'), GRAY)
-    for i, (t, a) in enumerate([(tr('hook 拦截', 'Guard hooks'), tr('反馈层 · 走错当场提示', 'Feedback · flag mistakes')), (tr('脚本 / 工具', 'Scripts / tools'), tr('动作层 · 多步连招封装', 'Action · bundle steps')),
-                                (tr('技能 / 全局约定', 'Skills / global rules'), tr('感知层 · 入口和规则', 'Perception · entry points')), (tr('记忆', 'Memory'), tr('事实、坐标 · 定期体检', 'Facts, locations · review'))]):
-        s.box(790, 64 + i * 61, 158, 54, t, [a], style="dyn", tsize=14)
-    s.arrow([(750, 180), (774, 180)], GRAY)
+    s = SVG(1000, 622, tr('agent-retro：每周复盘与分层验收', 'agent-retro: Weekly retrospective and verification'), x_scale=1.18 if lang == "en" else 1)
+    s.group(38, 45, 924, 154, tr('每周复盘 · 四步', 'Weekly retrospective · Four steps'))
+    steps = [
+        (tr('核验上期', 'Verify prior changes'), [tr('检查待验证项及复现证据', 'Check pending items and evidence'), tr('无新场景时继续待验证', 'Keep unobserved outcomes pending')]),
+        (tr('扫描与分诊', 'Scan and triage'), [tr('通读短消息，按线索人工分诊', 'Read and classify short messages'), tr('检查流程、委派、技能与 guard', 'Inspect flows, delegation and skills')]),
+        (tr('追踪与确认', 'Trace and confirm'), [tr('用 turn.py 回看拐点四问', 'Use turn.py and four questions'), tr('用户逐条确认，最多五项', 'Confirm up to five fixes')]),
+        (tr('实施与归档', 'Apply and archive'), [tr('按层验收已批准的改动', 'Verify approved fixes by tier'), tr('写报告和台账，下期跟进', 'Archive findings for follow-up')]),
+    ]
+    xs = [52, 280, 508, 736]
+    for index, (x, (title, lines)) in enumerate(zip(xs, steps), 1):
+        s.box(x, 72, 212, 84, title, lines, num=f"{index:02}", tsize=14)
+    for left, right in zip(xs, xs[1:]):
+        s.arrow([(left + 212, 114), (right - 2, 114)])
+    s.arrow([(842, 156), (842, 177), (158, 177), (158, 158)], GRAY, dashed=True,
+            label=tr('下期回填', 'Next period'), lpos=(500, 177))
 
-    # 事实源
-    s.group(38, 356, 180, 262, tr('事实源 · 个人复盘目录', 'Evidence · Private review'), GRAY)
-    for i, (t, a) in enumerate([("metrics.jsonl", tr('每期指标，跨期比率', 'Period metrics and rates')), ("ledger/changes.md", tr('改动一行，下期回填', 'One line, assess next time')),
-                                (tr('replays/ 回放题', 'replays/ tasks'), tr('只读题 + 标准结论', 'Read-only with answers')), ("retro.md", tr('发现、决定、驳回理由', 'Findings and decisions'))]):
-        s.box(52, 374 + i * 59, 152, 52, t, [a], style="record", tsize=13.5)
-    s.arrow([(314, 294), (314, 334), (204, 334), (204, 354)], GRAY, label=tr('写入', 'Write'), lpos=(262, 334))
-    # 图例
-    for i, (st, t) in enumerate([("step", tr('循环步骤 / 问题分层', 'Cycle step / issue layer')), ("dyn", tr('动态补丁、沉淀资产', 'Dynamic patch / asset')),
-                                 ("static", tr('静态补丁', 'Static patch')), ("record", tr('记录 / 台账', 'Record / ledger'))]):
-        y = 638 + i * 20
-        c = STYLES[st]
-        dash = f' stroke-dasharray="{c["dash"]}"' if c["dash"] else ""
-        s.add(f'<rect x="{s.x(40)}" y="{y}" width="{s.x(26)}" height="13" rx="3" fill="{c["fill"]}" stroke="{c["stroke"]}" '
-              f'stroke-width="{c["sw"]}"{dash}/>')
-        s.text(74, y + 11, t, 11.5, MUTED)
+    s.group(38, 230, 924, 152, tr('扫描产物 · METRICS_VERSION = 14', 'Scan outputs · METRICS_VERSION = 14'), GRAY)
+    outputs = [
+        ("turns.tsv", [tr('短用户消息与可选提示列', 'Short user messages and hints'), tr('人工判读纠正与追问', 'Classify interventions manually')]),
+        ("metrics.json", [tr('工具报错、拦截与 help / 千次', 'Errors, blocks and help per 1k calls'), tr('流程、委派、守卫与覆盖', 'Flows, delegation, hooks, coverage'), tr('实体与速查表统计可选', 'Optional entities and cheat sheets'), tr('包装脚本保留汇总', 'Aggregate wrapper counts')]),
+        ("samples.md", [tr('只摘录样本，完整指标见 JSON', 'Excerpts and a pointer to full metrics'), tr('按需用 turn.py 回看轨迹', 'Inspect traces with turn.py')]),
+        (tr('技能信号', 'Skill signals'), [tr('技能或插件闲置 28 天', 'Skills or plugins idle for 28 days'), tr('低用量且描述长', 'Long descriptions, low use'), tr('显式 /name 占比高', 'High explicit /name ratio')]),
+    ]
+    for x, (title, lines) in zip(xs, outputs):
+        s.box(x, 254, 212, 115, title, lines, style="record", tsize=14)
 
-    # 展开
-    s.group(244, 356, 718, 362, tr('03–05 展开 · 问题怎么变成补丁', '03–05 · From failure to patch'))
-    s.group(256, 384, 150, 318, tr('失败点（介入即失败）', 'Failures (interventions)'), GRAY)
-    for i, (t, a) in enumerate([(tr('用户纠正', 'User corrections'), tr('做错了，人来改', 'User fixes a mistake')), (tr('追问进度、卡顿', 'Progress checks'), tr('过程看不见', 'Work is hard to see')),
-                                (tr('空确认', 'Empty asks'), tr('不该停却停下来问', 'Needless confirmation')), (tr('自我更正、震荡', 'Self-fixes / loops'), tr('同类调用反复失败', 'Repeated tool failures')),
-                                (tr('高频高成本流程', 'Costly workflows'), tr('没出错但步数多', 'Too many steps'))]):
-        s.box(266, 402 + i * 58, 130, 52, t, [a], style="input", tsize=13)
-    s.box(422, 472, 152, 150, tr('拐点四问卡', 'Four questions'), [tr('看拐点那一刻的窗口', 'Inspect the turning point'), tr('缺信息 · 脏信息 · 假信号', 'Missing, noisy or false signals'), tr('现象：做了 A，期望 B', 'Symptom: A, expected B'),
-                                         tr('归因：缺了或多了什么', 'Cause: missing or excess?'), tr('下沉：哪个组件该喂信号', 'Component: who signals?'), tr('验收：不靠人也能收敛', 'Check: converges unaided?')],
-          style="plain", num="04", tsize=14)
-    s.arrow([(406, 547), (420, 547)], GRAY)
-    s.text(592, 400, tr('分层 · 症状', 'Layer · Symptoms'), 12, MUTED, 700)
-    s.text(720, 400, tr('动态补丁 · 优先', 'Dynamic first'), 12, MUTED, 700)
-    s.text(848, 400, tr('静态补丁 · 兜底', 'Static fallback'), 12, MUTED, 700)
-    layers = [(tr('感知层', 'Perception'), [tr('找不到规则和入口', 'Rules hard to find'), tr('被噪音淹没', 'Noise hides signal')], tr('前置检查脚本', 'Preflight script'), [tr('一次输出关键事实', 'Output key facts'), tr('截断和过滤输出', 'Clip and filter output')],
-               tr('入口与约定', 'Entry points'), [tr('技能描述', 'Skill descriptions'), tr('全局约定', 'Global rules')]),
-              (tr('动作层', 'Action'), [tr('工具不会用', 'Tool usage unclear'), tr('多步连招繁琐', 'Too many steps')], tr('封装成脚本', 'Wrap in a script'), [tr('多步变一条命令', 'One command'), tr('收紧参数', 'Restrict arguments')],
-               tr('已验证写法', 'Tested forms'), [tr('CLI 速查技能', 'CLI quick reference'), tr('已验证参数组合', 'Tested arguments')]),
-              (tr('反馈层', 'Feedback'), [tr('走错了自己不知道', 'Mistakes go unseen'), tr('报错看不懂', 'Confusing errors')], tr('hook 拦截', 'Guard hook'), [tr('执行前拦下', 'Block before running'), tr('报错附修复提示', 'Point to a fix')],
-               tr('经验记忆', 'Memory'), ["feedback /", tr('reference 记忆', 'reference memory')])]
-    for i, (a, al, b, bl, c, cl) in enumerate(layers):
-        y = 412 + i * 92
-        s.box(592, y, 118, 74, a, al, style="step", tsize=14)
-        s.box(720, y, 118, 74, b, bl, style="dyn", tsize=14)
-        s.box(848, y, 104, 74, c, cl, style="static", tsize=14)
-        s.arrow([(710, y + 37), (718, y + 37)])
-        s.arrow([(838, y + 37), (846, y + 37)], GRAY)
-        s.arrow([(582, y + 37), (590, y + 37)], GRAY)
-    s.arrow([(574, 547), (582, 547)], GRAY, head=False)
-    s.arrow([(582, 449), (582, 633)], GRAY, head=False)
-    if lang == "en":
-        s.text(952, 703, "Guard hooks on all three, cross-harness scripts, and static patches last.", 11, MUTED, anchor="end")
-    else:
-        s.text(592, 703, '三端用命令守卫 hook（agy/Claude 含提醒），跨端用脚本，最后静态补丁', 11, MUTED)
-    s.arrow([(686, 294), (686, 354)], GRAY, label=tr('展开', 'Details'), lpos=(686, 326))
-
-    # 指标
-    s.group(38, 744, 924, 200, tr('02 观测指标 · 跨期比比率', '02 Metrics · Compare rates across periods'))
-    metrics = [(tr('纠正类介入 / 百条', 'Corrections / 100'), [tr('用户纠正 agent', 'User corrects agent'), tr('人工判读，正则预标', 'Regex flags, human checks')], 1),
-               (tr('追问进度 / 百条', 'Progress asks / 100'), [tr('用户追问进度、卡顿', 'User asks about delays'), tr('过程看不见的信号', 'Work is hard to see')], 1),
-               (tr('空确认 / 百条', 'Empty asks / 100'), [tr('agent 停下来问', 'Agent stops to ask'), tr('用户只回「好的」', 'User just says OK')], 1),
-               (tr('自我更正 / 千次', 'Self-corrections / 1k'), [tr('agent 收回结论', 'Agent retracts a claim'), tr('先核实再下结论', 'Verify first')], 1),
-               (tr('查 --help / 千次', '--help lookups / 1k'), [tr('速查技能的覆盖度', 'Quick reference coverage'), tr('高频的补进速查', 'Add frequent lookups')], 1),
-               (tr('工具报错 / 千次', 'Tool errors / 1k'), [tr('按 error_kinds 细分', 'Group by error_kinds'), tr('参数 / 过期 / 超时', 'Args / stale / timeout')], 1),
-               (tr('被拦 / 千次', 'Blocks / 1k'), [tr('权限拒绝、安全检查', 'Permissions and safety'), tr('沙箱与 hook 拦截', 'Sandbox and hooks')], 1),
-               (tr('高频流程 flows', 'Frequent workflows'), [tr('实例数、平均步数', 'Count and mean steps'), tr('专用工具采用率', 'Tool adoption')], 0),
-               (tr('hook 命中', 'Hook matches'), [tr('命中与豁免，先自测', 'Hits, overrides, selftests'), tr('3 期零命中提议删', 'Review after 3 no-hit cycles')], 0),
-               (tr('委派与技能', 'Delegation and skills'), [tr('一次通过、外移与漏派', 'Pass, offload, missed runs'), tr('各技能按会话触发盘点', 'Skill use by session')], 0),
-               (tr('回放通过率', 'Replay pass rate'), [tr('无提示新会话做对没', 'Fresh session, no hints'), tr('模型裁判 + 人工复核', 'Model judge and human')], 0),
-               (tr('记忆体检', 'Memory review'), [tr('超长、过期、矛盾', 'Long, stale, conflicting'), tr('索引大小前后对比', 'Compare index sizes')], 0)]
-    for i, (t, l, rate) in enumerate(metrics):
-        x = 52 + (i % 6) * 151
-        y = 764 + (i // 6) * 78
-        s.box(x, y, 141, 70, t, l, style="step" if rate else "plain", tsize=13.5)
-    s.text(52, 932, tr('百条 = 每百条用户消息，千次 = 每千次工具调用；会话量每期差很多，跨期只比比率；介入类以人工判读为准', '100 = user messages. 1k = tool calls. Compare rates because volume varies. Classify interventions manually.'),
-           11, MUTED)
+    s.group(38, 413, 924, 152, tr('定位、验收与留档', 'Diagnosis, verification and records'), SAGE)
+    details = [
+        (tr('拐点四问', 'Four questions'), [tr('偏离在哪？缺了哪个信号？', 'Where did it diverge? Which signal?'), tr('修哪一层？如何证明收敛？', 'Which layer? How to verify?')]),
+        (tr('确定性测试', 'Deterministic tests'), [tr('脚本、hook、台账行为', 'Scripts, hooks and ledger behavior'), tr('单元测试 + 固定夹具', 'Unit tests and fixtures')]),
+        (tr('只读模型回放', 'Read-only model replay'), [tr('高风险提示词与行为规则', 'High-risk prompts and behavior'), tr('实时工作区与有效断言', 'Live workspace and assertions'), tr('--only 按 ID 合并结果', 'Merge --only results by ID')]),
+        (tr('记录与后续', 'Records and follow-up'), ["retro.md · ledger/changes.md", "metrics.jsonl", tr('按需检查复盘流程', 'On-demand process checklist')]),
+    ]
+    for x, (title, lines) in zip(xs, details):
+        s.box(x, 437, 212, 104, title, lines, style="dyn", tsize=14)
+    s.text(52, 593, tr('优先在拐点提供有效信号：前置检查、工具或守卫；按指标版本与配置核对跨期可比性。', 'Prefer preflight checks, tools or guards at the turning point. Compare periods with compatible metric versions and configuration.'), 11, MUTED)
     return s.render()
 
 
@@ -298,7 +227,7 @@ def agent_memory(lang):
     X, W, H = [246, 374, 502, 630], 118, 90
     steps = [("01", tr('收集', 'Collect'), [tr('按水位增量读', 'Read from watermark'), tr('排 bot/.no-memory', 'Skip bots, .no-memory'), tr('凭证过滤', 'Filter credentials')], tr('程序', 'Script')),
              ("02", tr('提炼', 'Distill'), [tr('排评测·过代码测', 'Skip evals, validate'), tr('引文与候选 ID', 'Quotes and IDs'), tr('stdin 传参', 'Pass args via stdin')], "codex"),
-             ("03", tr('整理', 'Merge'), [tr('晚说为准·逐条回执', 'Latest wins, log each'), tr('漏答入队重试', 'Retry no receipt'), tr('评测候选 skip', 'Skip eval candidates')], "codex"),
+             ("03", tr('整理', 'Merge'), [tr('后证据更新旧命题', 'Use newer evidence'), tr('操作与便条处置', 'Operations and notes'), tr('评测候选 skip', 'Skip eval candidates')], "codex"),
              ("04", tr('发布', 'Publish'), [tr('逐条校验·原子提交', 'Validate, commit'), tr('增量与复核分批', 'Separate review'), tr('双轨 revert', 'Two revert paths')], tr('程序', 'Script'))]
     for x, (n, t, l, b) in zip(X, steps):
         s.box(x, 72, W, H, t, l, num=n, badge=b, tsize=14)
@@ -306,16 +235,16 @@ def agent_memory(lang):
     for a, b in zip(X, X[1:]):
         s.arrow([(a + W, 117), (b - 2, 117)])
     s.box(246, 200, 118, 70, tr('触发', 'Trigger'), [tr('每晚 systemd', 'Nightly systemd'), "--until · --no-review"], style="input", tsize=14)
-    s.box(374, 200, 246, 70, tr('增量后 · 存量复核 review', 'Review after increment'), [tr('0-token 门控：report / 仓变 / 7天轮转', '0-token gate: report / repo change / 7 days'), tr('白名单取证 → 只读体检，写 review-state', 'Allowlisted evidence, read-only review, log state')],
+    s.box(374, 200, 246, 70, tr('增量后 · 存量复核 review', 'Review after increment'), [tr('报告 · 路径变更 · 绝对日期已过期', 'Reports, changed paths, expired dates'), tr('固定条目版本 → 写 review-state', 'Bind review state to entry version')],
           style="blue", badge="codex", tsize=13.5)
-    s.box(630, 200, 118, 70, tr('运行记录', 'Run records'), [tr('log/ 统计与复核', 'log/ stats and review'), tr('反复失误交复盘', 'Send repeats to retro')], style="record", tsize=14)
+    s.box(630, 200, 118, 70, tr('运行记录', 'Run records'), [tr('log/ 统计与复核', 'log/ stats and review'), tr('变更、冲突与积压', 'Changes and backlog')], style="record", tsize=14)
     s.arrow([(305, 198), (305, 164)], GRAY, dashed=True)
     s.arrow([(620, 235), (628, 235)], BLUE)
     s.arrow([(689, 162), (689, 198)], GRAY)
     # 记忆库
     s.group(786, 45, 176, 270, tr('记忆库 · 私有 git', 'Memory · Private Git'), GRAY)
     for i, (t, a) in enumerate([("MEMORY.md", tr('全局条目 + 项目入口', 'Global and project links')), ("global/", tr('跨项目的条目', 'Cross-project entries')),
-                                (tr('projects/<仓库>/', 'projects/<repo>/'), tr('项目索引与条目', 'Project index and entries')), (".state/", tr('水位、重试、复核态', 'Watermarks, retries, review'))]):
+                                (tr('projects/<仓库>/', 'projects/<repo>/'), tr('项目索引与条目', 'Project index and entries')), (".state/", tr('水位、待处理、复核态', 'Watermarks, pending, review'))]):
         s.box(798, 64 + i * 61, 152, 54, t, [a], style="record", tsize=14)
     s.arrow([(748, 117), (796, 117)])
 
@@ -326,7 +255,7 @@ def agent_memory(lang):
                                    ("Codex", tr('AGENTS.md 全局约定', 'AGENTS.md rules'), tr('便条目录可写', 'Writable inbox')),
                                    ("Claude Code", tr('CLAUDE.md 全局约定', 'CLAUDE.md rules'), tr('agent-memory 技能', 'agent-memory skill'))]):
         s.box(52 + i * 162, 374, 150, 70, t, [a, b], style="dyn", tsize=14)
-    s.box(538, 374, 200, 70, "find · note · report", [tr('find 多词/作用域/待核实', 'find: words, scope, unverified'), tr('note 记便条 · report 纠错', 'note: record · report: correct')], tsize=14)
+    s.box(538, 374, 200, 70, "find · note · report", [tr('find 读取固定 Git 快照', 'find: fixed Git snapshot'), tr('report 无需发布锁', 'report: no publish lock')], tsize=14)
     s.box(750, 374, 198, 70, tr('优先级最低', 'Lowest priority'), [tr('全局约定 > 仓库现状 >', 'Global rules > repo state >'), tr('agent 原生记忆 > 全局记忆', 'native memory > global memory')], style="plain", tsize=14)
     s.arrow([(874, 315), (874, 372)], label=tr('按需读条目', 'Read on demand'), lpos=(874, 333))
     s.arrow([(128, 372), (128, 317)], GRAY, dashed=True, label=tr('会话 · note · report', 'Sessions · note · report'), lpos=(128, 336))
@@ -368,7 +297,7 @@ def rstack_overview(lang):
     assets = [
         (tr('全局约定 AGENTS.md', 'Global rules in AGENTS.md'), [tr('统一委派判断与红线（三端软链同源）', 'Shared delegation rules via symlinks')], "plain"),
         (tr('三套技能与封装脚本', 'Three skills and their scripts'), ["dispatch.sh · scan.py · rstack-memory"], "plain"),
-        (tr('守卫与提醒 Hooks', 'Guard hooks and nudges'), [tr('高危命令拦截 · 连读 25/50 次分级提醒', 'Guard commands · nudge at 25 / 50 reads')], "plain"),
+        (tr('守卫与提醒 Hooks', 'Guard hooks and nudges'), [tr('三端守卫 · 连读达 25 次提醒一次', 'Three guard integrations · one nudge per streak')], "plain"),
         (tr('私有目录 $RSTACK_HOME', 'Private $RSTACK_HOME'), [tr('模型路由配置 · 派发台账 · 私有记忆库', 'Model routing · ledger · private memory')], "record"),
     ]
     for i, (t, lines, st) in enumerate(assets):
@@ -386,9 +315,9 @@ def rstack_overview(lang):
             color=CLAY, soft=CLAY_SOFT,
             slogan=tr('主会话想清楚，执行者看清楚', 'Lead plans, executor gathers evidence'),
             cards=[
-                (tr('七栏契约 · 后台派发', 'Seven-section brief · Background dispatch'), [tr('主会话定硬不变量与取舍；dispatch.sh', 'Lead sets invariants and trade-offs. dispatch.sh'), tr('采快照、拼信封红线，后台派独立会话执行', 'captures the baseline and rules, then launches a session.')]),
+                (tr('七栏契约 · 后台派发', 'Seven-section brief · Background dispatch'), [tr('主会话定硬不变量与取舍；dispatch.sh', 'Lead sets invariants and trade-offs. dispatch.sh'), tr('采快照、组装通用信封，施工追加代码约束', 'captures the baseline and adds rules for implementation.')]),
                 (tr('需求核验 · 整单盲审', 'Requirement verification · Blind review'), [tr('主管核对需求、硬不变量与验收结果', 'Lead checks requirements, invariants and test evidence.'), tr('高风险改动派整单盲审，主管裁决意见', 'Risky changes get whole-diff review and adjudication.')]),
-                (tr('默认记账 · 按 Lead 归因', 'Default ledger · Results by Lead'), [tr('自动记当前 Lead 与执行模型，复核记一次', 'Log Lead and executor models. At verification, record'), tr('通过、手修与契约缺口（scope / fact…）', 'first pass, manual fixes and gaps (scope, fact, etc.).')]),
+                (tr('默认记账 · 按 Lead 归因', 'Default ledger · Results by Lead'), [tr('ledger.py 记录 Lead、执行模型和评定', 'ledger.py records Lead, executor and scores.'), tr('analytics.py 离线分析委派效果和效率', 'analytics.py reports outcomes and efficiency.')]),
             ],
             foot=tr('目标：外移约 80% 取证与执行验证的缓存读开销', 'Target: offload ~80% of evidence and test cache reads'),
         ),
@@ -397,8 +326,8 @@ def rstack_overview(lang):
             color=BLUE, soft=BLUE_SOFT,
             slogan=tr('把确认过的决定变成三端共同记忆', 'Share confirmed decisions across harnesses'),
             cards=[
-                (tr('三端增量收集 · 排除评测', 'Incremental collection · Skip evals'), [tr('按水位扫三端主会话、note 与 report；排除', 'Read main sessions, notes and reports by watermark.'), tr('子代理、派发、Bot、评测与 .no-memory 目录', 'Skip subagents, delegation, bots, evals and .no-memory.')]),
-                (tr('原话提炼 · 候选不漏 · 存量复核', 'Quotes · Candidate retries · Review'), [tr('带原话证据与候选级重试；增量后 0-token', 'Retain quotes and retry candidates. A zero-token gate'), tr('门控体检漂移，白名单取证写待核实状态', 'starts allowlisted drift checks and flags entries to verify.')]),
+                (tr('三端增量收集 · 排除评测', 'Incremental collection · Skip evals'), [tr('按水位扫三端主会话，并收集 note', 'Scan main sessions by watermark and collect notes.'), tr('子代理、派发、Bot、评测与 .no-memory 目录', 'Skip subagents, delegation, bots, evals and .no-memory.')]),
+                (tr('提炼与事件触发复核', 'Distill and review on events'), [tr('用原话提炼，校验操作后发布增量', 'Distill from evidence and validate operations.'), tr('增量后按报告、路径变更及日期过期复核', 'Review on reports, changed paths or expired dates.')]),
                 (tr('私有 Git 事务 · 三端闭环', 'Private Git transactions · Shared access'), [tr('全局约定 > 仓库现状 > 原生记忆 > 全局记忆；', 'Global rules > repo state > native > global memory.'), tr('find 多词/别名检索，report 回流，双轨 revert', 'find supports multiple words and aliases. report and revert.')]),
             ],
             foot=tr('目标：换 Agent 或新开会话不再丢历史拍板与坐标', 'Keep decisions and locations across agents and sessions'),
@@ -408,9 +337,9 @@ def rstack_overview(lang):
             color=SAGE, soft=SAGE_SOFT,
             slogan=tr('怪环境不怪模型，把失误变成资产', 'Fix the environment when mistakes recur'),
             cards=[
-                (tr('全量扫描 · 委派与技能盘点', 'Scan sessions · Audit delegation and skills'), [tr('扫介入率、高成本流程、技能触发候选，', 'Count interventions, costly workflows and skill usage.'), tr('汇总委派一次通过率、外移占比与长读漏派', 'Measure first-pass rate, offload and missed delegation.')]),
+                (tr('全量扫描 · 委派与技能盘点', 'Scan sessions · Audit delegation and skills'), [tr('人工判读短消息，检查高成本流程与技能信号', 'Triage short messages, costly flows and skill signals.'), tr('汇总委派一次通过率、外移占比与长读漏派', 'Measure first-pass rate, offload and missed delegation.')]),
                 (tr('拐点四问卡 · 动态补丁优先', 'Four questions · Prefer dynamic patches'), [tr('回看偏离那一刻窗口（缺/脏信息、假信号），', 'Inspect missing, noisy or false signals at the turning point.'), tr('分诊感知 / 动作 / 反馈层，优先落脚本与 Hook', 'Triage perception, action or feedback. Prefer scripts and hooks.')]),
-                (tr('只读回放验收 · 自评估闭环', 'Read-only replays · Review effectiveness'), [tr('每条补丁配无提示回放题验证，下期回填；', 'Test each patch with a no-hint replay and assess next week.'), tr('每两期评估复盘本身，零命中规则自动淘汰', 'Review the process every two cycles. Drop unused rules.')]),
+                (tr('按层验收 · 下期回填', 'Verify by tier and follow up'), [tr('脚本、守卫和台账用确定性测试', 'Test scripts, guards and ledger behavior with fixtures.'), tr('高风险规则定向回放，归档验收证据', 'Replay high-risk rules selectively and archive evidence.')]),
             ],
             foot=tr('目标：同样的错不靠人提醒第二次，环境每周自愈', 'Prevent repeat mistakes without another user correction'),
         ),

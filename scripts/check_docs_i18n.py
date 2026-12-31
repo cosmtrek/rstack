@@ -34,6 +34,7 @@ MONOLINGUAL = {
     Path("skills/agent-lead/SKILL.md"),
     Path("skills/agent-lead/references/brief-template.md"),
     Path("skills/agent-lead/references/design-review.md"),
+    Path("skills/agent-lead/references/envelope-code.md"),
     Path("skills/agent-lead/references/envelope.md"),
     Path("skills/agent-lead/references/report-code.md"),
     Path("skills/agent-lead/references/report-result.md"),
@@ -42,6 +43,7 @@ MONOLINGUAL = {
     Path("skills/agent-memory/prompts/consolidate.md"),
     Path("skills/agent-memory/prompts/distill.md"),
     Path("skills/agent-memory/prompts/review.md"),
+    Path("skills/agent-memory/prompts/types.md"),
     Path("skills/agent-retro/SKILL.md"),
     Path("skills/agent-retro/ledger/changes.md"),
     Path("skills/agent-retro/ledger/tune-log.md"),
@@ -280,27 +282,14 @@ def check_protocol(bodies, errors):
             "ALLOW_UNSCORED=1", "ORIGIN=user", "ADD_DIRS", "CLI=", "MODEL=", "EFFORT=",
             "LEAD_CLI=", "LEAD_MODEL=",
         ),
-        "agent-retro/SKILL.md": ("`DUE`", "`NOT_DUE`", "待验证", "METRICS_VERSION"),
+        "agent-retro/SKILL.md": ("待验证", "METRICS_VERSION"),
         "agent-retro/references/tune.md": ("METRICS_VERSION",),
         "agent-retro/ledger/tune-log.md": ("METRICS_VERSION",),
         "agent-retro/ledger/changes.md": ("待验证",),
         "agent-memory/SKILL.md": ("[待核实]", "**Why:**", "**How to apply:**", "[DESIGN.md](DESIGN.md)"),
     }
-    for filename in ("SKILL.md", "references/tune.md", "ledger/tune-log.md"):
-        path = f"agent-retro/{filename}"
-        required[path] += (
-            "<year>-W<week> 评估",
-            'Keep the literal Chinese suffix " 评估" — scripts/tune_due.py matches it.',
-        )
-    required["agent-lead/references/review.md"] = (
-        "## Report",
-        "Write the report in English by default, or match the repository or task language.",
-    )
-    for filename in ("report-code", "report-result", "design-review"):
-        required[f"agent-lead/references/{filename}.md"] = (
-            "## Report",
-            "Write the report in the same language as the brief (e.g., Chinese if the brief is in Chinese, English if in English).",
-        )
+    for filename in ("review", "report-code", "report-result", "design-review"):
+        required[f"agent-lead/references/{filename}.md"] = ("## Report",)
     for filename, literals in required.items():
         path = Path("skills") / filename
         for literal in literals:
@@ -330,17 +319,20 @@ def check_examples(files, errors):
                 if not data["rules"]:
                     raise ValueError("expected example guard rules")
             elif path == retro:
-                for pattern, _, tool in data["domains"]:
+                for pattern, _, tool in data.get("domains", []):
                     re.compile(pattern)
                     if tool is not None:
                         re.compile(tool)
-                for key in ("entity_regex", "wrapper_regex", "user_corr", "user_obs", "empty_ok", "flow_skip"):
-                    values = data[key]
+                for key in ("entity_regex", "wrapper_regex"):
+                    pattern = data.get(key)
+                    if pattern is not None:
+                        re.compile(pattern)
+                for key in ("user_corr", "user_obs", "empty_ok", "flow_skip"):
+                    values = data.get(key, [])
                     for pattern in [values] if isinstance(values, str) else values:
                         re.compile(pattern)
-                        if key in {"user_corr", "user_obs", "empty_ok", "flow_skip"}:
-                            # scan.py inserts each supplemental pattern in a larger alternation.
-                            re.compile(f"(?:builtin)|(?:{pattern})")
+                        # scan.py inserts each supplemental pattern in a larger alternation.
+                        re.compile(f"(?:builtin)|(?:{pattern})")
             elif path.is_relative_to(replays):
                 for key in ("must_contain", "must_not_contain"):
                     for pattern in data[key]:

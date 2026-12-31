@@ -8,19 +8,14 @@ English | [中文](../../docs/zh/skills/agent-retro/DESIGN.md)
 
 A correction made in one session can disappear at the next. Put the signal where the next session will see it at the decision point:
 
-```
-Interventions, repeated ineffective work, costly workflows
-  -> scan.py prelabels and a person verifies
-  -> first turn that departs from the best path
-  -> turn.py and four questions
-  -> perception, action, or feedback
-  -> prefer hooks, preflight scripts, or tools over static guidance
-  -> user confirms each change, then apply it and add a read-only replay
-  -> replay.py checks a fresh headless session without hints
-  -> mark 待验证 (pending verification) and assess next period with metrics and replays
+```text
+01 Verify the previous period’s changes and pending outcomes
+02 Scan and triage short messages, workflows, delegation, skills, and hooks
+03 Trace turning points, diagnose the missing signal, and confirm patches
+04 Apply approved fixes, verify by tier, and archive for follow-up
 ```
 
-Treat model capability as given and identify the missing signal, noise, or misleading output. Count corrections and progress requests as interventions, while approvals and changes in requirements or scope remain normal. Prefer fixes useful after the original session, and inspect what the agent actually saw at the turning point.
+Treat model capability as given and identify the missing signal, noise, or misleading output. During manual triage, classify corrections and progress requests as interventions and record approvals and scope or requirement changes as normal progress. Prefer fixes useful after the original session, and inspect what the agent actually saw at the turning point.
 
 ## 2. Prefer Dynamic Fixes
 
@@ -36,33 +31,35 @@ Each lesson below led to a rule in `scan.py`. Increment `METRICS_VERSION` whenev
 - Count explicit rejection text only. Generic “denied” or “not allowed” in tool output produced many false positives.
 - Sample sessions round-robin to prevent one from filling the sample.
 - Limit help detection to configured CLIs (`help_clis`) so commands such as `git grep -h` are excluded.
-- Skip long user messages when counting interventions. Messages above 300 characters are often task briefs for child sessions.
-- Compare `rates` per thousand tool calls or hundred user messages. Session volumes vary substantially across periods.
+- Keep short user messages in the triage table. Messages above 300 characters are often task briefs for child sessions.
+- Compare compatible `rates` per thousand tool calls. Session volumes vary substantially across periods.
 - Start analysis from the last `until` to avoid gaps.
 - Agy child sessions have their own brain records with delegated briefs as apparent user messages. Exclude `nesting_depth > 0` via `conversation_summaries.db` and strip host wrappers like `<USER_REQUEST>`.
 - Remove headless dispatches, automated bots, and cross-thread child sessions when measuring token offload and missed dispatches (at least 60 reads, zero dispatches). Filter using session IDs from `runs/*/meta`, `source=exec` or `sdk-cli`, bot workspaces, and non-user message prefixes.
+
+v14 removes regex intervention and self-correction rates from formal `rates` and decouples skill statistics from those heuristics. `turns.tsv` retains all short user messages with optional hints, and manual counts belong in `retro.md`. `samples.md` contains excerpts and points to `metrics.json` for the full metrics. `entity_regex` enables `flows.repeated_entities`, and `cheatsheet_skill` enables `help.sessions_loaded_cheatsheet`. `flows.adhoc_wrappers` still aggregates scripts and sessions.
+
+`skill_stats.py` tracks session usage and surfaces three objective sentinels: 28-day idle skills or plugins, long descriptions with low usage, and high explicit `/name` invocation ratios.
 
 ## 4. Include Costly Successful Workflows
 
 A common chat retrieval, investigation, and reply workflow took 4–17 steps without errors. Command-level failure counts missed it, especially across multiple CLIs, intervening user messages, and variable-based commands like `"$S" send`.
 
-`flows` divides sessions by user messages and classifies each command by domain. Merge adjacent segments in the same domain within three segments and under 60 minutes. Rank by instances times average steps and report elapsed time, help lookups, `tool_share`, and repeated IDs across sessions. The heuristic measures command groups by tool, omits reads, misses workflows spanning domains, and approximates cost using steps and elapsed time.
+`flows` divides sessions by user messages and classifies each command by domain. Merge adjacent segments in the same domain within three segments and under 60 minutes. Rank by instances times average steps and report elapsed time, help lookups, and `tool_share`. Configure `entity_regex` to add repeated entities across sessions. The heuristic measures command groups by tool, omits reads, misses workflows spanning domains, and approximates cost using steps and elapsed time.
 
 With multiple host and Lead models, differences in `cause=brief`, token offloading, and missed delegation opportunities became useful weekly signals. Version 9 added delegation outcomes, execution friction, and missed dispatches to the weekly scan.
 
 ## 5. Replay with Fresh, Unprompted Sessions
 
-- Regexes can misread negation. Write a concise `expected` conclusion and judge with a tool-free model call. Use guard regexes such as `must_not_contain` for forbidden text and inspect the judge's answer manually.
-- Pin a commit or snapshot so changing live state cannot invalidate the reference answer. Convert writes to “describe the steps” tasks and keep replay read-only.
-- Use `paused` when headless credentials or other environment issues cause repeatable failures. Restore the case after repair.
-- Use `stdin=DEVNULL` for background `codex exec`, which otherwise waits for non-terminal input.
-- Replay removals too. Removing half a seemingly redundant sentence from shared instructions once failed replay, so the change was reverted.
+Verify deterministic scripts, hooks, and ledger behavior with unit tests and fixtures. CI includes `lib/tests` and `skills/agent-retro/tests`. Use targeted read-only replays for high-risk prompt or behavioral rules. For tasks originally involving writes, ask for the steps.
+
+A replay uses the live case `cwd`, including uncommitted changes and available installed skills. Prepare a separate checkout and set `cwd` to it for a historical comparison. Every case needs an effective assertion. Use `expected` for a tool-free model judge, or `must_contain` and `must_not_contain` for concrete patterns. Regexes can misread negation, so inspect the answer in context.
+
+Run `replay.py --out <period-directory> --only <case-ids>` to rerun selected cases. Results merge by ID and preserve unrelated entries. Totals and exit status cover the cases run. A full run replaces the summary. See the [replay guide](replays/README.md).
 
 ## 6. Evaluate the Retrospective
 
-Run `references/tune.md` every second period as determined by `tune_due.py`. Stable intervention rates suggest the fix missed the turning point. Persistent `待验证` (pending verification) suggests the outcome cannot be measured. Low adoption can indicate bad attribution or out-of-scope proposals. One period adopted only one of seven. A later cap of three suppressed high-frequency workflows, so the cap is now five ranked by expected savings times likely adoption.
-
-Run per-rule `selftest` commands to distinguish broken hooks from absent scenarios. Suggest removal after passing self-tests and three periods of zero real hits. Remove persistently unused metrics, unread steps, and replays that always pass. Keep specific case details in the private ledger and the skill focused on criteria and boundaries.
+Use the [on-demand checklist](references/tune.md) when a concrete problem arises in the retrospective itself. Trace it to original turns, coverage, workflow or delegation records, or evidence from guard hooks. For items marked `待验证`, check whether the scenario recurred and whether the recorded evidence can answer the question. Compare manually reviewed intervention frequencies in equivalent windows and account for `METRICS_VERSION` and configuration.
 
 ## 7. Boundaries
 

@@ -5,7 +5,7 @@
 # 续派：RESUME=<task_id | run 目录> dispatch.sh - <brief.md>     # brief 只写增量（仅 codex 会话支持续派）
 # 返工开新会话：TASK=<原 task_id> dispatch.sh <workdir> <brief.md> <结论|代码> <标签>   # 记到原任务下
 # 审查：REVIEW_BASE=<ref> dispatch.sh <workdir> <标签>   # 每次新开只读会话，独立审查相对 Git 基线的变更
-# 侦察续派成施工：STAGE=施工 RESUME=... dispatch.sh - <brief.md>   # 交付物随之改为「代码」
+# 侦察转施工：TASK=<原 task_id> dispatch.sh <workdir> <brief.md> 代码 <标签>
 # 方案评审：STAGE=评审 dispatch.sh <workdir> <评审材料.md> 结论 <标签>   # 施工前评方案；默认选与当前 Lead 异构的模型族，无状态不续派
 # 独立评估：STAGE=评估 dispatch.sh <workdir> <brief.md> 结论 <标签>   # 不给主管结论的第二视角；默认与评审相同的异构路由，无状态不续派
 #
@@ -28,320 +28,6 @@ umask 077
 
 meta_get() { sed -n "s/^$2=//p" "$1/meta"; }
 
-git_write_conflicts() {
-  python3 -I - "$1" <<'PY'
-import re, sys
-
-command = r"(?<![a-zA-Z0-9_/-])git[ \t]+(commit|push)(?![a-zA-Z0-9_/-])"
-negation = r"不要|不得|禁止|严禁|避免|无需|不(?:执行|运行|做|跑|进行|允许|提交|推送|能|要求)|无\s*$|\b(?:do not|don't|never|must not|should not|shall not)\b|(?<![-\w])no(?![-\w])"
-lead = r"(?:主会话|\bLead\b)[^，。；;,：:（）()]{0,30}$"
-instruction = r"(?:请|需(?:要)?|务必|必须|然后|再|执行|运行|做|进行|使用|直接|最后|验证通过后|测试通过后|通过后|完成后|\b(?:run|execute|then|must|please|perform|use)\b)\s*[:：]?\s*$"
-allow = re.compile(r"^(?:(?:本次)?(?:明确)?(?:放行(?:的写操作)?|允许|可执行)[：:]?|authorized writes?\s*:)\s*", re.I)
-illustration = r"\be\.g\.|\bfor example\b|\bsuch as\b|\blike\b"
-parenthetical_example = re.compile(rf"\(\s*(?:{illustration})[^()]*\)", re.I)
-inline_example = re.compile(rf"(?:\be\.g\.|\bfor example\b|\bsuch as\b|(?:^|(?<=[,;:]))\s*like\b)[^。；;！!？?]*?(?=\.(?:\s|$)|[。；;！!？?]|$)", re.I)
-conjunction = r"[/或和及、]|\band(?:/or)?\b|\bor\b"
-allowed = set()
-matches = []
-risk = False
-with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
-    for number, raw in enumerate(f, 1):
-        line = raw.rstrip()
-        plain = re.sub(r"[`*]", "", line).strip()
-        plain = re.sub(r"\bgit\s+commit/push\b", "git commit / git push", plain, flags=re.I)
-        if plain.startswith("#"):
-            heading = re.match(r"^(#{1,6})\s+(.+)$", plain)
-            if heading and len(heading[1]) <= 2:
-                risk = heading[1] == "##" and heading[2].casefold() in {"业务风险", "business risk"}
-            continue
-        marker = re.fullmatch(r"\s*<!--\s*allow-git-write:\s*(.*?)\s*-->\s*", line)
-        if marker and re.fullmatch(r"git (?:commit|push)(?:\s*[,/]\s*git (?:commit|push))*", marker[1]):
-            allowed.update(re.findall(command, marker[1]))
-            continue
-        if plain.startswith((">", "<!--")):
-            continue
-        plain = inline_example.sub(" ", parenthetical_example.sub(" ", plain))
-        for sentence in re.split(r"[。；;！!？?]|\.(?=\s|$)|\s+but\s+|(?:但是|但)(?=仍|需|要|请|必须|可以|执行)", plain, flags=re.I):
-            authorization_list = False
-            for clause in re.split(r"[，,]", sentence):
-                clause = re.sub(r"^\s*(?:[-+]\s+|\d+[.)]\s+)", "", clause).strip()
-                if authorization_list:
-                    clause = re.sub(r"^(?:and|or)\s+", "", clause, flags=re.I)
-                    if not re.match(command, clause, re.I):
-                        authorization_list = False
-                authorization = allow.match(clause) if risk else None
-                active = False
-                in_list = authorization_list
-                authorization_list = False
-                for hit in re.finditer(command, clause, re.I):
-                    prefix = clause[:hit.start()]
-                    suffix = clause[hit.end():]
-                    if (re.search(negation, prefix, re.I) or re.search(lead, prefix, re.I)
-                            or re.search(r"(?:^|[:：])\s*当.+(?:brief|正文)", prefix, re.I)
-                            or re.match(r"\s*[（(]?\s*(?:交|留)?由\s*(?:主会话|Lead\b)|\s*[（(]?\s*(?:is\s+)?(?:owned|handled|done|performed)\s+by\s+(?:the\s+)?Lead\b", suffix, re.I)):
-                        continue
-                    if in_list or (authorization and hit.start() >= authorization.end()):
-                        allowed.add(hit[1].lower())
-                        authorization_list = True
-                    elif (not prefix or re.search(instruction, prefix, re.I)
-                          or re.search(r"(?:&&|\|\|)\s*$", prefix)
-                          or (active and re.search(rf"(?:{conjunction})\s*$", prefix, re.I))):
-                        matches.append((hit[1].lower(), number, line))
-                        active = True
-                if not re.search(negation, clause, re.I) and not re.search(lead, clause, re.I):
-                    if re.search(r"(?:完成\s*merge\s+commit\b|只在本地\s*commit\s*合并提交)", clause, re.I):
-                        matches.append(("commit", number, line))
-for number, line in sorted({(n, line) for action, n, line in matches if action not in allowed}):
-    print(f"{number}:{line}")
-PY
-}
-
-# 解析私有配置、当前 Lead 身份与本轮后端模型路由。
-# 第一行输出：backend<US>model<US>model_src<US>effort<US>timeout<US>lead_cli<US>lead_model
-# 第二行起输出配置里的 writable_dirs（每行一个，允许路径含空格）。
-resolve_config() {
-  python3 -I - "$1" "${2:-}" "${3:-}" "${4:-}" <<'PY'
-import glob, json, os, re, sys
-
-stage, prev_backend, prev_model, prev_src = sys.argv[1:5]
-rh = os.path.expanduser(os.environ.get("RSTACK_HOME") or "~/.rstack")
-cfg_env = os.environ.get("AGENT_LEAD_CONFIG")
-cfg_path = os.path.expanduser(cfg_env) if cfg_env else os.path.join(rh, "config", "agent-lead.json")
-cfg = {}
-if os.path.exists(cfg_path):
-    try:
-        cfg = json.load(open(cfg_path, encoding="utf-8"))
-    except Exception as e:
-        sys.exit(f"读取配置失败：{cfg_path}：{e}")
-    if not isinstance(cfg, dict):
-        sys.exit(f"配置应为 JSON 对象：{cfg_path}")
-elif cfg_env:
-    sys.exit(f"AGENT_LEAD_CONFIG 指定的配置文件不存在：{cfg_path}")
-
-codex_cache = os.path.join(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex"), "models_cache.json")
-def latest_codex(family):
-    if not family or not os.path.isfile(codex_cache):
-        return ""
-    try:
-        data = json.load(open(codex_cache, encoding="utf-8"))
-    except Exception:
-        return ""
-    models = data.get("models", []) if isinstance(data, dict) else data
-    if any(isinstance(m, dict) and m.get("slug") == family for m in models):
-        return family
-    pat = re.compile(rf"^gpt-(\d+(?:\.\d+)*)-{re.escape(family)}$")
-    found = []
-    for m in models:
-        slug = (m.get("slug") or "") if isinstance(m, dict) else ""
-        hit = pat.match(slug)
-        if hit and m.get("visibility", "list") == "list":
-            found.append((tuple(int(p) for p in hit.group(1).split(".")), slug))
-    return max(found)[1] if found else ""
-
-def detect_live_lead():
-    cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or ""
-    app = os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or ""
-    if cid:
-        model = ""
-        if app:
-            logs = os.path.join(app, "brain", cid, ".system_generated", "logs")
-            for fn in ("transcript.jsonl", "transcript_full.jsonl"):
-                p = os.path.join(logs, fn)
-                if os.path.isfile(p):
-                    try:
-                        for line in reversed(open(p, encoding="utf-8", errors="replace").readlines()):
-                            if '"PLANNER_RESPONSE"' not in line:
-                                continue
-                            m = json.loads(line).get("model")
-                            if isinstance(m, str) and m:
-                                model = m
-                                break
-                    except Exception:
-                        pass
-                    if model:
-                        break
-        return "agy", model
-    tid = os.environ.get("CODEX_THREAD_ID") or ""
-    if tid:
-        model = ""
-        ch = os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
-        for p in glob.glob(os.path.join(glob.escape(ch), "sessions", "**", f"*{tid}*.jsonl"), recursive=True):
-            try:
-                for line in reversed(open(p, encoding="utf-8", errors="replace").readlines()):
-                    if '"turn_context"' not in line:
-                        continue
-                    m = (json.loads(line).get("payload") or {}).get("model")
-                    if isinstance(m, str) and m:
-                        model = m
-                        break
-            except Exception:
-                pass
-            if model:
-                break
-        return "codex", model
-    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
-        return "claude", ""
-    return "", ""
-
-live_cli, live_model = detect_live_lead()
-lead_cfg = cfg.get("lead") if isinstance(cfg.get("lead"), dict) else {}
-cfg_lead_cli = (lead_cfg.get("cli") or "").strip()
-cfg_lead_model = (lead_cfg.get("model") or "").strip()
-lead_cli = (os.environ.get("LEAD_CLI") or live_cli or cfg_lead_cli).strip()
-if os.environ.get("LEAD_MODEL"):
-    lead_model = os.environ["LEAD_MODEL"].strip()
-elif live_model:
-    lead_model = live_model
-elif cfg_lead_model and (not lead_cli or not cfg_lead_cli or lead_cli == cfg_lead_cli):
-    lead_model = cfg_lead_model
-else:
-    lead_model = ""
-
-stage_key = {"侦察": "recon", "施工": "exec", "审查": "review", "评审": "design", "评估": "eval"}[stage]
-builtins = {
-    "recon": {"cli": "codex", "model": "sol", "effort": "medium"},
-    "exec": {"cli": "codex", "model": "sol", "effort": "medium"},
-    "review": {"cli": "codex", "model": "astra", "effort": "high"},
-    "design": {
-        "cli": "agy",
-        "model": "gemini-4-carbon-medium",
-        "effort": "",
-        "alt_when_same_cli_as_lead": {"cli": "codex", "model": "astra", "effort": "high"},
-    },
-    # 独立评估：和方案评审一样默认换模型族，避免同族自评。
-    "eval": {
-        "cli": "agy",
-        "model": "gemini-4-carbon-medium",
-        "effort": "",
-        "alt_when_same_cli_as_lead": {"cli": "codex", "model": "astra", "effort": "high"},
-    },
-}
-sc = dict(builtins[stage_key])
-user_stages = cfg.get("stages") if isinstance(cfg.get("stages"), dict) else {}
-if isinstance(user_stages.get(stage_key), dict):
-    sc.update(user_stages[stage_key])
-
-alt = sc.get("alt_when_same_cli_as_lead")
-if isinstance(alt, dict) and lead_cli and lead_cli == sc.get("cli"):
-    for k in ("cli", "model", "effort"):
-        if k in alt:
-            sc[k] = alt[k]
-
-def infer_cli(m, fallback):
-    if not m or m == "default":
-        return fallback
-    if latest_codex(m) or m.startswith(("gpt-", "o1-", "o3-", "o4-")):
-        return "codex"
-    if m.startswith("gemini-"):
-        return "agy"
-    if m.startswith("claude-") or m in ("opus", "sonnet", "haiku"):
-        return "claude"
-    return fallback
-
-def resolve_model(cli, m):
-    if not m or m == "default":
-        return "default"
-    if cli == "codex":
-        return latest_codex(m) or m
-    return m
-
-default_cli = (sc.get("cli") or "codex").strip()
-default_model = resolve_model(default_cli, (sc.get("model") or "default").strip())
-default_effort = (sc.get("effort") or "").strip()
-
-env_cli = (os.environ.get("CLI") or "").strip()
-env_model = (os.environ.get("MODEL") or "").strip()
-if env_cli and env_cli not in ("codex", "agy", "claude"):
-    sys.exit(f"CLI 只能是 codex / agy / claude，收到「{env_cli}」")
-
-if prev_model and not env_cli and not env_model:
-    backend = prev_backend or "codex"
-    model = prev_model
-    model_src = prev_src or "default"
-else:
-    backend = env_cli or (infer_cli(env_model, default_cli) if env_model else default_cli)
-    model = resolve_model(backend, env_model if env_model else default_model)
-    if prev_src and not env_cli and not env_model:
-        model_src = prev_src
-    else:
-        model_src = "default" if (backend == default_cli and model == default_model) else "override"
-
-if os.environ.get("EFFORT"):
-    effort = os.environ["EFFORT"].strip()
-elif default_effort and backend == default_cli:
-    effort = default_effort
-else:
-    effort = "model" if backend == "agy" else "medium"
-
-timeout = str(os.environ.get("TIMEOUT") or cfg.get("timeout") or 1800)
-if not timeout.isdigit() or int(timeout) <= 0:
-    sys.exit(f"TIMEOUT 应为正整数秒，收到「{timeout}」")
-
-out_model = "" if model == "default" else model
-print("\x1f".join([backend, out_model, model_src, effort, timeout, lead_cli, lead_model]))
-wdirs = cfg.get("writable_dirs") or []
-if isinstance(wdirs, list):
-    for d in wdirs:
-        if isinstance(d, str) and d.strip():
-            print(os.path.expanduser(os.path.expandvars(d.strip())))
-PY
-}
-
-# agy / claude 无头 JSON 输出提取：回复写进 final.md，打印「会话 id<US>告警」。
-# 分隔符用 \x1f 不用 \t：\t 是 IFS 空白，会话 id 为空时 read 会吞掉行首空字段，告警错位成会话 id。
-headless_extract() {
-  python3 -I - "$1" "$2" "$3" <<'PY'
-import json, sys
-backend, src, dst = sys.argv[1:4]
-text = open(src, errors="replace").read().strip()
-key = "response" if backend == "agy" else "result"
-d = None
-try:
-    cand = json.loads(text)
-    if isinstance(cand, dict):
-        d = cand
-    elif isinstance(cand, list):
-        for item in reversed(cand):
-            if isinstance(item, dict) and (d is None or key in item):
-                d = item
-                if key in item:
-                    break
-except ValueError:
-    for line in reversed(text.splitlines()):
-        try:
-            o = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(o, dict) and (d is None or key in o):
-            d = o
-            if key in o:
-                break
-if d is None:
-    open(dst, "w").close()
-    print(f"\x1f{backend} 输出不是合法 JSON（见 events.jsonl / stderr.log）")
-    sys.exit()
-resp = d.get(key) or ""
-if not isinstance(resp, str):
-    resp = json.dumps(resp, ensure_ascii=False)
-with open(dst, "w") as f:
-    f.write(resp)
-warn = []
-if backend == "agy":
-    if d.get("status") != "SUCCESS":
-        warn.append(f"agy 状态 {d.get('status')}")
-    if d.get("denied_actions"):
-        warn.append("被拒的工具调用：" + "、".join(a.get("display_name") or a.get("action") or "?" for a in d["denied_actions"]))
-    sid = d.get("conversation_id") or ""
-else:
-    if d.get("is_error") or (d.get("subtype") and d.get("subtype") != "success"):
-        warn.append(f"claude 状态 {d.get('subtype') or 'error'}")
-    sid = d.get("session_id") or ""
-if not resp.strip():
-    warn.append(f"{backend} 没有产出回复正文")
-print(f"{sid}\x1f{'；'.join(warn)}")
-PY
-}
-
 # 某任务的全部 run 目录，按时间排序；第二个参数非空时去掉审查轮和评审轮（续派接的是侦察 / 施工会话）。
 task_runs() {
   local m
@@ -355,6 +41,9 @@ task_runs() {
 trap_active_cleanup() {
   # 把路径展开进 EXIT trap，main 返回后局部变量已失效。
   trap "rm -f -- $(printf '%q ' "$@")" EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 }
 
 mark_active() {
@@ -366,9 +55,6 @@ mark_active() {
   else
     trap_active_cleanup "$marker" "$pending"
   fi
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
   # 先发布完整标记，再扫描其他派发，避免读到并发写入的半个标记。
   printf 'pid=%s\nworkdir=%s\nrepo_root=%s\ndeliver=%s\nstage=%s\n' \
     "$$" "$wd" "$repo_root" "$deliver" "$stage" > "$pending" &&
@@ -435,7 +121,7 @@ main() {
     echo "REVIEW_BASE 和 RESUME 不能同时指定。" >&2
     return 2
   fi
-  if [[ ${STAGE:-} == 审查 ]]; then
+  if [[ ${STAGE:-} == 审查 && -z ${RESUME:-} ]]; then
     echo "审查只能经 REVIEW_BASE=<ref> 派发，不能手写 STAGE=审查" >&2
     return 2
   fi
@@ -444,6 +130,7 @@ main() {
     return 2
   fi
   local DG; DG=$(cd "$(dirname "$0")" && pwd)
+  local refs="$DG/../references" helper="$DG/dispatch_helper.py"
   local timeout_cmd dep
   timeout_cmd=$(command -v timeout || command -v gtimeout) || {
     echo "缺少 timeout：macOS 请运行 brew install coreutils，Linux 请安装 coreutils。" >&2
@@ -496,17 +183,23 @@ main() {
       done | tail -1)
     fi
     [[ -n $prev && -f $prev/meta ]] || { echo "续派失败：找不到可续派的 codex 任务或 run「${RESUME}」（无状态后端请用 TASK=<task_id> 新派）" >&2; exit 2; }
-    [[ $(meta_get "$prev" stage) == 审查 ]] && { echo "审查会话不续派：要重审就再派 REVIEW_BASE=<ref>" >&2; exit 2; }
-    [[ $(meta_get "$prev" stage) == 评审 ]] && { echo "评审会话不续派：拿不准的意见自己核实，方案改了要再评就重新派 STAGE=评审" >&2; exit 2; }
-    [[ $(meta_get "$prev" stage) == 评估 ]] && { echo "评估会话不续派：要补材料就用 TASK=$(meta_get "$prev" task) STAGE=评估 新派" >&2; exit 2; }
+    local prev_stage; prev_stage=$(meta_get "$prev" stage)
+    task=$(meta_get "$prev" task)
+    if [[ ${STAGE+x} && $STAGE != "$prev_stage" ]]; then
+      printf '续派不能跨阶段（原阶段「%s」，收到「%s」）。请用 TASK=%s 开新会话。\n' "$prev_stage" "$STAGE" "$task" >&2
+      return 2
+    fi
+    [[ $prev_stage == 审查 ]] && { echo "审查会话不续派：要重审就再派 REVIEW_BASE=<ref>" >&2; exit 2; }
+    [[ $prev_stage == 评审 ]] && { echo "评审会话不续派：拿不准的意见自己核实，方案改了要再评就重新派 STAGE=评审" >&2; exit 2; }
+    [[ $prev_stage == 评估 ]] && { echo "评估会话不续派：要补材料就用 TASK=$task STAGE=评估 新派" >&2; exit 2; }
     prev_backend=$(meta_get "$prev" backend); prev_backend=${prev_backend:-codex}
     [[ $prev_backend == codex ]] || { echo "续派失败：$prev 的后端是 ${prev_backend}（无状态），仅 codex 会话支持 RESUME，请用 TASK=$(meta_get "$prev" task) 新派" >&2; exit 2; }
     # 上一轮没记评定就不续派：首轮停下的轮次最容易漏记，而它们正是契约缺口的主要样本。
-    [[ -n ${ALLOW_UNSCORED:-} ]] || python3 -I "$DG/ledger.py" scored "$prev" || exit 2
+    [[ ${ALLOW_UNSCORED:-} == 1 ]] || python3 -I "$DG/ledger.py" scored "$prev" || exit 2
     thread=$(sed -n 's/^thread=//p' "$prev/meta")
     [[ $thread =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
       || { echo "续派失败：$prev 里没有合法的 codex 会话 id（thread=${thread}），不能续派，请新派" >&2; exit 2; }
-    task=$(sed -n 's/^task=//p' "$prev/meta"); wd=$(sed -n 's/^workdir=//p' "$prev/meta")
+    wd=$(meta_get "$prev" workdir)
     local prior_thread_rounds=0
     while IFS= read -r b; do
       if grep -Fqx -- "thread=$thread" "$b/meta" && ! grep -Fqx 'exit_type=startup_failure' "$b/meta"; then
@@ -518,8 +211,7 @@ main() {
         "$(( prior_thread_rounds + 1 ))" "$task" >&2
     fi
     deliver=$(sed -n 's/^deliver=//p' "$prev/meta"); label=$(sed -n 's/^label=//p' "$prev/meta")
-    STAGE=${STAGE:-$(sed -n 's/^stage=//p' "$prev/meta")}; ORIGIN=${ORIGIN:-$(sed -n 's/^origin=//p' "$prev/meta")}
-    [[ $STAGE == 施工 ]] && deliver=代码  # 侦察会话续派施工
+    STAGE=$prev_stage; ORIGIN=${ORIGIN:-$(meta_get "$prev" origin)}
     prev_model=$(meta_get "$prev" model); prev_src=$(meta_get "$prev" model_src)
   else
     if [[ ${REVIEW_BASE+x} ]]; then
@@ -623,18 +315,6 @@ main() {
   [[ -n $gd && $gd != "$wd"/* ]] && add_cache_dir "$gd"
   local gcd; gcd=$(git --no-optional-locks -C "$wd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
   [[ -n $gcd && $gcd != "$gd" && $gcd != "$wd"/* && -d $gcd/objects ]] && add_cache_dir "$gcd/objects"
-  # 产物目录由本脚本固定（见下方 prompt「不写 /tmp」）；施工 brief 指定 /tmp 写入位置会与约束冲突；
-  # 只读交付（结论：侦察 / 评审 / 审查 / 评估）不改文件，常在背景里叙述历史写入 /tmp 的事实，不拦截。
-  local tmpw="" gitw=""
-  [[ $deliver == 代码 ]] && tmpw=$(grep -nE '/tmp/' "$brief" | grep -E '写|放|存|输出|产物|临时' | grep -vE '(取消|不写|不放|不要|别写|别放|只读)[^，。；;,]{0,8}/tmp/' || true)
-  [[ -n $tmpw ]] && { printf '派发拒绝：brief 指定了 /tmp 作为写入位置，和固定约束「产物一律写本次 run 目录」冲突：\n%s\n删掉这几行即可，产物目录会自动写进 prompt；只是读取 /tmp 下的输入文件不受影响。\n' "$tmpw" >&2; exit 2; }
-  if [[ $deliver == 代码 ]]; then
-    gitw=$(git_write_conflicts "$brief") || return 2
-    if [[ -n $gitw ]]; then
-      printf '派发拒绝：brief 要求执行 git commit 或 git push，与固定信封冲突：\n%s\n请交由主会话提交或推送，并删掉 brief 里的对应要求。确需放行时，在「## 业务风险」或「## Business Risk」中明确写出放行的命令，或使用 <!-- allow-git-write: git commit --> 逐项放行。\n' "$gitw" >&2
-      return 2
-    fi
-  fi
   case $deliver in 结论|代码) ;; *) echo "交付物只能是 结论 或 代码" >&2; exit 2 ;; esac
   if [[ -z $label || $label == */* || $label == *$'\n'* ]]; then
     echo "标签不能为空，也不能包含斜杠或换行。" >&2
@@ -658,9 +338,27 @@ main() {
     [[ -n $prev ]] && { echo "评估不续派，补材料用 TASK=<task_id> STAGE=评估 新派" >&2; exit 2; }
     [[ $deliver == 结论 ]] || { echo "评估的交付物只能是 结论" >&2; exit 2; }
   fi
+  local required_refs=() template
+  if [[ $stage == 审查 ]]; then
+    required_refs=(review.md)
+  elif [[ $stage == 评审 ]]; then
+    required_refs=(design-review.md)
+  elif [[ -z $prev ]]; then
+    if [[ $deliver == 代码 ]]; then
+      required_refs=(envelope.md envelope-code.md report-code.md)
+    else
+      required_refs=(envelope.md report-result.md)
+    fi
+  fi
+  for template in ${required_refs[@]+"${required_refs[@]}"}; do
+    if [[ ! -f $refs/$template || ! -r $refs/$template ]]; then
+      printf '派发拒绝：缺少或无法读取所需模板：%s\n' "$refs/$template" >&2
+      return 2
+    fi
+  done
   local origin=${ORIGIN:-me}
   local resolved backend model model_src effort to lead_cli lead_model cfg_dir
-  resolved=$(resolve_config "$stage" "$prev_backend" "$prev_model" "$prev_src") || exit 2
+  resolved=$(python3 -I "$helper" resolve-config "$stage" "$prev_backend" "$prev_model" "$prev_src") || exit 2
   {
     IFS=$'\x1f' read -r backend model model_src effort to lead_cli lead_model
     while IFS= read -r cfg_dir; do
@@ -675,6 +373,25 @@ main() {
     echo "续派失败：RESUME 仅支持 codex 会话，收到 CLI=${backend}。" >&2
     exit 2
   fi
+  local snapshot="" tmpw="" gitw=""
+  if [[ $stage != 审查 ]]; then
+    # 校验、归档和 prompt 一律使用同一份 brief，后续不再读取原路径。
+    snapshot=$(mktemp "$STATE/.brief.XXXXXX") || return 1
+    trap_active_cleanup "$snapshot"
+    cp -- "$brief" "$snapshot" || return 1
+    if [[ $deliver == 代码 ]]; then
+      tmpw=$(grep -nE '/tmp/' "$snapshot" | grep -E '写|放|存|输出|产物|临时' | grep -vE '(取消|不写|不放|不要|别写|别放|只读)[^，。；;,]{0,8}/tmp/' || true)
+      if [[ -n $tmpw ]]; then
+        printf '派发拒绝：brief 指定了 /tmp 作为写入位置，和固定约束「产物一律写本次 run 目录」冲突：\n%s\n删掉这几行即可，产物目录会自动写进 prompt；只是读取 /tmp 下的输入文件不受影响。\n' "$tmpw" >&2
+        return 2
+      fi
+      gitw=$(python3 -I "$helper" git-write-conflicts "$snapshot") || return 2
+      if [[ -n $gitw ]]; then
+        printf '派发拒绝：brief 要求执行 git commit 或 git push，与固定信封冲突：\n%s\n请交由主会话提交或推送，并删掉 brief 里的对应要求。确需放行时，在「## 业务风险」或「## Business Risk」中明确写出放行的命令，或使用 <!-- allow-git-write: git commit --> 逐项放行。\n' "$gitw" >&2
+        return 2
+      fi
+    fi
+  fi
   local base="$RUNS/$(date +%Y%m%d-%H%M%S)-$backend-$label"
   [[ $stage == 审查 ]] && base+=-review; [[ $stage == 评审 ]] && base+=-design; [[ $stage == 评估 ]] && base+=-eval
   local rounds; rounds=$(grep -Flx -- "task=$task" "$RUNS"/*/meta 2>/dev/null | wc -l)
@@ -685,7 +402,9 @@ main() {
     [[ -d $run ]] || { echo "无法创建产物目录：$run" >&2; return 1; }
     (( rounds += 1 ))
   done
-  [[ $stage == 审查 ]] || cp "$brief" "$run/brief.md" || return 1
+  if [[ -n $snapshot ]]; then
+    mv -- "$snapshot" "$run/brief.md" || { rmdir -- "$run"; return 1; }
+  fi
   if [[ -z $repo_root ]]; then
     repo_root=$(git --no-optional-locks -C "$wd" rev-parse --show-toplevel 2>/dev/null) || repo_root=""
   fi
@@ -744,16 +463,16 @@ main() {
         echo "- 查看基线以来的提交：\`git --no-optional-locks log --oneline $diff_base..HEAD\`"
       fi
       echo; echo "---"; echo
-      cat "$DG/../references/review.md"
+      cat "$refs/review.md" || return 2
       [[ -f $LOCAL_ENVELOPE ]] && { echo; echo "## 仓库红线（按此审查，执行者也受它约束）"; echo; cat "$LOCAL_ENVELOPE"; }
     elif [[ $stage == 评审 ]]; then
       echo "## 评审材料（主会话提供：目标、方案、已拍板的约束）"; echo
-      cat "$brief"
+      cat "$run/brief.md" || return 1
       echo; echo "---"; echo
-      cat "$DG/../references/design-review.md"
+      cat "$refs/design-review.md" || return 2
       [[ -f $LOCAL_ENVELOPE ]] && { echo; echo "## 仓库红线（方案也要守，执行者受它约束）"; echo; cat "$LOCAL_ENVELOPE"; }
     else
-      cat "$brief"
+      cat "$run/brief.md" || return 1
     fi
     if [[ $stage == 评估 ]]; then
       echo; echo "---"; echo
@@ -775,17 +494,25 @@ EVAL
     fi
     if [[ -z $prev && $stage != 审查 && $stage != 评审 ]]; then
       echo; echo "---"; echo
-      cat "$DG/../references/envelope.md"
+      cat "$refs/envelope.md" || return 2
+      if [[ $deliver == 代码 ]]; then
+        echo
+        cat "$refs/envelope-code.md" || return 2
+      fi
       # 个人环境特有的红线写在私有覆盖层，存在就接在通用约束后面；不写进仓库里的 envelope.md。
       [[ -f $LOCAL_ENVELOPE ]] && { echo; cat "$LOCAL_ENVELOPE"; }
       echo
-      if [[ $deliver == 代码 ]]; then cat "$DG/../references/report-code.md"; else cat "$DG/../references/report-result.md"; fi
+      if [[ $deliver == 代码 ]]; then
+        cat "$refs/report-code.md" || return 2
+      else
+        cat "$refs/report-result.md" || return 2
+      fi
     elif [[ -n $prev && $deliver == 代码 ]]; then
       echo; echo "---"; echo
       echo "## Fixed Resumption Constraints (Appended by the Script)"; echo
       echo "- Prefer reusing existing boundaries or deleting redundant paths. If the fix requires introducing persistent state, concurrency locks, version fields, or compatibility layers that expand behavioral, persistence, or compatibility commitments beyond the incremental contract, stop and report the design trade-off first."
     fi
-  } > "$run/prompt.md"
+  } > "$run/prompt.md" || return 1
 
   local net=true cmd stdin_file="$run/prompt.md"
   if [[ $backend == agy ]]; then
@@ -884,12 +611,21 @@ EVAL
     fi
   fi
 
-  local new_thread hwarn=""
+  local new_thread hwarn="" hexit=0 hout=""
   if [[ $backend == agy || $backend == claude ]]; then
-    IFS=$'\x1f' read -r new_thread hwarn < <(headless_extract "$backend" "$run/events.jsonl" "$run/final.md")
+    # US 不是 IFS 空白，空会话 id 不会让告警错位。
+    hout=$(python3 -I "$helper" headless-extract "$backend" "$run/events.jsonl" "$run/final.md") || hexit=$?
+    if (( hexit != 0 )); then
+      hwarn="headless-extract 退出码 ${hexit}"
+    else
+      IFS=$'\x1f' read -r new_thread hwarn <<< "$hout"
+    fi
     if [[ -n $hwarn ]]; then
       warn="${warn:+${warn}；}$hwarn"; echo "警告：$hwarn" >&2
       [[ $rc -eq 0 && ! -s $run/final.md ]] && rc=1  # 退出码 0 却没有报告，按失败处理
+    elif [[ $rc -eq 0 && ! -s $run/final.md ]]; then
+      warn="${warn:+${warn}；}无头提取未生成有效 final.md"; echo "警告：无头提取未生成有效 final.md" >&2
+      rc=1
     fi
   else
     new_thread=$(grep -m1 -o '"thread_id":"[^"]*"' "$run/events.jsonl" 2>/dev/null | cut -d'"' -f4)

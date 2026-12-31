@@ -632,21 +632,87 @@ class NoteScoring(Home):
         p = self.cli("scored", str(self.run))
         self.assertEqual(p.returncode, 3)
         self.assertIn(str(self.run), p.stderr)
-        self.assertIn("--gap-detail", self.cli("note-cmd", str(self.run)).stdout)
+        self.assertIn("--gap-detail", p.stderr)
+        self.assertEqual(shlex.split(self.cli("note-cmd", str(self.run)).stdout)[-2:], ["--verdict", "pass"])
         self.assertEqual(self.cli("scored", str(self.runs / "no-such-run")).returncode, 0)
         ledger.cmd_note(note_args(self.run))
         self.assertEqual(self.cli("scored", str(self.run)).returncode, 0)
+        self.assertIn("--gap-detail", self.cli("note-cmd", str(self.run)).stdout)
 
     def test_resume_and_task_refuse_unscored_previous_round(self):
         for extra in ({"RESUME": "20261201-login"}, {"TASK": "20261201-login"}):
-            p = self.dispatch(**extra)
-            self.assertEqual(p.returncode, 2, extra)
-            self.assertIn("还没记评定", p.stderr)
+            for flag in ("", "0", "true"):
+                with self.subTest(flag=flag, **extra):
+                    p = self.dispatch(**extra, ALLOW_UNSCORED=flag)
+                    self.assertEqual(p.returncode, 2, extra)
+                    self.assertIn("还没记评定", p.stderr)
             p = self.dispatch(**extra, ALLOW_UNSCORED="1")
             self.assertIn("brief 不存在", p.stderr, extra)
         ledger.cmd_note(note_args(self.run, "stop", cause="env"))
         for extra in ({"RESUME": "20261201-login"}, {"TASK": "20261201-login"}):
             self.assertIn("brief 不存在", self.dispatch(**extra).stderr, extra)
+
+    def score_run(self, name, stage="施工", task=None, **meta):
+        run = self.run_dir(name, task=task or name, stage=stage, label="run label", **meta)
+        ledger.cmd_auto(SimpleNamespace(run=str(run)))
+        return run
+
+    def test_concise_first_pass_uses_label_and_ignores_only_startup_rounds_in_bucket(self):
+        for stage in ("侦察", "施工"):
+            self.score_run(f"20261202-090000-{stage}-startup", stage, stage, exit=127,
+                           exit_type="startup_failure")
+            self.score_run(f"20261202-091000-{stage}-eval", "评估", stage)
+            run = self.score_run(f"20261202-092000-{stage}-pass", stage, stage, exit=0)
+            hint = self.cli("note-cmd", str(run))
+            self.assertEqual(shlex.split(hint.stdout)[1:], ["note", str(run), "--verdict", "pass"])
+            result = self.cli("note", str(run), "--verdict", "pass")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = ledger.find(str(run))
+            self.assertEqual(row["task"], "run label")
+            self.assertIsNone(row["comment"])
+            self.assertIsNone(row["level"])
+
+    def test_concise_requires_full_fields_for_abnormal_or_review_rounds(self):
+        for stage, meta in (
+            ("评估", {}), ("审查", {}), ("评审", {}),
+            ("施工", {"exit": 1}), ("施工", {"warn": "changed"}),
+            ("施工", {"resume_of": "past-run"}),
+        ):
+            with self.subTest(stage=stage, meta=meta):
+                run = self.score_run(f"20261202-100000-{len(ledger.load())}", stage, **meta)
+                result = self.cli("note", str(run), "--verdict", "pass")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("--task, --comment", result.stderr)
+                self.assertIn("--comment", self.cli("note-cmd", str(run)).stdout)
+                result = self.cli("note", str(run), "--verdict", "pass", "--task", "t", "--comment", "c")
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_concise_rejects_nonpass_and_annotated_scores(self):
+        run = self.score_run("20261202-100000-unscored")
+        before = ledger.find(str(run))
+        for verdict, options in [
+            ("pass", ("--hand-fixed",)), ("pass", ("--cause", "env")),
+            ("pass", ("--gap", "scope")), ("pass", ("--gap-detail", "")),
+            ("partial", ()), ("fail", ()), ("stop", ()),
+        ]:
+            with self.subTest(verdict=verdict, options=options):
+                result = self.cli("note", str(run), "--verdict", verdict, *options)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("--task, --comment", result.stderr)
+                self.assertEqual(ledger.find(str(run)), before)
+
+    def test_earlier_recon_blocks_concise_build_and_rescore_preserves_prior_score(self):
+        build = self.score_run("20261202-110000-build", task="shared")
+        recon = self.score_run("20261202-100000-recon", "侦察", "shared")
+        result = self.cli("note", str(build), "--verdict", "pass")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--comment", self.cli("note-cmd", str(build)).stdout)
+        ledger.cmd_note(note_args(recon, "stop", cause="brief", gap="fact"))
+        before = ledger.find(str(recon))
+        result = self.cli("note", str(recon), "--verdict", "pass")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(ledger.find(str(recon)), before)
+        self.assertIn("--comment", self.cli("note-cmd", str(recon)).stdout)
 
 
     def test_review_missed_only_backfill_and_stats_for_both_review_types(self):
@@ -703,7 +769,7 @@ class NoteScoring(Home):
             self.assertIn("必须为非负整数", invalid.stderr)
         invalid = self.cli("note", str(review), "--missed", "-1")
         self.assertEqual(invalid.returncode, 2, invalid.stderr)
-        for other in (("--accepted", "0"), ("--gap-detail", ""), ("--hand-fixed",)):
+        for other in (("--accepted", "0"), ("--gap-detail", ""), ("--hand-fixed",), ("--level", "低")):
             invalid = self.cli("note", str(review), "--missed", "1", *other)
             self.assertEqual(invalid.returncode, 2, invalid.stderr)
         self.assertEqual(Path(ledger.LEDGER).read_bytes(), before)
@@ -745,6 +811,65 @@ class LedgerCommands(Home):
                          {"codex": {THREAD, event_thread}, "agy": {"agy-event"}, "claude": {"claude-event"}})
 
 
+class DispatchHelper(Home):
+    def cli(self, *args, **extra):
+        names = ("CLI", "MODEL", "EFFORT", "TIMEOUT", "LEAD_CLI", "LEAD_MODEL", "AGENT_LEAD_CONFIG",
+                 "ANTIGRAVITY_CONVERSATION_ID", "CODEX_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
+        env = {k: v for k, v in os.environ.items() if k not in names}
+        env.update(RSTACK_HOME=str(self.home), CODEX_HOME=str(self.home), **extra)
+        return subprocess.run([sys.executable, "-I", str(SCRIPTS / "dispatch_helper.py"), *map(str, args)],
+                              env=env, capture_output=True, text=True, timeout=30)
+
+    def test_git_write_conflicts_prints_only_unauthorized_lines_in_order(self):
+        brief = self.home / "brief.md"
+        brief.write_text("Run git commit.\nRun git push origin topic.\nRun git push again.\n"
+                         "## Business Risk\n- Authorized writes: git commit.\n")
+        result = self.cli("git-write-conflicts", brief)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "2:Run git push origin topic.\n3:Run git push again.\n")
+
+    def test_resolve_config_uses_shared_model_cache_and_keeps_resume_route(self):
+        config = self.home / "route.json"
+        config.write_text(json.dumps({
+            "lead": {"cli": "agy", "model": "gemini-lead"},
+            "writable_dirs": ["~/with spaces"],
+        }))
+        (self.home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "gpt-6.9-astra"}, {"slug": "gpt-6.10-astra"},
+            {"slug": "gpt-9-astra", "visibility": "hide"},
+        ]}))
+        env = {"AGENT_LEAD_CONFIG": str(config), "HOME": str(self.home)}
+        result = self.cli("resolve-config", "评审", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        route, writable = result.stdout.splitlines()
+        self.assertEqual(route.split("\x1f"),
+                         ["codex", "gpt-6.10-astra", "default", "high", "1800", "agy", "gemini-lead"])
+        self.assertEqual(writable, str(self.home / "with spaces"))
+        result = self.cli("resolve-config", "施工", "codex", "original-model", "override", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split("\x1f")[:4], ["codex", "original-model", "override", "medium"])
+        (self.home / "models_cache.json").unlink()
+        result = self.cli("resolve-config", "评审", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split("\x1f")[1], "astra")
+
+    def test_headless_extract_handles_json_lines_arrays_and_invalid_output(self):
+        src, dst = (self.home / filename for filename in ("events.jsonl", "final.md"))
+        for backend, payload, report, fields in (
+            ("agy", 'log\n{"response":"答复","status":"SUCCESS","conversation_id":"agy-id"}\n{}',
+             "答复", ["agy-id", ""]),
+            ("claude", '[{}, {"result":"reply","subtype":"error","session_id":"claude-id"}, {}]',
+             "reply", ["claude-id", "claude 状态 error"]),
+            ("agy", "invalid output", "", ["", "agy 输出不是合法 JSON（见 events.jsonl / stderr.log）"]),
+        ):
+            with self.subTest(backend=backend, payload=payload):
+                src.write_text(payload)
+                result = self.cli("headless-extract", backend, src, dst)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.rstrip("\n").split("\x1f"), fields)
+                self.assertEqual(dst.read_text(), report)
+
+
 class DispatchGuards(Home):
     def _clean_env(self, **extra):
         env = {k: v for k, v in os.environ.items()
@@ -774,6 +899,91 @@ class DispatchGuards(Home):
                                 PATH=f"{self.home}:{os.environ['PATH']}", **extra),
             capture_output=True, text=True, timeout=30,
         )
+
+    def test_envelope_and_report_follow_deliverable(self):
+        refs = SCRIPTS.parent / "references"
+        common = (refs / "envelope.md").read_text()
+        code = (refs / "envelope-code.md").read_text()
+        self.assertIn("never commit, push, or edit repository files", common)
+        for deliver, report, other in (("代码", "code", "result"), ("结论", "result", "code")):
+            with self.subTest(deliver=deliver):
+                result = self.stub_dispatch(f"envelope-{report}", deliver=deliver)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run = next(self.runs.glob(f"*-envelope-{report}"))
+                prompt = (run / "prompt.md").read_text()
+                self.assertIn(common, prompt)
+                self.assertEqual(code in prompt, deliver == "代码")
+                self.assertIn((refs / f"report-{report}.md").read_text(), prompt)
+                self.assertNotIn((refs / f"report-{other}.md").read_text(), prompt)
+
+    def test_required_template_missing_before_run_creation(self):
+        workdir = self.init_review_repo()
+        (workdir / "new.txt").write_text("untracked\n")
+        scripts = self.home / "skill" / "scripts"
+        scripts.mkdir(parents=True)
+        dispatch = shutil.copy(SCRIPTS / "dispatch.sh", scripts)
+        refs = scripts.parent / "references"
+        shutil.copytree(SCRIPTS.parent / "references", refs)
+        brief = self.home / "brief.md"
+        brief.write_text("read the repository\n")
+        for name, args, extra in (
+            ("envelope.md", [workdir, brief, "结论", "recon"], {}),
+            ("envelope-code.md", [workdir, brief, "代码", "build"], {}),
+            ("report-code.md", [workdir, brief, "代码", "build"], {}),
+            ("report-result.md", [workdir, brief, "结论", "recon"], {}),
+            ("review.md", [workdir, "review"], {"REVIEW_BASE": "HEAD"}),
+            ("design-review.md", [workdir, brief, "结论", "design"], {"STAGE": "评审"}),
+        ):
+            with self.subTest(name=name):
+                template = refs / name
+                template.unlink()
+                result = subprocess.run(["bash", dispatch, *map(str, args)], env=self._clean_env(**extra),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("所需模板：", result.stderr)
+                self.assertIn(f"/references/{name}", result.stderr)
+                self.assertEqual(list(self.runs.iterdir()), [])
+                self.assertEqual(list((self.state / "active").glob("*.active")), [])
+                shutil.copy(SCRIPTS.parent / "references" / name, template)
+
+    def test_brief_snapshot_survives_original_replacement_after_guard(self):
+        brief = self.home / "contract.md"
+        python = self.home / "python3"
+        python.write_text(f"""#!/bin/bash
+{shlex.quote(sys.executable)} "$@"
+status=$?
+if [[ "${{3:-}}" == git-write-conflicts && $status == 0 ]]; then
+  printf 'Run git push origin topic.\\n' > {shlex.quote(str(brief))}
+fi
+exit "$status"
+""")
+        python.chmod(0o755)
+        original = "# Original brief\nKeep the workspace clean.\n"
+        result = self.stub_dispatch("brief-snapshot", original)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("git push", brief.read_text())
+        run, = self.runs.iterdir()
+        self.assertEqual((run / "brief.md").read_bytes(), original.encode())
+        prompt = (run / "prompt.md").read_text()
+        self.assertIn(original, prompt)
+        self.assertNotIn("Run git push origin topic.", prompt)
+        result = self.stub_dispatch("brief-rejected", "Run git push origin topic.\n")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(list(self.runs.iterdir()), [run])
+        self.assertEqual(list(self.state.glob(".brief.*")), [])
+
+    def test_cross_stage_resume_rejected_but_task_opens_fresh_build(self):
+        recon = self.run_dir("20261201-110000-recon", task="lead-task", stage="侦察",
+                             deliver="结论", label="recon", backend="codex", thread=THREAD)
+        result = self.stub_dispatch("build", RESUME=recon.name, STAGE="施工", ALLOW_UNSCORED="1")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("TASK=lead-task 开新会话", result.stderr)
+        self.assertEqual(list(self.runs.iterdir()), [recon])
+        result = self.stub_dispatch("build", TASK="lead-task", STAGE="施工", ALLOW_UNSCORED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build, = set(self.runs.iterdir()) - {recon}
+        meta = ledger.read_meta(build)
+        self.assertEqual((meta["stage"], meta["task"], meta["resume_of"]), ("施工", "lead-task", ""))
 
     def test_git_write_contract_blocks_only_affirmative_unapproved_writes(self):
         for i, (brief, denied) in enumerate([

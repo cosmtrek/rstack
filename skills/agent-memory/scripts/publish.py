@@ -34,11 +34,6 @@ REVIEW_HASH = re.compile(r"[0-9a-f]{64}")
 # Keep every source an updated entry merges, so reverting a batch can withdraw all of them.
 MAX_SOURCES = 20
 ENTRY_BODY_BYTES = 8192
-PENDING_CANDIDATES = ".state/pending-candidates.jsonl"
-CANDIDATE_ID = re.compile(r"cand:[0-9a-f]{16}")
-CANDIDATE_FIELDS = {"candidate_id", "type", "scope", "claim", "why", "how", "evidence", "topic", "said_at"}
-CANDIDATE_REQUIRED = {"candidate_id", "type", "scope", "claim", "evidence", "topic"}
-MAX_CANDIDATE_RETRIES = 3
 FIELDS = {"name", "description", "type", "sources", "confirmed"}
 WHY = "\n\n**Why:** "
 HOW = "\n\n**How to apply:** "
@@ -158,6 +153,7 @@ def slug(label):
 def migrate_aliases(files, aliases):
     directions = json.loads(files.get(".state/directions.json", "{}"))
     moves = {}
+    renamed_direction = False
     for old, new in aliases.items():
         visited = {old}
         while new in aliases and new not in visited:
@@ -181,8 +177,10 @@ def migrate_aliases(files, aliases):
                 moves[name] = renamed
         if old in directions and old != new:
             directions.setdefault(new, directions.pop(old))
+            renamed_direction = True
 
-    files[".state/directions.json"] = dump(directions) + "\n"
+    if renamed_direction:
+        files[".state/directions.json"] = dump(directions) + "\n"
     rebuild_indexes(files, directions)
     if moves and REVIEW_STATE in files:
         state = review_entries(json.loads(files[REVIEW_STATE]))
@@ -218,7 +216,7 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
     if aliases:
         migrate_aliases(files, aliases)
     directions = json.loads(files.get(".state/directions.json", "{}"))
-    counts = {name: 0 for name in ("add", "update", "supersede", "archive", "skip", "conflict", "to-retro")}
+    counts = {name: 0 for name in ("add", "update", "supersede", "archive", "skip", "conflict")}
     details, history = [], []
     blocked = {row["source_key"] for row in tombstones}
 
@@ -226,15 +224,14 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
     repo_heads = repo_heads or {}
     for index, operation in enumerate(operations):
         trial = dict(files)
-        trial_directions = dict(directions)
         delta = dict.fromkeys(counts, 0)
         new_details, new_history = [], []
         allowed = evidence | {key for key, target in acknowledged.items() if target == index}
         try:
-            apply_operation(trial, trial_directions, operation, allowed, blocked, today, batch,
-                            delta, new_details, new_history, times or {}, known_topics, repo_heads)
-            if trial != files or trial_directions != directions:
-                rebuild_indexes(trial, trial_directions)
+            resolved = apply_operation(trial, operation, allowed, blocked, today, batch,
+                                       delta, new_details, new_history, times or {}, known_topics, repo_heads)
+            if trial != files:
+                rebuild_indexes(trial, directions)
                 validate_index_limits(trial)
         except (MemoryError, UnicodeError) as error:
             counts["skip"] += 1
@@ -245,20 +242,18 @@ def apply_operations(files, operations, evidence, tombstones, aliases, today, ba
         files.update(trial)
         for name in files.keys() - trial.keys():
             del files[name]
-        directions = trial_directions
-        if accepted is not None:
+        if accepted is not None and resolved:
             accepted.add(index)
         for kind, count in delta.items():
             counts[kind] += count
         details.extend(new_details)
         history.extend(new_history)
 
-    files[".state/directions.json"] = dump(directions) + "\n"
     rebuild_indexes(files, directions)
     return counts, details, history
 
 
-def apply_operation(files, directions, operation, evidence, blocked, today, batch, counts, details, history,
+def apply_operation(files, operation, evidence, blocked, today, batch, counts, details, history,
                     times, known_topics, repo_heads):
     # A slug is restricted to short kebab-case below, and English filenames such as
     # "delegate-reply-sends-confirmed-text" trip the long-token entropy check, so it is checked separately.
@@ -273,27 +268,28 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
     if not isinstance(kind, str) or kind not in counts:
         raise MemoryError("模型返回未知操作")
     reason = operation.get("reason", "")
-    if kind in ("conflict", "skip", "to-retro"):
+    if kind in ("conflict", "skip"):
         if not single(reason, 600):
             raise MemoryError("模型操作缺少原因")
         counts[kind] += 1
         details.append((kind, reason))
         history.append({"op": kind, "reason": reason})
-        return
+        return True
     sources = operation.get("sources")
     target = operation.get("target")
-    if isinstance(sources, list) and kind != "add" and isinstance(target, str) and target in files:
+    if not isinstance(sources, list) or not all(isinstance(source, str) for source in sources):
+        raise MemoryError("模型引用了本批以外的来源")
+    if kind != "add" and isinstance(target, str) and target in files:
         # Models often repeat the target's existing sources on an update; keep only this batch's.
         known = set(parse_entry(files[target])[0]["sources"])
         sources = [s for s in sources if s not in known] or sources
-    if (not isinstance(sources, list) or not 1 <= len(sources) <= 5
-            or not all(isinstance(s, str) and s in evidence for s in sources)):
+    if not 1 <= len(sources) <= 5 or not all(source in evidence for source in sources):
         raise MemoryError("模型引用了本批以外的来源")
     sources = list(dict.fromkeys(sources))
     if blocked.intersection(sources):
         counts["skip"] += 1
         history.append({"op": "skip", "reason": "withdrawn source", "skip_reason": "withdrawn-source"})
-        return
+        return False
     old = operation.get("target")
     old_project = None
     if kind != "add":
@@ -311,13 +307,13 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
         if old not in files:
             counts["skip"] += 1
             history.append({"op": "skip", "reason": "target already absent", "path": old, "skip_reason": "missing-target"})
-            return
+            return False
     if kind == "archive":
         del files[old]
         reset_entry_review(files, old)
         counts[kind] += 1
         history.append({"op": kind, "path": old, "sources": sources})
-        return
+        return True
     category = operation.get("type")
     if not isinstance(category, str) or category not in TYPES:
         raise MemoryError("模型输出的条目类型无效")
@@ -330,9 +326,6 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
     why, how = (operation.get(key, "").strip() for key in ("why", "how"))
     if category == "feedback" and not how:
         raise MemoryError("feedback 条目需要应用方式")
-    direction = operation.get("direction")
-    if direction is not None and (not project or not single(direction, 240)):
-        raise MemoryError("项目方向需要有效的项目 scope 和单行内容")
     directory = f"projects/{project}" if project else "global"
     proposed = operation.get("slug")
     stem = proposed if isinstance(proposed, str) and len(proposed) <= 50 and SLUG.fullmatch(proposed) else slug(name)
@@ -354,7 +347,7 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
         if (other["name"], other_body) == (name, body) and kind != "supersede":
             counts["skip"] += 1
             history.append({"op": "skip", "reason": "already exists", "skip_reason": "duplicate"})
-            return
+            return True
         if target == old and kind == "supersede":
             target = f"{directory}/{stem}-{batch[-8:]}.md"
         else:
@@ -373,10 +366,9 @@ def apply_operation(files, directions, operation, evidence, blocked, today, batc
     files[target] = render_entry(fields, body)
     if kind in ("update", "supersede") or project in repo_heads:
         reset_entry_review(files, old, target, repo_head=repo_heads.get(project))
-    if direction is not None:
-        directions[project] = direction
     counts[kind] += 1
     history.append({"op": kind, "path": target, "previous": old, "sources": sources})
+    return True
 
 
 def validate_index_limits(files):
@@ -407,44 +399,6 @@ def validate_candidate_body(candidate, original=""):
                 ).size >= 400
             ) for value in (claim, why, how)):
         raise MemoryError("候选正文照抄长段用户消息")
-
-
-def validate_pending_candidate(row, original=""):
-    if not isinstance(row, dict) or set(row) != {"candidate", "retries"}:
-        raise MemoryError("待重试候选结构无效")
-    retries = row["retries"]
-    if type(retries) is not int or not 0 <= retries < MAX_CANDIDATE_RETRIES:
-        raise MemoryError("待重试候选重试次数无效")
-    candidate = row["candidate"]
-    if (not isinstance(candidate, dict) or not CANDIDATE_REQUIRED <= set(candidate)
-            or set(candidate) - CANDIDATE_FIELDS):
-        raise MemoryError("待重试候选字段无效")
-    cid = candidate["candidate_id"]
-    if not isinstance(cid, str) or not CANDIDATE_ID.fullmatch(cid):
-        raise MemoryError("待重试候选 ID 无效")
-    kind = candidate["type"]
-    if not isinstance(kind, str) or kind not in TYPES:
-        raise MemoryError("待重试候选类型无效")
-    scope = candidate["scope"]
-    if not isinstance(scope, str) or (
-            scope != "global" and not (scope.startswith("topic:") and re.fullmatch(KEY, scope.removeprefix("topic:")))):
-        raise MemoryError("待重试候选范围无效")
-    topic = candidate["topic"]
-    if not isinstance(topic, str) or (topic and not re.fullmatch(KEY, topic)):
-        raise MemoryError("待重试候选项目无效")
-    said = candidate.get("said_at")
-    if said is not None and not single(said, 64):
-        raise MemoryError("待重试候选时间无效")
-    for field in ("why", "how"):
-        if field in candidate and (not isinstance(candidate[field], str) or not candidate[field].strip()):
-            raise MemoryError("待重试候选理由或应用方式无效")
-    if kind in ("feedback", "project") and "why" not in candidate:
-        raise MemoryError("待重试候选缺少理由")
-    evidence = candidate["evidence"]
-    if (not isinstance(evidence, dict) or evidence.keys() != {"key"}
-            or not single(evidence["key"], 256)):
-        raise MemoryError("待重试候选来源只能保存证据键")
-    validate_candidate_body(candidate, original)
 
 
 def review_entries(data):
@@ -567,19 +521,17 @@ def validate_review_state(data):
             raise MemoryError("复核别名无效")
 
 
-def validate_files(files):
+def validate_files(files, *, historical=False):
+    allowed = legacy_managed if historical else managed
     validate_index_limits(files)
     for name, value in files.items():
-        if not managed(name) or scrub(name) != name:
+        if not allowed(name) or scrub(name) != name:
             raise MemoryError("发布路径无效")
         if len(value.encode()) > 16 * 1024 * 1024:
             raise MemoryError("发布文件过大")
         # JSON stores escaped line breaks, so inspect the decoded scalar values.
         if name.endswith(".jsonl"):
             data = parse_jsonl(value)
-            if name == PENDING_CANDIDATES:
-                for row in data:
-                    validate_pending_candidate(row)
         elif name.endswith(".json"):
             data = json.loads(value)
             if name == REVIEW_STATE:
@@ -609,12 +561,37 @@ def validate_files(files):
         raise MemoryError("两级索引与条目不一致")
 
 
+ACTIVE_MANAGED = (
+    ENTRY, INDEX, SOURCE_SHARD,
+    re.compile(r"log/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md"),
+    re.compile(r"\.state/(?:pending|runs|tombstones)\.jsonl"),
+    re.compile(r"\.state/(?:aliases|directions|note-cursor|review-state)\.json"),
+    re.compile(rf"\.state/batches/{BATCH_PATTERN}\.json"),
+)
+LEGACY_MANAGED = (
+    *ACTIVE_MANAGED,
+    re.compile(r"\.state/(?:sources|pending-candidates)\.jsonl"),
+    re.compile(r"retro-candidates/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md"),
+)
+
+
 def managed(name):
-    return (name == REVIEW_STATE or bool(INDEX.fullmatch(name)) or bool(ENTRY.fullmatch(name)) or bool(SOURCE_SHARD.fullmatch(name)) or bool(re.fullmatch(
-        r"(?:log|retro-candidates)/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md|"
-        r"\.state/(?:sources|pending|pending-candidates|runs|tombstones)\.jsonl|\.state/(?:aliases|directions|note-cursor)\.json",
-        name)) or (name.startswith(".state/batches/") and name.endswith(".json")
-                   and bool(BATCH.fullmatch(name.removeprefix(".state/batches/")[:-5]))))
+    return any(pattern.fullmatch(name) for pattern in ACTIVE_MANAGED)
+
+
+def legacy_managed(name):
+    return any(pattern.fullmatch(name) for pattern in LEGACY_MANAGED)
+
+
+def prepare_publish(files):
+    """Retire historical-only paths after preserving any legacy source watermarks."""
+    if LEGACY_SOURCES in files:
+        sources = {row["source"] + ":" + row["id"]: row for row in read_sources(files)}
+        write_source_shards(files, sources)
+    files.pop(".state/pending-candidates.jsonl", None)
+    for name in list(files):
+        if name.startswith("retro-candidates/") and legacy_managed(name):
+            del files[name]
 
 
 class Store:
@@ -704,7 +681,7 @@ class Store:
         for row in filter(None, entries):
             metadata, name = row.split("\t", 1)
             mode, kind, oid = metadata.split(" ")
-            if not managed(name):
+            if not legacy_managed(name):
                 raise MemoryError("私有 Git 提交包含未知文件")
             if mode != "100644" or kind != "blob":
                 raise MemoryError("私有 Git 提交包含不支持的文件类型")
@@ -766,8 +743,8 @@ class Store:
         if not applied:
             # The marker can be lost independently of the Git history.
             history = self.git("log", "--format=", "--name-only", "-z", head).split("\0")
-            stale |= {name for name in history if managed(name)} - snapshot.keys()
-        validate_files(snapshot)
+            stale |= {name for name in history if legacy_managed(name)} - snapshot.keys()
+        validate_files(snapshot, historical=True)
         self.checkpoint("materialize")
         for name in sorted(stale):
             target = self.safe(name)
@@ -834,7 +811,9 @@ class Store:
             manifest = json.loads(files.get(manifest_path, "{}"))
             if manifest.get("kind") == "review":
                 allowed = {manifest_path, REVIEW_STATE, f"log/{manifest['time'][:10]}.md"}
-                if any(before.get(name) != files.get(name) for name in before.keys() | files.keys()
+                active_before = dict(before)
+                prepare_publish(active_before)
+                if any(active_before.get(name) != files.get(name) for name in active_before.keys() | files.keys()
                        if name not in allowed):
                     raise MemoryError("复核批次尝试修改范围外的文件")
             entries = []
@@ -876,16 +855,30 @@ def parse_jsonl(value):
 
 
 def read_rows(files, name):
-    rows = parse_jsonl(files.get(name, ""))
-    if name != LEGACY_SOURCES:
-        return rows
-    sources = {row["source"] + ":" + row["id"]: row for row in rows}
+    return parse_jsonl(files.get(name, ""))
+
+
+def session_key_from_source(source_key: str) -> str:
+    source, _, rest = source_key.partition(":")
+    session, separator, _ = rest.rpartition(":")
+    return f"{source}:{session}" if source and separator and session else ""
+
+
+def read_sources(files):
+    rows = read_rows(files, LEGACY_SOURCES)
+    legacy = {row["source"] + ":" + row["id"]: row for row in rows}
+    sources = dict(legacy)
     for path in sorted(key for key in files if SOURCE_SHARD.fullmatch(key)):
         for row in parse_jsonl(files[path]):
             if "session" in row:
                 sources[row["session"]]["seen"].extend(row["seen"])
             else:
                 sources[row["source"] + ":" + row["id"]] = {**row, "seen": []}
+    for key, previous in legacy.items():
+        current = sources[key]
+        if current is not previous:
+            # Keep sharded metadata and every recorded turn if both formats exist.
+            current["seen"] = list(dict.fromkeys([*previous.get("seen", []), *current["seen"]]))
     return list(sources.values())
 
 
@@ -927,11 +920,6 @@ def set_state(files, sources, pending, aliases):
 def append_report(files, today, counts, details, stats):
     header = " · ".join(f"{k}={v}" for k, v in counts.items())
     log = ["", "- " + header, "- " + dump(stats)]
-    retro = []
-    for kind, message in details:
-        (retro if kind == "to-retro" else log).append("- " + kind + " — " + message)
+    log.extend("- " + kind + " — " + message for kind, message in details)
     filename = f"log/{today}.md"
     files[filename] = files.get(filename, "# Memory runs\n") + "\n".join(log) + "\n"
-    if retro:
-        filename = f"retro-candidates/{today}.md"
-        files[filename] = files.get(filename, "# Retro candidates\n\n") + "\n".join(retro) + "\n"

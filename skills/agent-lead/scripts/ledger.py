@@ -3,7 +3,8 @@
 
   ledger.py auto <run目录>      # dispatch.sh 结束时自动调用：按 meta 追加一行客观字段（含 lead_cli / lead_model）
   ledger.py note <run目录> --verdict pass|partial|fail|stop [--cause brief|env|capability|right_stop]
-                 [--gap scope|undecided|fact|external|conflict --gap-detail "具体缺在哪"] [--hand-fixed] --level 低|中|高 --task "一句话任务" --comment "一句话评价"
+                 [--gap scope|undecided|fact|external|conflict --gap-detail "具体缺在哪"] [--hand-fixed] [--level 低|中|高] --task "一句话任务" --comment "一句话评价"
+                 # 干净的首次侦察 / 施工轮初评 pass 时，可省略 --task 和 --comment。
                  [--accepted N --rejected N --missed N]   # 审查 / 评审轮：采纳 / 驳回的意见条数，事后才发现它漏报的条数
   ledger.py scored <run目录>    # dispatch.sh 续派 / 返工前调用：上一轮没记评定就拒绝并给出补记命令
   ledger.py note-cmd <run目录>  # 打印填好 run 路径的 note 命令模板
@@ -200,6 +201,14 @@ NOTE_HINT = ("--cause / --gap 只收枚举词，用于统计：--cause " + " | "
              + "。契约具体缺在哪写 --gap-detail \"…\"，其余情况写 --comment。")
 
 
+def can_concisely_pass(r, rows):
+    if (r.get("stage") not in ("侦察", "施工") or r.get("exit") != 0
+            or r.get("warn") or r.get("resume_of") or r.get("verdict")):
+        return False
+    rounds = group_task_rounds(rows)[task_bucket(r)]
+    return next((row for row in rounds if not startup_without_artifact(row)), None) is r
+
+
 def _note(a):
     name = os.path.basename(a.run.rstrip("/"))
     recs = load()
@@ -216,7 +225,11 @@ def _note(a):
                     r["comment"] = "；".join(filter(None, (r.get("comment"), a.comment)))
                 save(recs)
                 return
-            required = [f"--{k}" for k in ("verdict", "level", "task", "comment") if getattr(a, k) is None]
+            concise = (a.verdict == "pass" and not a.hand_fixed
+                       and a.cause is None and a.gap is None and a.gap_detail is None
+                       and can_concisely_pass(r, recs))
+            fields = ("verdict",) if concise else ("verdict", "task", "comment")
+            required = [f"--{k}" for k in fields if getattr(a, k) is None]
             if required:
                 a.note_parser.error("the following arguments are required: " + ", ".join(required))
             if a.verdict != "pass" and not a.cause and r.get("stage") not in REVIEW_STAGES:
@@ -224,7 +237,8 @@ def _note(a):
             if a.cause in ("brief", "right_stop") and not a.gap:
                 raise SystemExit(f"cause={a.cause} 时要填 --gap。" + NOTE_HINT)
             r.update(verdict=a.verdict, cause=a.cause, gap=a.gap, gap_detail=a.gap_detail or None,
-                     hand_fixed=a.hand_fixed, level=a.level, task=a.task, comment=a.comment)
+                     hand_fixed=a.hand_fixed, level=a.level,
+                     task=r.get("label") if a.task is None else a.task, comment=a.comment)
             for k in ("accepted", "rejected", "missed"):
                 if getattr(a, k) is not None:
                     r[k] = getattr(a, k)
@@ -233,14 +247,16 @@ def _note(a):
     raise SystemExit(f"台账里没有 run={name}（dispatch 未自动记录？）")
 
 
-def note_template(run, stage):
+def note_template(run, stage, *, concise=False):
     """填好 run 路径的 note 命令模板，尖括号处由 Lead 替换。"""
     head = f'{shlex.quote(os.path.realpath(__file__))} note {shlex.quote(run)}'
+    if concise:
+        return head + " --verdict pass"
     if stage in REVIEW_STAGES:
-        return (head + " --verdict <pass|partial|fail> --accepted <N> --rejected <N> [--missed <N>] --level <低|中|高>"
+        return (head + " --verdict <pass|partial|fail> --accepted <N> --rejected <N> [--missed <N>] [--level <低|中|高>]"
                 ' --task "…" --comment "…"')
     return (head + " --verdict <pass|partial|fail|stop> [--cause <" + "|".join(CAUSES) + ">]"
-            " [--gap <" + "|".join(GAPS) + '> --gap-detail "…"] [--hand-fixed] --level <低|中|高>'
+            " [--gap <" + "|".join(GAPS) + '> --gap-detail "…"] [--hand-fixed] [--level <低|中|高>]'
             ' --task "…" --comment "…"')
 
 
@@ -280,8 +296,10 @@ def cmd_scored(a):
 
 
 def cmd_note_cmd(a):
-    r = find(a.run)
-    print(note_template(a.run, (r or {}).get("stage")))
+    name = os.path.basename(a.run.rstrip("/"))
+    rows = load()
+    r = next((r for r in reversed(rows) if r.get("run") == name), None)
+    print(note_template(a.run, (r or {}).get("stage"), concise=r is not None and can_concisely_pass(r, rows)))
 
 
 def covered_nested_run(r, by_run):
@@ -397,7 +415,7 @@ def main():
     s.add_argument("--gap", choices=GAPS)
     s.add_argument("--gap-detail", help="契约具体缺在哪（自由文本，配合 --gap 的分类）")
     s.add_argument("--hand-fixed", action="store_true")
-    s.add_argument("--level", choices=LEVELS)
+    s.add_argument("--level", choices=LEVELS, default=None)
     s.add_argument("--task"); s.add_argument("--comment")
     for k in ("accepted", "rejected", "missed"):
         s.add_argument(f"--{k}", type=nonnegative_int)

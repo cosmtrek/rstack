@@ -8,9 +8,8 @@ import sys
 
 from test_memory import ENTRY, SCRIPTS, STUB, Fixture, claude_rows, model_op, write_rows
 from common import dump
-from test_p0 import PUBLISH_RETRY_STUB
 from pipeline import Budget, identifier
-from publish import REVIEW_STATE, apply_operations, digest, parse_entry, rebuild_indexes, render_entry
+from publish import REVIEW_STATE, apply_operations, digest, parse_entry, read_sources, rebuild_indexes, render_entry
 from review import choose, diff_paths, expired, fragment, repo_head
 
 
@@ -305,6 +304,29 @@ class ReviewTests(Fixture):
         self.cli("revert", batch)
         self.assertNotIn(REVIEW_STATE, self.store.snapshot())
 
+    def test_revert_review_keeps_migrated_source_watermarks(self):
+        files, batch, _ = self.batch()
+        row = {"source": "codex", "id": "legacy", "offset": 123, "seen": ["codex:legacy:turn"]}
+        files[".state/sources.jsonl"] = dump(row) + "\n"
+        files[".state/pending-candidates.jsonl"] = ""
+        self.legacy_commit(files, batch)
+        self.store.recover()
+
+        self.cli("report", ENTRY, "--reason", "Check the wording")
+        (self.root / "model-stub.py").write_text(REVIEW_STUB)
+        self.cli("review")
+        after = self.store.snapshot()
+        review_batch = self.store.git("log", "-1", "--format=%(trailers:key=Memory-Batch,valueonly)").strip()
+        self.assertIn(REVIEW_STATE, after)
+        self.assertEqual(read_sources(after), [row])
+
+        self.cli("revert", review_batch)
+        reverted = self.store.snapshot()
+        self.assertNotIn(REVIEW_STATE, reverted)
+        self.assertNotIn(".state/sources.jsonl", reverted)
+        self.assertNotIn(".state/pending-candidates.jsonl", reverted)
+        self.assertEqual(read_sources(reverted), [row])
+
     def test_alias_collision_moves_state_and_queued_report(self):
         files = self.seed()
         old = "projects/former/review-format.md"
@@ -334,19 +356,16 @@ class ReviewTests(Fixture):
         self.assertEqual(json.loads(result.stdout.removeprefix("review "))["reports"], 2)
         self.assertIn("Historical name", json.loads(self.store.snapshot()[REVIEW_STATE])[moved]["aliases"])
 
-    def test_pending_candidate_budget_blocks_automatic_review(self):
+    def test_note_budget_blocks_automatic_review(self):
         self.seed()
-        write_rows(self.claude, claude_rows())
-        stub = self.root / "model-stub.py"
-        stub.write_text(PUBLISH_RETRY_STUB)
-        self.cli("run", "--no-review")
+        note = self.cli("note", "Prefer concise reviews.").stdout.strip()
         self.config["daily_tokens"] = 1
-        (self.home / "config" / "agent-memory.json").write_text(dump(self.config))
-        stub.write_text("raise AssertionError('unexpected call')")
+        (self.home / "config/agent-memory.json").write_text(dump(self.config))
+        (self.root / "model-stub.py").write_text("raise AssertionError('unexpected call')")
         result = self.cli("run")
         summary = json.loads(result.stdout.splitlines()[-1].removeprefix("summary "))
-        self.assertEqual(summary["pending_candidates"], 1)
-        self.assertEqual(summary["skips"]["candidate-budget"], 1)
+        self.assertEqual(summary["skips"]["note-budget"], 1)
+        self.assertIn(note, dict(self.store.notes()))
         self.assertNotIn("review ", result.stderr)
         self.assertNotIn(REVIEW_STATE, self.store.snapshot())
 

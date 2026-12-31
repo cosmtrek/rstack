@@ -23,7 +23,8 @@ from collect import (BotSessions, collect, discover, dispatch_ids, excluded_cwd,
 from common import MARKER, MemoryError, dump
 from filter import scrub
 from pipeline import identifier, repo_context
-from publish import Store, apply_operations, parse_entry, read_rows, render_entry, set_state, validate_files
+from publish import (Store, apply_operations, parse_entry, read_rows, read_sources,
+                     render_entry, set_state, validate_files)
 from review import known_repos
 from sessions import Session, codex_retro_tool, read_session
 
@@ -60,10 +61,7 @@ else:
     }]
     dispositions = [{"id":note,"disposition":"add","operation":0}
                     for note in data["notes"] if note in sources[:5]]
-    candidate_dispositions = [{"id": c["candidate_id"], "disposition": "add", "operation": 0}
-                              for c in data["candidates"] if c["evidence"]["key"] in sources[:5]]
-    print(json.dumps({"operations":operations,"note_dispositions":dispositions,
-                      "candidate_dispositions":candidate_dispositions}))
+    print(json.dumps({"operations":operations,"note_dispositions":dispositions}))
 """
 
 
@@ -126,6 +124,20 @@ class Fixture(unittest.TestCase):
         return subprocess.run([sys.executable,"-I",str(SCRIPTS/"rstack-memory"),*args], env=self.env,
                               capture_output=True, text=True, check=check, input=input, cwd=self.root)
 
+    def legacy_commit(self, files, batch):
+        # Seed historical tree data without routing it through new-commit validation.
+        self.store.root.mkdir()
+        self.store.git("init", "--quiet", "--template=", "--initial-branch=memory")
+        rows = []
+        for name, value in files.items():
+            oid = self.store.git("hash-object", "-w", "--stdin", data=value).strip()
+            rows.append(f"100644 {oid}\t{name}\0")
+        self.store.git("update-index", "-z", "--index-info", data="".join(rows))
+        tree = self.store.git("write-tree").strip()
+        revision = self.store.git("commit-tree", tree, data=f"Historical batch\n\nMemory-Batch: {batch}\n").strip()
+        self.store.git("update-ref", "HEAD", revision)
+        return revision
+
     def batch(self, notes=()):
         before = self.store.snapshot()
         files = dict(before)
@@ -162,14 +174,14 @@ class PipelineTests(Fixture):
         write_rows(self.claude, rows)
         self.cli("run")
         first = self.store.snapshot()
-        state = read_rows(first, ".state/sources.jsonl")[0]
+        state = read_sources(first)[0]
         self.assertEqual(len(state["seen"]), 2)
         self.assertEqual(len(first[".state/pending.jsonl"].splitlines()), 1)
         self.assertLess(state["offset"], self.claude.stat().st_size)
         self.cli("run")
         last = self.store.snapshot()
         self.assertEqual(last[".state/pending.jsonl"], "")
-        self.assertEqual(len(read_rows(last, ".state/sources.jsonl")[0]["seen"]), 4)
+        self.assertEqual(len(read_sources(last)[0]["seen"]), 4)
 
     def test_revert_hard_blocks_paraphrase_and_rewritten_transcript(self):
         write_rows(self.claude, claude_rows())
@@ -221,7 +233,7 @@ class PipelineTests(Fixture):
         files = {}
         batch = identifier(NOW)
         operations = [
-            dict(model_op(), type="feedback", scope="topic:demo", direction="Keep reviews concise.",
+            dict(model_op(), type="feedback", scope="topic:demo",
                  how="Lead with the findings when reviewing."),
             dict(model_op(), type="reference", name="Review handbook", description="When looking up examples"),
         ]
@@ -242,8 +254,8 @@ class PipelineTests(Fixture):
             self.assertEqual(body, expected)
         self.assertEqual(files["MEMORY.md"], "# Global memory\n\n"
                          "- [Review handbook](global/review-handbook.md) — When looking up examples\n"
-                         "- [demo](projects/demo/MEMORY.md) — Keep reviews concise.\n")
-        self.assertEqual(files["projects/demo/MEMORY.md"], "# demo\n\nKeep reviews concise.\n\n"
+                         "- [demo](projects/demo/MEMORY.md) — demo 相关决定与事实\n")
+        self.assertEqual(files["projects/demo/MEMORY.md"], "# demo\n\ndemo 相关决定与事实\n\n"
                          "- [Review format](review-format.md) — When reviewing code\n")
         result = self.cli("find", "review").stdout
         self.assertIn(project_entry, result)
@@ -346,9 +358,7 @@ else:
     native = {Path(name).name: body for name, body in data["contexts"]["demo"]["native"].items()}
     assert set(native) == {"MEMORY.md", "z-nebula.md"} | {f"observatory-{i}.md" for i in range(4)}, native
     assert native["MEMORY.md"] == "Directory\n" + "x" * 1790
-    print(json.dumps({"operations": [{"op": "skip", "reason": "already known"}],
-                      "candidate_dispositions": [{"id": c["candidate_id"], "disposition": "skip", "operation": 0}
-                                                 for c in data["candidates"]]}))
+    print(json.dumps({"operations": [{"op": "skip", "reason": "already known"}]}))
 """)
         result = self.cli("run")
         summary = json.loads(result.stdout.splitlines()[-1].removeprefix("summary "))
@@ -380,8 +390,8 @@ else:
                 original = applied_path.read_text()
                 current_note = self.cli("note","Another note.").stdout.strip()
                 files, batch, _ = self.batch([current_note])
-                files[".state/sources.jsonl"] = dump({"source":"claude","id":"new","path":"fixture",
-                                                       "offset":len(before)})+"\n"
+                set_state(files, {"claude:new": {"source": "claude", "id": "new", "path": "fixture",
+                                                "offset": len(before)}}, {}, {})
                 def checkpoint(current):
                     if stage == current:
                         raise RuntimeError(stage)
