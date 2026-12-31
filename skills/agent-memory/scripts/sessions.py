@@ -8,11 +8,11 @@ from pathlib import Path
 import re
 import shlex
 
-from common import MARKER, dump, load_sibling
+from common import MARKER, dump, shared_sessions
 from filter import scrub
 
 
-AGY = load_sibling("agy_log")
+RETRO_SKILLS = tuple(f"{name}-retro" for name in ("agent", "bot", "weekly"))
 RETRO = re.compile(r"^(?:/(?:agent|bot|weekly)-retro(?=\s|$)|<command-name>/?(?:agent|bot|weekly)-retro</command-name>)")
 RETRO_TOOL = re.compile(r"(?:^|/)(?:(?:agent|weekly)-retro/scripts/(?:scan|replay)\.py|bot-retro/scripts/scan\.py)$")
 CODEX_EXEC_WRAPPER = re.compile(
@@ -117,7 +117,7 @@ def text(content):
 
 
 def user_kind(raw, prefixes):
-    value = AGY.user_text(raw)
+    value = shared_sessions.agy_user_text(raw)
     if value.splitlines()[:1] == [MARKER]:
         return "memory"
     if value.startswith((BOT_PREFIX, *prefixes)):
@@ -221,7 +221,7 @@ def events(source, data):
                 return ("retro-tool" if any((b.get("name") == "Bash"
                                              and retro_command((b.get("input") or {}).get("command")))
                                             or (b.get("name") == "Skill" and (b.get("input") or {}).get("skill")
-                                                in ("agent-retro", "bot-retro", "weekly-retro"))
+                                                in RETRO_SKILLS)
                                             for b in calls) else "tool"), ""
             return "answer", text(content)
         return "", ""
@@ -336,7 +336,7 @@ def read_session(session, previous, prefixes):
                     if (source != "codex" or not modern) and answer is not None:
                         finish()
                         pending_users.clear()
-                    clean = scrub(AGY.user_text(body))
+                    clean = scrub(shared_sessions.agy_user_text(body))
                     when = timestamp(data.get("timestamp") or data.get("created_at"))
                     event_id = data.get("uuid") or data.get("id")
                     if not event_id and source == "codex" and isinstance(data.get("payload"), dict):

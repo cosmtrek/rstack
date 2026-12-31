@@ -17,12 +17,16 @@ jobs:
         run: python3 -B scripts/check_docs_i18n.py
       - name: Check public content
         run: bash scripts/check_public.sh --all
+      - name: Test shared library
+        run: python3 -IB -m unittest discover -s lib/tests
       - name: Test agent-lead
         run: python3 -IB -m unittest discover -s skills/agent-lead/tests
       - name: Test agent-memory
         run: |
           mkdir -p "$RUNNER_TEMP/rstack-test"
           TMPDIR="$RUNNER_TEMP/rstack-test" python3 -IB -m unittest discover -s skills/agent-memory/tests
+      - name: Test agent-retro
+        run: python3 -IB -m unittest discover -s skills/agent-retro/tests
       - name: Check Bash syntax
         run: |
           bash -n install.sh

@@ -8,51 +8,37 @@
 输出可能含原始用户消息、模型回复和命令。TAIL / TW / AFTER 可调整截取长度。
 """
 import datetime as dt
-import importlib.util
 import json
 import os
 import re
 import sys
 from pathlib import Path
 
-CLAUDE = Path(os.environ.get('CLAUDE_CONFIG_DIR') or '~/.claude').expanduser()
-CODEX = Path(os.environ.get('CODEX_HOME') or '~/.codex').expanduser()
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from lib.rstack_shared import paths, sessions
+
 TW = int(os.environ.get('TW', '110'))
 TAIL = int(os.environ.get('TAIL', '900'))
 AFTER = int(os.environ.get('AFTER', '0'))
 
 
-def _load(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.realpath(__file__)), name + '.py'))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def agy_brains():
     """和 scan.py 一样读私有配置里的 agy_brain_dirs；配置读不了就只用默认目录和 AGY_BRAIN_DIRS。"""
-    agy, paths = _load('agy_log'), _load('rstack_paths')
-    cfg_path = os.path.expanduser(os.environ.get('AGENT_RETRO_CONFIG') or os.path.join(paths.CONFIG_DIR, 'agent-retro.json'))
-    try:
-        with open(cfg_path, encoding='utf-8') as f:
-            cfg = json.load(f)
-    except (OSError, UnicodeError, ValueError):
-        cfg = {}
-    extra = agy.config_dirs(cfg if isinstance(cfg, dict) else {}) or []
-    return agy, agy.brain_dirs(extra)
+    cfg_path = Path(os.environ.get('AGENT_RETRO_CONFIG') or paths.config_dir() / 'agent-retro.json').expanduser()
+    extra = sessions.agy_config_dirs(paths.load_json_config(cfg_path)) or []
+    return sessions.agy_brain_dirs(extra, include_t3=True)
 
 
 def load_agy(key):
-    agy, brains = agy_brains()
     found = {}
-    for brain in brains:
-        for cid, path in agy.conversations(brain):
+    for brain in agy_brains():
+        for cid, path in sessions.agy_conversations(brain):
             if cid.startswith(key):
                 found.setdefault(os.path.realpath(path), path)
     if len(found) != 1:
         raise ValueError(f'找不到唯一会话：ag:{key}（匹配 {len(found)} 个）')
     events, calls = [], {}  # calls：tool_call 参数对象 → 事件下标，用来把报错接到配对的调用上
-    for kind, x, a, b in agy.steps(next(iter(found.values()))):
+    for kind, x, a, b in sessions.agy_steps(next(iter(found.values()))):
         if x is None:
             continue
         if kind == 'call':
@@ -63,9 +49,9 @@ def load_agy(key):
         elif kind == 'text':
             events.append((when, 'assistant', 'text', a))
         elif kind == 'call':
-            detail = agy.command(a, b) or agy.file_path(b) or b.get('query') or b.get('ToolName') or b
+            detail = sessions.agy_command(a, b) or sessions.agy_file_path(b) or b.get('query') or b.get('ToolName') or b
             events.append((when, 'assistant', 'tool', f'{a} {str(detail)[:TW]}'))
-        elif kind == 'result' and (err := agy.result_error(a, b)) is not None:
+        elif kind == 'result' and (err := sessions.agy_result_error(a, b)) is not None:
             # 报错接在配对的那次调用后面，不另算一次工具
             j = calls.get(id((b or {}).get('args')))
             if j is None:
@@ -92,22 +78,25 @@ def load(sid):
     if source == 'ag':
         return load_agy(key)
     if source == 'cl':
-        paths = sorted((CLAUDE / 'projects').glob(f'*/{key}*.jsonl'))
+        matches = [path for path in sessions.discover_claude() if path.stem.startswith(key)]
     elif source == 'cx':
-        paths = sorted(p for p in (CODEX / 'sessions').rglob('*.jsonl') if p.name[-18:-6] == key)
+        matches = [path for path, _ in sessions.discover_codex(include_archived=True) if path.name[-18:-6] == key]
     else:
         raise ValueError(f'未知会话类型：{source}')
-    if len(paths) != 1:
-        raise ValueError(f'找不到唯一会话：{sid}（匹配 {len(paths)} 个）')
+    if len(matches) != 1:
+        raise ValueError(f'找不到唯一会话：{sid}（匹配 {len(matches)} 个）')
 
     events = []
-    with paths[0].open(encoding='utf-8', errors='replace') as f:
+    with matches[0].open(encoding='utf-8', errors='replace') as f:
         for line in f:
             try:
                 d = json.loads(line)
-                when = dt.datetime.fromisoformat(d['timestamp'].replace('Z', '+00:00')).astimezone()
-            except (KeyError, TypeError, ValueError):
+            except ValueError:
                 continue
+            stamp = sessions.parse_iso_ts(d.get('timestamp')) if isinstance(d, dict) else None
+            if stamp is None:
+                continue
+            when = dt.datetime.fromtimestamp(stamp).astimezone()
             if source == 'cx':
                 if d.get('type') != 'response_item':
                     continue

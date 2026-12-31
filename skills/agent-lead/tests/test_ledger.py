@@ -26,6 +26,7 @@ os.environ["RSTACK_HOME"] = _SANDBOX.name
 
 import ledger  # noqa: E402
 import timing  # noqa: E402
+import analytics  # noqa: E402
 
 assert ledger.LEDGER.startswith(_SANDBOX.name), ledger.LEDGER
 
@@ -61,6 +62,26 @@ def note_args(run, verdict="pass", cause=None, gap=None):
 
 
 class LedgerWrites(Home):
+    def test_runtime_cli_works_with_only_ledger_file(self):
+        standalone = self.home / "ledger.py"
+        shutil.copyfile(SCRIPTS / "ledger.py", standalone)
+        run = self.run_dir("20261201-100000-codex-build", task="build", stage="施工")
+        args_by_command = [
+            ["auto", str(run)],
+            ["note", str(run), "--verdict", "pass", "--level", "中", "--task", "build", "--comment", "ok"],
+            ["scored", str(run), "--strict"],
+            ["note-cmd", str(run)],
+            ["list", "--last", "1"],
+        ]
+        for args in args_by_command:
+            with self.subTest(command=args[0]):
+                result = subprocess.run(
+                    [sys.executable, "-IB", str(standalone), *args],
+                    env=dict(os.environ, RSTACK_HOME=str(self.home)), capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["verdict"], "pass")
+
     def test_auto_during_note_is_not_lost(self):
         a = self.run_dir("20261201-100000-a", task="20261201-a", stage="侦察")
         b = self.run_dir("20261201-110000-b", task="20261201-b", stage="侦察")
@@ -357,14 +378,61 @@ class TimingFanout(Home):
         path.parent.mkdir(parents=True)
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
-    def analyze(self, until=float("inf")):
+    def analyze(self, until=float("inf"), retro_cuts=None):
         brain = self.home / "brain"
         with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.home), CODEX_HOME=str(self.home),
-                        GEMINI_HOME=str(self.home), AGY_BRAIN_DIRS=str(brain)), \
-                patch.object(timing.ledger, "RUNS", str(self.runs)), \
-                patch.object(timing.ledger, "LEDGER", str(self.state / "records.jsonl")), \
-                patch.object(timing.ledger, "configured_agy_brains", return_value=[]):
-            return timing.analyze(0, until)
+                        GEMINI_HOME=str(self.home), AGY_BRAIN_DIRS=str(brain), T3_USERDATA=str(self.home)), \
+                patch.object(analytics, "configured_agy_brains", return_value=[]):
+            return timing.analyze(0, until, retro_cuts)
+
+    def test_closed_window_ignores_rework_starting_at_cutoff(self):
+        start = datetime(2026, 12, 2, 10)
+        until = datetime(2026, 12, 8).timestamp()
+        first = rec("20261202-100000-codex-build", "build", date="2026-12-02", exit=0, secs=60)
+        startup = rec("20261202-100010-codex-build-r2", "build", verdict=None, exit=127,
+                      exit_type="startup_failure")
+        rework = rec("20261208-000000-codex-build-r3", "build", verdict="fail", cause="brief", hand_fixed=True)
+        self.write_transcript(self.home / "projects/example/main.jsonl", [
+            dict(type="assistant", timestamp=start.isoformat(), message=dict(content=[
+                dict(type="tool_use", name="Bash", input={"command": "dispatch.sh . brief.md 代码 build"}),
+            ])),
+        ])
+        # Completion order can put the startup failure ahead of the first round.
+        for rows in ([first], [startup, first]):
+            with self.subTest(rounds=len(rows)):
+                ledger.save(rows)
+                before = self.analyze(until)["dispatches"]
+                self.assertEqual([(row["rounds"], row["onepass"], row["final"], row["hand"]) for row in before],
+                                 [(len(rows), len(rows) == 1, True, False)])
+                ledger.save([*rows, rework])
+                self.assertEqual(self.analyze(until)["dispatches"], before)
+                self.assertFalse(self.analyze()["dispatches"][0]["final"])
+
+    def test_agy_unknown_depth_honors_session_cut_for_timing_and_tokens(self):
+        transcript = self.home / "brain/example/.system_generated/logs/transcript_full.jsonl"
+        self.write_transcript(transcript, [
+            dict(type="PLANNER_RESPONSE", step_index=i, created_at=f"2026-12-02T10:00:0{i}Z",
+                 model="example-model", input_tokens=10, output_tokens=2,
+                 tool_calls=[dict(name="delegate_task")])
+            for i in (1, 2)
+        ])
+        since = ledger.parse_since_ts("2026-12-02T10:00:01Z")
+        cut = ledger.parse_since_ts("2026-12-02T10:00:02Z")
+        cuts = {str(transcript): cut}
+        summary = analytics.sessions.AgySummary((), "", None, None)
+        with patch.object(analytics.sessions, "agy_summaries", return_value={"example": summary}), \
+                patch.object(analytics.sessions, "agy_brain_dirs", return_value=[str(self.home / "brain")]), \
+                patch.object(analytics.sessions, "discover_claude", return_value=()), \
+                patch.object(analytics.sessions, "discover_codex", return_value=()):
+            result = timing.analyze(since, float("inf"), retro_cuts=cuts)
+            self.assertEqual(result["sessions_by_host"], {"agy": 1})
+            self.assertEqual(result["fanout"]["all"]["turns"], 1)
+            report = ledger.retro_report(since, float("inf"), retro_cuts=cuts)
+            tokens = report["efficiency"]["tokens"]
+            self.assertEqual((tokens["main_sessions"], tokens["main_in"], tokens["main_out"]), (1, 10, 2))
+            excluded = {str(transcript): since}
+            self.assertEqual(timing.analyze(since, float("inf"), retro_cuts=excluded)["sessions_by_host"], {})
+            self.assertEqual(ledger.main_session_tokens(since, retro_cuts=excluded)["sessions"], 0)
 
     def test_agy_planner_steps_distinguish_fanout_from_single_dispatches(self):
         def call(cmd):

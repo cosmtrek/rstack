@@ -5,19 +5,18 @@ AGENT_RETRO_DIR 默认 $RSTACK_HOME/agent-retro（RSTACK_HOME 默认 ~/.rstack�
 """
 import argparse
 import concurrent.futures
-import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-_spec = importlib.util.spec_from_file_location('rstack_paths', Path(__file__).resolve().parent / 'rstack_paths.py')
-paths = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(paths)
-AGENT_RETRO_DIR = Path(paths.AGENT_RETRO_DIR)
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from lib.rstack_shared import paths
+
 PREFIX = ('这是一道只读回放题。只读取作答所需的材料，禁止修改文件、提交推送、调用写接口或发消息。'
           '可以按全局约定使用已安装的技能。用一段话给出结论和依据。\n\n')
 
@@ -85,7 +84,7 @@ def run(q, out, model, effort):
 def load_questions(parser):
     questions = []
     ids = set()
-    for path in sorted((AGENT_RETRO_DIR / 'replays').glob('*.json')):
+    for path in sorted((paths.retro_dir() / 'replays').glob('*.json')):
         try:
             q = json.loads(path.read_text(encoding='utf-8'))
             if not re.fullmatch(r'[A-Za-z0-9_-]+', q['id']) or q['id'] in ids:

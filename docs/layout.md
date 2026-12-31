@@ -7,6 +7,9 @@ README.md                    Project overview
 LICENSE                      MIT license
 .gitignore                   Private configuration and generated output exclusions
 .github/workflows/check.yml  Documentation, public-content, unit, and syntax checks
+lib/
+  rstack_shared/             Read-only path, session, and tool classification helpers
+  tests/                     Shared library unit tests with synthetic fixtures
 skills/
   agent-lead/
     SKILL.md                 Delegation criteria, cross-harness usage, and boundaries
@@ -14,8 +17,9 @@ skills/
     config.example.json      Private config template for Lead, CLI/model/effort, and cross-family routing
     references/              Brief template, constraints, design review, code review, and reporting
     scripts/dispatch.sh      Assemble dispatches for recon, implementation, design/code review, and independent evaluation; log results
-    scripts/ledger.py        auto / note / stats (including --by-lead) / efficiency (token share) / list
-    scripts/timing.py        Delegation timing and outcomes, nudge threshold replay, missed delegations
+    scripts/ledger.py        Core runtime ledger: auto / note / scored / list (delegates stats & efficiency to analytics.py)
+    scripts/analytics.py     Offline delegation stats, token share, parallelism, and dispatch timing analysis
+    scripts/timing.py        Compatibility wrapper forwarding to analytics.py
     tests/                   Unit tests
   agent-retro/
     SKILL.md                 Eight-step process, including delegation effectiveness and efficiency
@@ -25,13 +29,14 @@ skills/
     scripts/scan.py          Scan sessions and the delegation ledger into metrics, samples, and turns.tsv
     scripts/skill_stats.py   Skill inventory, usage by session, and suggested actions for scan.py
     scripts/turn.py          Inspect the turn before an intervention or missed delegation
-    scripts/agy_log.py       Read-only agy log parser shared by scan.py, turn.py, ledger.py, and timing.py
+    scripts/agy_log.py       Compatibility wrapper forwarding to lib/rstack_shared/sessions.py
     scripts/replay.py        Counterfactual replays and model judging
     scripts/tune_due.py      Check whether the retrospective process is due for evaluation
-    scripts/rstack_paths.py  Private directory conventions and output path guardrails
+    scripts/rstack_paths.py  Compatibility wrapper forwarding to lib/rstack_shared/paths.py
     replays/README.md        Replay format and workflow
     replays/examples/        Example replay tasks
     ledger/                  Ledger and change record templates
+    tests/                   Unit tests with synthetic session fixtures
   agent-memory/
     SKILL.md                 Lookup, verification, correction, and maintenance
     DESIGN.md                Incremental distillation, review, credential filtering, atomic publication

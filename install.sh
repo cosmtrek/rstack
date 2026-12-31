@@ -13,7 +13,7 @@
 # 记忆：rstack-memory 链到 ~/.local/bin；Codex 的 config.toml 会加上 [sandbox_workspace_write] writable_roots = [inbox]（先备份，CODEX_SKILL_DIR="" 时跳过）；
 # agy 的 antigravity-cli/settings.json 会加上 rstack-memory note/find 的命令放行和记忆目录读权限（AGY_SKILL_DIR="" 时跳过）。
 set -euo pipefail
-ROOT=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(python3 -IB -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().parent)' "$0")
 INSTALL_HOOKS=false
 INSTALL_MEMORY_TIMER=false
 for flag in "$@"; do
@@ -28,18 +28,15 @@ unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 # Check private paths and the new memory destinations before the installer writes.
 memory_destinations=("$RH" "$HOME/.local/bin")
 if $INSTALL_MEMORY_TIMER; then memory_destinations+=("$unit_dir"); fi
-python3 -I - "$ROOT" "${memory_destinations[@]}" <<'PY'
-import importlib.util
+python3 -IB - "$ROOT" "${memory_destinations[@]}" <<'PY'
 from pathlib import Path
 import sys
 
-helper = Path(sys.argv[1]) / "skills/agent-retro/scripts/rstack_paths.py"
-spec = importlib.util.spec_from_file_location("rstack_paths", helper)
-paths = importlib.util.module_from_spec(spec)
-sys.dont_write_bytecode = True
-spec.loader.exec_module(paths)
+sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
+from lib.rstack_shared.paths import refuse_repo_out
+
 for destination in sys.argv[2:]:
-    paths.refuse_repo_out(destination, "$RSTACK_HOME 或用户配置目录")
+    refuse_repo_out(destination, "$RSTACK_HOME 或用户配置目录")
 PY
 CLAUDE_DIR=${CLAUDE_SKILL_DIR-"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"}
 CODEX_DIR=${CODEX_SKILL_DIR-"${CODEX_HOME:-$HOME/.codex}/skills"}

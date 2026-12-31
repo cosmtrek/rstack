@@ -17,8 +17,9 @@ sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from collect import (BotSessions, collect, excluded_cwd, has_no_memory_marker, live_repo,
-                     no_memory_status, path, topic_for)
+from collect import (BotSessions, collect, discover, dispatch_ids, excluded_cwd,
+                     has_no_memory_marker, live_repo, no_memory_status, path,
+                     t3_userdata_path, topic_for)
 from common import MARKER, MemoryError, dump
 from filter import scrub
 from pipeline import identifier, repo_context
@@ -666,6 +667,45 @@ class CollectionTests(Fixture):
         self.assertEqual(counts["no-memory"], 1)
         self.assertEqual({s["key"] for s in sessions}, {"claude:real-session"})
         self.assertNotIn("claude:eval-session", next_pending)
+
+    def test_agy_discovery_uses_configured_t3_and_legacy_summaries(self):
+        userdata = self.root / "configured-t3"
+        brain = userdata / "providers/antigravity/profile/antigravity-acp/brain"
+        cwd = self.root / "workspace"
+        for sid in ("root", "unknown", "missing"):
+            write_rows(brain / sid / ".system_generated/logs/transcript.jsonl", [
+                {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Prefer concise answers."},
+                {"type": "PLANNER_RESPONSE", "status": "DONE", "content": "Understood."},
+            ])
+        with closing(sqlite3.connect(brain.parent / "conversation_summaries.db")) as db, db:
+            db.execute("CREATE TABLE conversation_summaries (conversation_id, workspace_uris, nesting_depth)")
+            db.executemany("INSERT INTO conversation_summaries VALUES (?, ?, ?)", [
+                ("root", dump(["file://host", cwd.as_uri()]), 0),
+                ("unknown", "[]", None),
+            ])
+        other = self.root / "environment-t3"
+        write_rows(other / "providers/antigravity/profile/antigravity-acp/brain/other/"
+                   ".system_generated/logs/transcript.jsonl", [])
+        config = {**self.config, "t3_userdata": str(userdata)}
+        with patch.dict(os.environ, {**self.env, "T3_USERDATA": str(other)}):
+            t3_path, configured = t3_userdata_path(config)
+            sessions = {session.id: session for session in discover(config, t3_path)}
+        self.assertTrue(configured)
+        self.assertEqual(set(sessions), {"root", "unknown", "missing"})
+        self.assertEqual((sessions["root"].cwd, sessions["root"].depth), (str(cwd), 0))
+        for sid in ("unknown", "missing"):
+            self.assertEqual(read_session(sessions[sid], {}, ())[1], "agy-unknown")
+
+    def test_dispatch_ids_require_claude_provenance_across_roots(self):
+        first = self.root / "dispatch-one"
+        second = self.root / "dispatch-two"
+        write_rows(first / "run-with-meta" / "events.jsonl", [{"session_id": "from-meta"}])
+        (first / "run-with-meta" / "meta").write_text("backend=claude\n")
+        write_rows(second / "run-claude-fallback" / "events.jsonl", [{"session_id": "from-name"}])
+        write_rows(second / "run-codex" / "events.jsonl", [{"session_id": "without-claude-provenance"}])
+        self.assertEqual(dispatch_ids([first, second]), {
+            ("claude", "from-meta"), ("claude", "from-name"),
+        })
 
     def test_t3_bot_provider_mapping_ignores_non_native_providers(self):
         def make_t3(name, threads, provider_rows):

@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from collect import (BOT_WORKSPACES, BotSessions, collect, dispatch_ids, excluded_cwd, live_repo,
                      no_memory_status, path, t3_userdata_path, topic_for)
-from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path
+from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path, shared_paths
 from filter import clean, scrub
 from publish import (PENDING_CANDIDATES, REVIEW_STATE, TYPES, apply_operations, append_report, entry_items,
                      entry_project, initial_state, migrate_aliases, read_rows, repo_head, scope_project, set_state,
@@ -69,17 +69,7 @@ def read_rules(filename, limit):
 
 def latest_model():
     codex = path(os.environ.get("CODEX_HOME") or "~/.codex")
-    try:
-        data = json.loads((codex / "models_cache.json").read_text())
-        pattern = re.compile(r"gpt-(\d+(?:\.\d+)*)-sol")
-        available = [(tuple(map(int, m[1].split("."))), item["slug"])
-                     for item in data.get("models", []) if item.get("visibility", "list") == "list"
-                     and (m := pattern.fullmatch(item.get("slug", "")))]
-        if available:
-            return max(available)[1]
-    except (OSError, ValueError, TypeError):
-        pass
-    return ""
+    return shared_paths.latest_codex_model("sol", codex)
 
 
 MODEL_INPUT_BYTES = 120000

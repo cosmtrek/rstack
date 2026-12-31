@@ -9,11 +9,11 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
-from common import MemoryError, inspect_git
+from common import MemoryError, inspect_git, shared_paths, shared_sessions
 from filter import clean, scrub
-from sessions import AGY, Session, read_session
+from sessions import Session, read_session
 
 
 # Bot workspaces in any T3 home, including dev and test homes the bot database lookup does not cover.
@@ -23,9 +23,7 @@ PROVIDERS = {"claudeAgent": "claude", "codex": "codex", "antigravity": "agy"}
 
 
 def t3_userdata_path(config):
-    t3_override = config.get("t3_userdata") or os.environ.get("T3_USERDATA")
-    t3_path = path(t3_override or str(path(os.environ.get("T3CODE_HOME") or "~/.t3") / "userdata"))
-    return t3_path, bool(t3_override)
+    return shared_paths.t3_userdata_dir(config.get("t3_userdata"))
 
 
 def path(value):
@@ -36,35 +34,8 @@ def path(value):
         return Path(os.path.normpath(str(expanded)))
 
 
-def readonly(db, suffix=""):
-    return closing(sqlite3.connect(db.as_uri() + "?mode=ro" + suffix, uri=True, timeout=2))
-
-
-def agy_meta(brain):
-    db = Path(brain).parent / "conversation_summaries.db"
-    rows = []
-    for suffix in ("", "&immutable=1"):
-        if suffix and db.with_name(db.name + "-wal").exists():
-            break
-        try:
-            with readonly(db, suffix) as connection:
-                rows = connection.execute(
-                    "SELECT conversation_id, workspace_uris, nesting_depth, parent_conversation_id "
-                    "FROM conversation_summaries"
-                ).fetchall()
-            break
-        except sqlite3.Error:
-            continue
-    result = {}
-    for sid, serialized, depth, _parent in rows:
-        try:
-            uris = json.loads(serialized or "[]")
-            cwd = next((unquote(urlsplit(u).path) for u in uris
-                        if isinstance(u, str) and u.startswith("file:/")), "")
-        except (TypeError, ValueError):
-            cwd = ""
-        result[sid] = cwd, depth
-    return result
+def readonly(db):
+    return closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2))
 
 
 def discover(config, t3_path):
@@ -79,11 +50,12 @@ def discover(config, t3_path):
             yield Session("codex", file)
     provider_brains = t3_path.glob("providers/antigravity/*/antigravity-acp/brain")
     extra = [*config.get("agy_brain_dirs", ()), *(str(directory) for directory in provider_brains)]
-    for brain in AGY.brain_dirs(extra):
-        metadata = agy_meta(brain)
-        for sid, file in AGY.conversations(brain):
-            cwd, depth = metadata.get(sid, ("", None))
-            yield Session("agy", Path(file), sid, cwd, depth)
+    for brain in shared_sessions.agy_brain_dirs(extra, include_t3=False):
+        metadata = shared_sessions.agy_summaries(brain)
+        for sid, file in shared_sessions.agy_conversations(brain):
+            summary = metadata.get(sid)
+            yield Session("agy", Path(file), sid, summary.cwd if summary else "",
+                          summary.depth if summary else None)
 
 
 def dispatch_ids(roots):

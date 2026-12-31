@@ -9,6 +9,8 @@
   ```bash
   python3 -B scripts/check_docs_i18n.py
   bash scripts/check_public.sh --all
+  python3 -IB -m unittest discover -s lib/tests
   python3 -IB -m unittest discover -s skills/agent-lead/tests
   python3 -IB -m unittest discover -s skills/agent-memory/tests
+  python3 -IB -m unittest discover -s skills/agent-retro/tests
   ```

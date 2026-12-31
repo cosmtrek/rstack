@@ -1,15 +1,18 @@
 """Shared paths, private I/O, and repository inspection."""
-import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from lib.rstack_shared import paths as shared_paths, sessions as shared_sessions
 
 
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
-RETRO = SKILL.parent / "agent-retro" / "scripts"
 MARKER = "[RSTACK AGENT MEMORY INTERNAL v1]"
 
 
@@ -17,17 +20,10 @@ class MemoryError(Exception):
     """An error whose message is safe to display."""
 
 
-def load_sibling(name):
-    spec = importlib.util.spec_from_file_location(name, RETRO / (name + ".py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def private_path(home, path):
     resolved = path.resolve()
     try:
-        load_sibling("rstack_paths").refuse_repo_out(resolved, "$RSTACK_HOME/memory")
+        shared_paths.refuse_repo_out(resolved, "$RSTACK_HOME/memory")
     except SystemExit:
         raise MemoryError("拒绝写入：记忆输出目录在 rstack 仓库内") from None
     if resolved != home and home not in resolved.parents:

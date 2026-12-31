@@ -268,6 +268,8 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual((kind, args), ("结论", [".", "brief.md", "结论", "investigate"]))
 
     def test_native_and_shell_dispatches_clear_missed_heavy(self):
+        import analytics
+
         dispatches = [
             (name, {}) for name in ("mcp_t3-code_delegate_task", "mcp__t3-code__delegate_task", "delegate_task")
         ] + [("Bash", {"command": "env STAGE=侦察 bash dispatch.sh dir brief 结论 label"})]
@@ -279,9 +281,9 @@ class DispatchTests(unittest.TestCase):
                 ev = [(i, tool, {}, i, "model") for i, tool in enumerate(tools)]
                 ev.append((len(ev), name, inp, len(ev), "model"))
                 with (
-                    patch.object(timing.nudge, "THRESHOLD", 25),
-                    patch.object(timing, "load_records", return_value=([], {})),
-                    patch.object(timing, "iter_main_sessions", return_value=[("src", "claude", "model", "", ev)]),
+                    patch.dict(os.environ, NUDGE_THRESHOLD="25"),
+                    patch.object(analytics, "load_records", return_value=([], {})),
+                    patch.object(analytics, "iter_main_sessions", return_value=[("src", "claude", "model", "", ev)]),
                 ):
                     result = timing.analyze(0)
                 self.assertEqual(result["dispatched_sessions"], 1)
@@ -305,6 +307,8 @@ class NudgeTests(unittest.TestCase):
         return self.invoke({"conversationId": "agy", "hookEventName": "PreInvocation"})
 
     def test_both_hosts_and_offline_simulation_nudge_once_per_streak(self):
+        import analytics
+
         self.addCleanup(os.umask, os.umask(0o077))
         with tempfile.TemporaryDirectory() as state, patch.object(nudge, "STATE", state), \
                 patch.dict(os.environ, {"RSTACK_DISPATCHED": "0"}), patch.object(nudge, "THRESHOLD", 25):
@@ -334,9 +338,9 @@ class NudgeTests(unittest.TestCase):
                             self.assertEqual(claude, {})
                             self.assertEqual(agy, {})
             ev = [(i, name, {}, i, "model") for i, name in enumerate(events)]
-            with patch.object(timing.nudge, "THRESHOLD", 25), \
-                    patch.object(timing, "load_records", return_value=([], {})), \
-                    patch.object(timing, "iter_main_sessions", return_value=[("src", "claude", "model", "", ev)]):
+            with patch.dict(os.environ, NUDGE_THRESHOLD="25"), \
+                    patch.object(analytics, "load_records", return_value=([], {})), \
+                    patch.object(analytics, "iter_main_sessions", return_value=[("src", "claude", "model", "", ev)]):
                 self.assertEqual(timing.analyze(0)["nudges"]["total"], 3)
 
     def test_legacy_state_does_not_repeat_a_nudge(self):

@@ -7,6 +7,9 @@ README.md                    项目介绍
 LICENSE                      MIT 许可证
 .gitignore                   忽略私有配置和生成产物
 .github/workflows/check.yml  文档、脱敏、单元测试及语法检查
+lib/
+  rstack_shared/             路径护栏、会话发现与解析、工具分类的共享只读模块
+  tests/                     使用合成数据的共享库单元测试
 skills/
   agent-lead/
     SKILL.md                 判断依据、跨宿主用法和边界
@@ -14,8 +17,9 @@ skills/
     config.example.json      私有配置示例（lead 参考项、各环节 cli/model/effort、异构切换）
     references/              契约模板、固定约束信封、方案评审、审查、汇报格式
     scripts/dispatch.sh      派发侦察、施工、方案评审、代码审查和独立评估，并自动记账
-    scripts/ledger.py        台账：auto / note / stats（含 --by-lead）/ efficiency（三端主会话 token 占比）/ list
-    scripts/timing.py        三端主会话派发时机与结果、委派提醒阈值回放、长读漏派检测
+    scripts/ledger.py        核心运行台账：auto / note / scored / list（stats / efficiency 委托 analytics.py）
+    scripts/analytics.py     离线委派统计、三端 token 占比、并发度与派发时机分析
+    scripts/timing.py        兼容转发入口（委托 analytics.py）
     tests/                   单元测试
   agent-retro/
     SKILL.md                 八步流程（含委派效果与效率盘点）
@@ -25,13 +29,14 @@ skills/
     scripts/scan.py          扫描三端会话与委派台账，产出指标、样本、turns.tsv
     scripts/skill_stats.py   技能盘点：清单、按会话的触发统计、处理建议候选（scan.py 调用）
     scripts/turn.py          看一次介入或漏派会话之前那一回合的轨迹
-    scripts/agy_log.py       agy 会话记录的只读解析（scan.py / turn.py / ledger.py / timing.py 共用）
+    scripts/agy_log.py       兼容转发入口（委托 lib/rstack_shared/sessions.py）
     scripts/replay.py        反事实重放 + 模型裁判
     scripts/tune_due.py      判断这期要不要评估复盘本身
-    scripts/rstack_paths.py  私有目录约定、输出目录不进仓库的护栏
+    scripts/rstack_paths.py  兼容转发入口（委托 lib/rstack_shared/paths.py）
     replays/README.md        回放格式与流程
     replays/examples/        回放题格式示例
     ledger/                  改动台账、调整记录模板
+    tests/                   使用合成会话数据的单元测试
   agent-memory/
     SKILL.md                 记忆查询、分级核验、纠错回流及维护
     DESIGN.md                增量提炼、存量复核、凭证过滤及事务发布
