@@ -22,7 +22,7 @@ paths = _load('rstack_paths'); agy = _load('agy_log'); sk = _load('skill_stats')
 lead_ledger = _load('lead_ledger', ('..', '..', 'agent-lead', 'scripts', 'ledger.py'))
 lead_timing = _load('lead_timing', ('..', '..', 'agent-lead', 'scripts', 'timing.py'))
 
-METRICS_VERSION = 11
+METRICS_VERSION = 12
 # v2: 按记录时间戳筛选、覆盖统计；v3: 用户消息分推进/介入，读 hook 命中日志
 # v4: 默认排除复盘会话；介入正则只做预标注，另出 turns.tsv 供人工判读；新增空确认、技能使用、
 #     help 会话是否加载过速查技能、报错细分、每千次工具调用比率；Codex 拦截只认明确的拒绝文本；样本按会话轮流取
@@ -38,6 +38,7 @@ METRICS_VERSION = 11
 #     执行摩擦与环境失败、三端主会话与派发 token 外移比例，以及累计只读 ≥60 且未派发的疑似漏派主会话
 # v10: 修正 flows.help 误把 df/free/ls -h 计为 --help 的口径；排除跨线程转发前缀的介入误报；过滤 Codex 未启用远程插件缓存候选
 # v11: 新增侦察与施工并行度、疑似错失并行线索及主会话同回合扇出指标
+# v12: 收紧 SELF_CORR 与 USER_CORR 误报（排除报告正文中的「收回/自我更正」与用户自纠/宽泛「只需要」）；skill_stats 跳过 scratch/tmp 临时仓
 AGENT_RETRO_DIR = paths.AGENT_RETRO_DIR
 
 def load_config():
@@ -55,6 +56,7 @@ def load_config():
 CFG = load_config()
 AGY_EXTRA = agy.config_dirs(CFG)
 if AGY_EXTRA is None: sys.exit('扫描配置 agy_brain_dirs 无效：应为路径字符串或字符串列表')
+if sk.exclude_repo_globs(CFG) is None: sys.exit('扫描配置 exclude_skill_repo_globs 无效：应为路径通配符字符串或字符串列表')
 
 def extend(builtin, key, full=False):
     """内置正则 + 配置里补充的说法（字符串或字符串列表，按「或」合并）。full=True 时补充项要整句匹配。"""
@@ -69,9 +71,9 @@ def extend(builtin, key, full=False):
     tail = '|'.join(f'(?:^(?:{x})$)' if full else f'(?:{x})' for x in extra)
     return re.compile(f'(?:{builtin})|{tail}')
 
-SELF_CORR = re.compile(r'[^。\n]*(更正|我说错|说错了|看反|是我看错|收回|我上一条|我上次说|之前说的不对|不是我之前说的|我前面说过)[^。\n]*')
-USER_CORR = extend(r'(不对|不是这样|错了|看错|搞错|说错|看反|没理解|没太理解|不要写|不用写|别再|只想看|只解决|先停|停掉|不是我要的'
-                       r'|为啥不是|为什么不是|不用找|不用管|不要用|应该是.{0,30}吧|你直接改|直接改|写死|需要你修复|不行么|只需要|按照规范|不要干预|不要限制|尽量简短|等部署好|给个结论)', 'user_corr')
+SELF_CORR = re.compile(r'[^。\n]*(更正一下|(?<!自)我更正|我(?:之前|刚才|上面)?(?:说错|看错|看反|弄错)|(?:是我|刚才)(?:说错|看错)|我看反了?|收回(?:我|刚才|上面|之前)|我上一条|我上次说|之前说的不对|不是我之前说的|我前面说过)[^。\n]*')
+USER_CORR = extend(r'(不对|不是这样|(?<!说)错了|看错|搞错|写错|弄错|(?:你|上面|刚才)说错|看反|没理解|没太理解|不要写|不用写|别再|只想看|只解决|先停|停掉|不是我要的'
+                       r'|为啥不是|为什么不是|不用找|不用管|不要用|应该是.{0,30}吧|你直接改|直接改|写死|需要你修复|不行么|你只需要|按照规范|不要干预|不要限制|尽量简短|等部署好|给个结论)', 'user_corr')
 USER_OBS = extend(r'(卡在哪|为啥这么慢|为什么这么慢|怎么这么慢|现在什么情况|现在是什么情况|在跑.{0,6}么|还在跑|跑完了?么|推送了么|怎么还没'
                       r'|进展现在是啥|是不是结束了|有啥异常么|改了么|是不是.{0,8}过期|这个是改哪个|进展怎么样|进度怎么样)', 'user_obs')
 # 空确认：agent 停下来问、用户只回一句同意，没有新信息。多了说明 agent 在不必要的地方停

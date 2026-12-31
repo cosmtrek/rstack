@@ -28,7 +28,7 @@ Tell the user the phase, backend model, and ETA in one line. Reassess delegation
 
 ## Contract
 
-Keep the brief short and verify facts before making them binding. Dispatch supplies the snapshot, constraints, and reporting format.
+Keep the brief short and verify facts before making them binding. Copy exact symbol names, event/RPC names, icon/registry keys, and numeric metrics verbatim from recon evidence or verified code search — never paraphrase them from memory; when fanning out parallel implementation tracks, lock shared-package contracts before dispatching downstream slices. Dispatch supplies the snapshot, constraints, and reporting format.
 
 - **Hard invariants** cover business rules, interface contracts, settled trade-offs, and acceptance commands. Mismatches require a stop. Include real smoke tests for external dependencies.
 - **Behavioral scope** defines behavior and known starting points. Other entry points and wiring, generated files, cross-client changes, and matching validation are in scope by default. State only actual exclusions.

@@ -10,9 +10,10 @@ scan.py 按文件路径加载本模块（`python3 -I` 下同目录模块不在 s
 - 历史 = `$AGENT_RETRO_DIR/metrics.jsonl` 里往期的 `skills.used`（旧版只有 `skill_usage`，出现过就算用过）。
 候选只是提示，进确认表前要看描述、正文和会话原文。仓库级技能只提建议。
 """
-import collections, datetime as dt, glob, itertools, json, os, re
+import collections, datetime as dt, fnmatch, glob, itertools, json, os, re
 
 ALIASES = {'weekly-retro': 'agent-retro', 'claude-lead': 'agent-lead'}  # 改名前后合并；环境里的其它改名写配置 skill_aliases
+DEFAULT_EXCLUDE_REPO_GLOBS = ('*/scratch/*', '*/tmp/*')  # 默认跳过临时/研究克隆仓；配置 exclude_skill_repo_globs 可覆写（传 [] 可关闭）
 IDLE_DAYS = 28        # 连续这么久没人用、且装了这么久的，列为清除候选
 EXPLICIT_SHARE = 0.8  # 手动占比高：描述没让模型认出来
 MISFIRE_SHARE = 0.3   # 自动加载后马上被纠正的比例高：描述太宽
@@ -49,6 +50,29 @@ def _main_repo(root):
             if m: return m.group(1)
         except OSError: pass
     return root
+
+
+def exclude_repo_globs(cfg):
+    """解析并校验 exclude_skill_repo_globs（缺省用默认列表，显式 [] 关闭）；类型无效时返回 None。"""
+    if 'exclude_skill_repo_globs' not in cfg or cfg['exclude_skill_repo_globs'] is None:
+        return list(DEFAULT_EXCLUDE_REPO_GLOBS)
+    raw = cfg['exclude_skill_repo_globs']
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, list) and all(isinstance(x, str) for x in raw):
+        return list(raw)
+    return None
+
+
+def _is_excluded_repo(root, globs):
+    real = os.path.realpath(root)
+    home = os.path.expanduser('~')
+    tilde = real.replace(home, '~', 1) if real.startswith(home + os.sep) else real
+    for pat in globs:
+        exp = os.path.expanduser(pat)
+        if fnmatch.fnmatch(real, exp) or fnmatch.fnmatch(tilde, pat) or fnmatch.fnmatch(real + '/', exp):
+            return True
+    return False
 
 
 def inventory(cfg, roots):
@@ -106,12 +130,21 @@ def inventory(cfg, roots):
     extra = cfg.get('skill_dirs') or []
     for d in [extra] if isinstance(extra, str) else extra:
         for g in glob.glob(home(d)): scan_dir(g, 'config')
+    globs = exclude_repo_globs(cfg)
+    if globs is None: globs = list(DEFAULT_EXCLUDE_REPO_GLOBS)
+    excluded_names = set()
     for root in roots:
         if os.path.realpath(root) == os.path.realpath(home('~')): continue  # 家目录下的技能目录已按个人技能计过
         repo = _main_repo(root)
+        if _is_excluded_repo(root, globs) or _is_excluded_repo(repo, globs):
+            for sub in ('.claude/skills', '.agents/skills'):
+                for p in glob.glob(os.path.join(glob.escape(os.path.join(root, sub)), '*', 'SKILL.md')):
+                    n = os.path.basename(os.path.dirname(p))
+                    if not n.startswith('.'): excluded_names.add(n)
+            continue
         for sub in ('.claude/skills', '.agents/skills'):
             scan_dir(os.path.join(root, sub), 'repo', 'repo', repo=repo)
-    return inv
+    return inv, excluded_names
 
 
 class SkillStats:
@@ -142,18 +175,21 @@ class SkillStats:
         self.last_user[src] = text.lower()[:2000]
 
     def report(self, cfg, roots, since, until, history):
-        inv = inventory(cfg, roots); now = dt.datetime.now().timestamp()
-        # 路径里取到的是目录名，插件 / 同步技能在清单里带前缀；唯一对应时归过去
+        inv, excluded_names = inventory(cfg, roots); now = dt.datetime.now().timestamp()
+        # 路径里取到的是目录名，插件 / 同步技能在清单里带前缀；唯一对应时归过去（但被排除临时仓的同名技能不回退归入插件）
         by_short = collections.defaultdict(list)
         for n in inv: by_short[n.split(':')[-1]].append(n)
+        def _resolve(n):
+            if n in inv: return n
+            if n in excluded_names: return n
+            return by_short[n][0] if len(by_short.get(n, [])) == 1 else n
         uses = collections.defaultdict(dict)
         for n, sess in self.uses.items():
-            target = n if n in inv else (by_short[n][0] if len(by_short.get(n, [])) == 1 else n)
+            target = _resolve(n)
             for s, e in sess.items():
                 cur = uses[target].get(s)
                 if cur is None or e['ts'] < cur['ts']: uses[target][s] = {**e, 'how': set(e['how']) | (cur or {}).get('how', set())}
-        self.corrected = collections.Counter({(n if n in inv else (by_short[n][0] if len(by_short.get(n, [])) == 1 else n)): c
-                                              for n, c in self.corrected.items()})
+        self.corrected = collections.Counter({_resolve(n): c for n, c in self.corrected.items()})
 
         last_seen, span_start = {}, since
         for h in history:

@@ -43,7 +43,7 @@ Read the `AGENTS.md` files at the repository root and in <target directory> firs
 
 ## Known Facts
 
-- <Verified facts with sources and relevant project, session, and environment IDs.>
+- <Verified facts with sources and relevant project, session, and environment IDs. Copy exact symbol, event/RPC, icon/registry key names, and numeric metrics verbatim from recon or code search — never paraphrase from memory.>
 - <Recon hypotheses in priority order with reasons. The executor can add or remove them. Omit hypotheses when the user requests independent investigation.>
 - <Access methods and tools already verified.>
 

@@ -3,6 +3,7 @@
   "agy_brain_dirs": ["~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain"],
   "skill_dirs": ["~/my-skills"],
   "skill_aliases": {"old-skill-name": "new-skill-name"},
+  "exclude_skill_repo_globs": ["*/scratch/*"],
   "help_clis": ["gh", "kubectl", "docker", "aws", "mycli"],
   "cheatsheet_skill": "my-cli-cheatsheet",
   "domains": [
