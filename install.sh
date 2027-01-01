@@ -1,26 +1,22 @@
 #!/usr/bin/env bash
-# 把本仓库的技能软链进 Claude Code / Codex / Antigravity（agy）的技能目录，初始化私有目录 $RSTACK_HOME，并（可选）安装 hook。
+# 把本仓库的技能软链进 Claude Code / Codex / Antigravity（agy）的技能目录，初始化私有目录 $RSTACK_HOME。
 # 不覆盖已存在的同名技能：目标已存在就跳过并提示，避免冲掉你正在用的版本。
 #
 #   bash install.sh                # 链接技能 + 初始化 $RSTACK_HOME + 给本仓库装提交前脱敏检查
-#   bash install.sh --hooks        # 同时把 hook 合并进 Antigravity / Codex 的 hooks.json 与 Claude Code 的 settings.json（会先备份）
-#   bash install.sh --hooks --memory-timer  # 同时安装记忆定时单元文件
 #
 # 目录：三个技能（agent-lead、agent-retro、agent-memory）同时装到 Claude（$CLAUDE_SKILL_DIR，默认 ${CLAUDE_CONFIG_DIR:-~/.claude}/skills）、
 # Codex（$CODEX_SKILL_DIR，默认 ${CODEX_HOME:-~/.codex}/skills）和 agy（$AGY_SKILL_DIR，默认 ${GEMINI_HOME:-~/.gemini}/config/skills）。
 # 把某个变量设为空字符串就跳过那一边。
-# 私有目录：$RSTACK_HOME（默认 ~/.rstack）下的 config/、agent-retro/、state/delegate/、state/hooks/、memory/inbox/，权限 700。
+# 私有目录：$RSTACK_HOME（默认 ~/.rstack）下的 config/、agent-retro/、state/delegate/、memory/inbox/，权限 700。
 # 记忆：rstack-memory 链到 ~/.local/bin；Codex 的 config.toml 会加上 [sandbox_workspace_write] writable_roots = [inbox]（先备份，CODEX_SKILL_DIR="" 时跳过）；
-# agy 的 antigravity-cli/settings.json 会加上 rstack-memory note/find/report 的命令放行和记忆目录读权限（AGY_SKILL_DIR="" 时跳过）。
+# agy 的 antigravity-cli/settings.json 会加上 rstack-memory note/find 的命令放行和记忆目录读权限（AGY_SKILL_DIR="" 时跳过）。
 set -euo pipefail
 ROOT=$(python3 -IB -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().parent)' "$0")
-INSTALL_HOOKS=false
 INSTALL_MEMORY_TIMER=false
 for flag in "$@"; do
   case $flag in
-    --hooks) INSTALL_HOOKS=true ;;
     --memory-timer) INSTALL_MEMORY_TIMER=true ;;
-    *) echo "用法：bash install.sh [--hooks] [--memory-timer]" >&2; exit 2 ;;
+    *) echo "用法：bash install.sh [--memory-timer]" >&2; exit 2 ;;
   esac
 done
 RH=${RSTACK_HOME:-$HOME/.rstack}
@@ -71,10 +67,10 @@ for name in $RETIRED; do
 done
 
 # 私有覆盖层：环境相关的配置、复盘产物、运行日志都放这里，不进仓库。
-for d in "$RH" "$RH/config" "$RH/agent-retro" "$RH/state" "$RH/state/delegate" "$RH/state/hooks"; do
+for d in "$RH" "$RH/config" "$RH/agent-retro" "$RH/state" "$RH/state/delegate"; do
   mkdir -p "$d"; chmod 700 "$d"
 done
-echo "私有目录：$RH（config/ agent-retro/ state/delegate/ state/hooks/，权限 700）"
+echo "私有目录：$RH（config/ agent-retro/ state/delegate/，权限 700）"
 
 mkdir -p "$HOME/.local/bin"
 link "$HOME/.local/bin" "$ROOT/skills/agent-memory/scripts/rstack-memory"
@@ -85,7 +81,7 @@ if [[ -n $CODEX_DIR ]]; then
   python3 -I "$ROOT/skills/agent-memory/scripts/grant_inbox.py" "$RH/memory/inbox" \
     || echo "提示：没能自动给 Codex 开 inbox 写权限，Codex 里的 rstack-memory note 会失败；见上面的原因"
 fi
-# agy 无头和交互模式下执行命令都要授权；只放行 rstack-memory note/find/report 和读记忆目录。
+# agy 无头和交互模式下执行命令都要授权；只放行 rstack-memory note/find 和读记忆目录。
 if [[ -n $AGY_DIR ]]; then
   python3 -I "$ROOT/skills/agent-memory/scripts/grant_inbox.py" --agy "$RH/memory" \
     || echo "提示：没能自动给 agy 放行 rstack-memory，agy 里记便条会被拒绝；见上面的原因"
@@ -126,10 +122,6 @@ if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
   (cd "$ROOT" && bash scripts/check_public.sh --install-hook) || true
 fi
 
-if $INSTALL_HOOKS; then
-  python3 "$ROOT/hooks/install_hooks.py"
-fi
 echo "完成。私有配置示例：skills/agent-lead/config.example.json → $RH/config/agent-lead.json，"
 echo "  skills/agent-retro/config.example.json → $RH/config/agent-retro.json，"
-echo "  skills/agent-memory/config.example.json → $RH/config/agent-memory.json，"
-echo "  hooks/guard_rules.example.json → $RH/config/guard_rules.json；详见 docs/setup.md「公开与私有」。"
+echo "  skills/agent-memory/config.example.json → $RH/config/agent-memory.json。详见 docs/setup.md「公开与私有」。"

@@ -64,26 +64,19 @@ class ThirdReview(Fixture):
         rows = [{"turns": [1], "was_pending": False, "first": first, "key": str(first)} for first in (3, 1, 2)]
         self.assertEqual([row["key"] for row in select_sessions(rows, 3)], ["1", "2", "3"])
 
-    def test_until_replays_history_in_order_and_dates_entries_by_statement(self):
-        early, late = "2026-11-10T08:00:00+00:00", "2026-11-20T08:00:00+00:00"
-        rows = []
-        for index, when in enumerate((early, late)):
-            user, answer = claude_rows(f"Prefer short reviews {index}.")
-            user.update(uuid=f"request-{index}", timestamp=when)
-            answer["timestamp"] = when
-            rows += [user, answer]
-        write_rows(self.claude, rows)
-        first = self.summary(self.cli("run", "--since", "2026-11-01", "--until", "2026-11-15"))
-        self.assertEqual((first["candidates"], first["deferred"]), (1, {"until": 1}))
+    def test_delayed_distillation_dates_entries_by_statement(self):
+        said_at = "2026-11-10T08:00:00+00:00"
+        user, answer = claude_rows()
+        user["timestamp"] = answer["timestamp"] = said_at
+        write_rows(self.claude, [user, answer])
+
+        summary = self.summary(self.cli("run", "--since", "2026-11-01"))
+        self.assertEqual((summary["candidates"], summary["deferred"]), (1, {}))
         files = self.store.snapshot()
-        entry = next(value for name, value in files.items() if name.startswith("global/"))
-        self.assertIn('confirmed: "2026-11-10"', entry)
-        authored = self.store.git("log", "-1", "--format=%at %ct").split()
-        self.assertEqual(int(authored[0]), int(datetime.fromisoformat(early).timestamp()))
-        self.assertGreater(int(authored[1]), int(authored[0]))
-        second = self.summary(self.cli("run", "--since", "2026-11-01"))
-        self.assertEqual((second["candidates"], second["deferred"]), (1, {}))
-        self.assertEqual(read_rows(self.store.snapshot(), ".state/pending.jsonl"), [])
+        self.assertIn('confirmed: "2026-11-10"', files["global/review-format.md"])
+        self.assertEqual(read_rows(files, ".state/pending.jsonl"), [])
+        authored = self.store.git("log", "-1", "--format=%at").strip()
+        self.assertEqual(int(authored), int(datetime.fromisoformat(said_at).timestamp()))
 
     def test_messages_from_other_agents_are_not_user_turns(self):
         rows = claude_rows('[T3 Code: the agent in T3 thread "abc" sent this message, not the user.]\n\nPrefer my plan.')
@@ -96,11 +89,11 @@ class ThirdReview(Fixture):
         from publish import apply_operations
         from test_memory import model_op
         files = {}
-        apply_operations(files, [model_op("claude:s:1")], {"claude:s:1"}, [], {}, "2026-12-01", "b1")
+        apply_operations(files, [model_op("claude:s:1")], {"claude:s:1"}, [], "2026-12-01", "b1")
         target = next(name for name in files if name.startswith("global/") and name.endswith(".md"))
         update = dict(model_op("claude:s:2", claim="Use very short reviews."), op="update", target=target,
                       sources=["claude:s:2", "claude:s:1"])
-        counts, _, _ = apply_operations(files, [update], {"claude:s:2"}, [], {}, "2026-12-02", "b2")
+        counts, _, _ = apply_operations(files, [update], {"claude:s:2"}, [], "2026-12-02", "b2")
         self.assertEqual(counts["update"], 1)
         self.assertIn("very short", files[target])
         self.assertIn('"claude:s:1"', files[target])

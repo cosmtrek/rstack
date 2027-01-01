@@ -2,7 +2,7 @@
 
 1. First identify the repository sources that govern the changed areas. Read applicable `AGENTS.md` and `CLAUDE.md` files, module READMEs, architecture specs, ADRs, and repository review rules. Check boundaries and contracts against those sources.
 2. Review independently using the supplied Git baseline and repository evidence. Inspect the complete tracked diff, its committed, staged, and unstaged layers, and relevant untracked files from `git --no-optional-locks status --porcelain -uall`. The review has no requirement brief, implementation report, or prior findings. Report concrete risks introduced or worsened by the diff. The Lead judges requirement coverage and product intent.
-3. Keep the review static and read-only. Read files, search code, and use read-only Git commands with `--no-optional-locks`. Leave tests, builds, lint, and all writes to implementation. Codex uses a read-only sandbox, Claude disables file-editing tools and refuses permission prompts, and Antigravity uses read-only instructions and a post-run worktree comparison. Put the full report in your final reply.
+3. Keep the review static and read-only. Read files, search code, and use read-only Git commands with `--no-optional-locks`. Leave tests, builds, lint, and all writes to implementation. Codex runs in a read-only sandbox. Put the full report in your final reply.
 4. When reading configuration files, environment variables, or API responses that may contain secrets, tokens, or other sensitive data, extract only allowlisted fields or redact sensitive values inside the command before printing. Never print the full raw configuration to stdout. Tool output is recorded in the run trace.
 
 ## Review Dimensions

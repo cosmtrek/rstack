@@ -22,7 +22,6 @@ REQUIRED_PAIRS = {
     Path("README.md"): ZH / "README.md",
     Path("docs/setup.md"): ZH / "setup.md",
     Path("docs/layout.md"): ZH / "layout.md",
-    Path("hooks/README.md"): ZH / "hooks/README.md",
     Path("global/AGENTS.example.md"): ZH / "global/AGENTS.example.md",
     Path("skills/agent-lead/DESIGN.md"): ZH / "skills/agent-lead/DESIGN.md",
     Path("skills/agent-memory/DESIGN.md"): ZH / "skills/agent-memory/DESIGN.md",
@@ -42,7 +41,6 @@ MONOLINGUAL = {
     Path("skills/agent-memory/SKILL.md"),
     Path("skills/agent-memory/prompts/consolidate.md"),
     Path("skills/agent-memory/prompts/distill.md"),
-    Path("skills/agent-memory/prompts/review.md"),
     Path("skills/agent-memory/prompts/types.md"),
     Path("skills/agent-retro/SKILL.md"),
     Path("skills/agent-retro/ledger/changes.md"),
@@ -146,7 +144,9 @@ def repository_files():
         ["git", "--no-optional-locks", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=ROOT,
     )
-    return {Path(os.fsdecode(name)) for name in names.split(b"\0") if name}
+    # The index also lists unstaged deletions. Validate the current worktree.
+    paths = {Path(os.fsdecode(name)) for name in names.split(b"\0") if name}
+    return {path for path in paths if (ROOT / path).exists() or (ROOT / path).is_symlink()}
 
 
 def check_markdown(files, errors):
@@ -286,7 +286,7 @@ def check_protocol(bodies, errors):
         "agent-retro/references/tune.md": ("METRICS_VERSION",),
         "agent-retro/ledger/tune-log.md": ("METRICS_VERSION",),
         "agent-retro/ledger/changes.md": ("待验证",),
-        "agent-memory/SKILL.md": ("[待核实]", "**Why:**", "**How to apply:**", "[DESIGN.md](DESIGN.md)"),
+        "agent-memory/SKILL.md": ("**Why:**", "**How to apply:**", "[DESIGN.md](DESIGN.md)"),
     }
     for filename in ("review", "report-code", "report-result", "design-review"):
         required[f"agent-lead/references/{filename}.md"] = ("## Report",)
@@ -298,35 +298,24 @@ def check_protocol(bodies, errors):
 
 
 def check_examples(files, errors):
-    guard = Path("hooks/guard_rules.example.json")
     retro = Path("skills/agent-retro/config.example.json")
     replays = Path("skills/agent-retro/replays/examples")
     r002 = replays / "R002-only-steps.json"
-    required = {guard, retro, r002, replays / "R001-squash-merged.json"}
+    required = {retro, r002, replays / "R001-squash-merged.json"}
     required.update(Path("skills") / name / "config.example.json" for name in SKILLS)
     examples = required | {path for path in files if path.suffix == ".json"
                            and (path.name.endswith(".example.json") or "examples" in path.parts)}
     for path in sorted(examples):
         try:
             data = json.loads((ROOT / path).read_text(encoding="utf-8"), parse_constant=invalid_json_constant)
-            if path == guard:
-                for rule in data["rules"]:
-                    re.compile(rule["pattern"])
-                    if "# confirmed-by-user" not in rule["reason"]:
-                        raise ValueError(f"{rule['id']}: missing # confirmed-by-user in reason")
-                    if "# retro-selftest" not in rule["selftest"]:
-                        raise ValueError(f"{rule['id']}: missing # retro-selftest in selftest")
-                if not data["rules"]:
-                    raise ValueError("expected example guard rules")
-            elif path == retro:
+            if path == retro:
                 for pattern, _, tool in data.get("domains", []):
                     re.compile(pattern)
                     if tool is not None:
                         re.compile(tool)
-                for key in ("entity_regex", "wrapper_regex"):
-                    pattern = data.get(key)
-                    if pattern is not None:
-                        re.compile(pattern)
+                pattern = data.get("wrapper_regex")
+                if pattern is not None:
+                    re.compile(pattern)
                 for key in ("user_corr", "user_obs", "empty_ok", "flow_skip"):
                     values = data.get(key, [])
                     for pattern in [values] if isinstance(values, str) else values:

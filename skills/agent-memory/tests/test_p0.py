@@ -58,7 +58,7 @@ class Consolidation(Fixture):
         note = self.cli("note", "Prefer a short review.").stdout.strip()
         stub = self.root / "model-stub.py"
         stub.write_text(CONSOLIDATE_STUB.replace('print(json.dumps({"operations": []}))', 'print("invalid JSON")'))
-        failed = self.cli("run", "--no-review", check=False)
+        failed = self.cli("run", check=False)
         self.assertNotEqual(failed.returncode, 0)
         summary = json.loads(failed.stdout.splitlines()[-1].removeprefix("summary "))
         self.assertEqual(summary["skips"]["consolidate-failure"], 1)
@@ -69,7 +69,7 @@ class Consolidation(Fixture):
         self.assertNotIn(".state/pending-candidates.jsonl", files)
 
         stub.write_text(CONSOLIDATE_STUB)
-        self.cli("run", "--no-review")
+        self.cli("run")
         files = self.store.snapshot()
         self.assertEqual(len(read_sources(files)[0]["seen"]), 1)
         self.assertEqual(read_rows(files, ".state/pending.jsonl"), [])
@@ -96,7 +96,7 @@ class CandidateBody(TestCase):
 
 
 class SearchAndContext(Fixture):
-    def test_find_ranks_words_and_reads_review_state_without_modifying_store(self):
+    def test_find_ranks_words_and_reads_fixed_head_without_modifying_store(self):
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.root)], check=True)
         topic = project_slug(self.root.name)
         files = {}
@@ -108,34 +108,32 @@ class SearchAndContext(Fixture):
             dict(model_op(), name="Timing", description="Schedule", scope="topic:other", claim="Falcon details."),
             dict(model_op(), name="Falcon schedule", description="Basics", scope="topic:other", claim="A plan."),
         ]
-        counts, _, _ = apply_operations(files, fields, {"claude:fixture:1"}, [], {}, "2025-01-02", batch,
+        counts, _, _ = apply_operations(files, fields, {"claude:fixture:1"}, [], "2025-01-02", batch,
                                          known_topics={topic, "other"})
         self.assertEqual(counts["add"], len(fields))
+        files[".state/aliases.json"] = dump({"topics": {"former-project": topic}})
         files[f".state/batches/{batch}.json"] = dump({"notes": []})
-        review = dump({"entries": {f"projects/{topic}/flight-manual.md": {
-            "aliases": ["Falcon"], "status": "needs-verify",
-        }}})
-        files[".state/review-state.json"] = review
         self.store.commit(files, batch, "")
-        review_path = self.store.root / ".state" / "review-state.json"
-        review_path.write_text("{}")
+        entry_path = self.store.root / f"projects/{topic}/flight-manual.md"
+        entry_path.write_text("Uncommitted entry")
         head = self.store.head()
         lines = self.cli("find", "Schedule FALCON").stdout.splitlines()
         self.assertEqual([line.split("\t")[0] for line in lines],
-                         ["Falcon schedule", "Falcon launch", "Falcon guide", "Flight manual", "Timing"])
-        self.assertIn("2025-01-02 [待核实]\tSchedule\t", lines[3])
-        self.assertTrue(lines[3].endswith(str(self.store.root / f"projects/{topic}/flight-manual.md")))
+                         ["Falcon schedule", "Falcon launch", "Falcon guide", "Timing", "Flight manual"])
+        self.assertIn("2025-01-02\tSchedule\t", lines[4])
+        self.assertTrue(lines[4].endswith(str(self.store.root / f"projects/{topic}/flight-manual.md")))
         scoped = self.cli("find", "--topic", topic, "falcon", "schedule").stdout
         self.assertEqual([line.split("\t")[0] for line in scoped.splitlines()], ["Falcon guide", "Flight manual"])
+        self.assertEqual(self.cli("find", "--topic", "former-project", "falcon", "schedule").stdout, scoped)
         by_here = self.cli("find", "--here", "falcon").stdout
         self.assertTrue(by_here.startswith("Falcon guide\t"))
         self.assertIn("Falcon launch", by_here)
         self.assertNotIn("Timing", by_here)
         self.assertEqual(self.cli("find", "--global", "falcon").stdout.split("\t")[0], "Falcon launch")
         combined = self.cli("find", "--topic", topic, "--global", "falcon").stdout
-        self.assertEqual(len(combined.splitlines()), 3)
+        self.assertEqual([line.split("\t")[0] for line in combined.splitlines()], ["Falcon launch", "Falcon guide"])
         self.assertEqual(self.store.head(), head)
-        self.assertEqual(review_path.read_text(), "{}")
+        self.assertEqual(entry_path.read_text(), "Uncommitted entry")
 
     def test_consolidation_keeps_relevant_bodies_as_projects_grow(self):
         fields = {"name": "Old decision", "description": "When planning", "confirmed": "2025-01-02",

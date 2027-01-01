@@ -10,7 +10,7 @@
   ledger.py note-cmd <run目录>  # 打印填好 run 路径的 note 命令模板
   ledger.py stats [--since YYYY-MM-DD] [--by-model] [--by-lead]   # 按任务聚合的固定口径；可按执行模型或 Lead 模型拆开
   ledger.py list [--last N]
-  ledger.py efficiency [--since YYYY-MM-DD]  # 执行效率、摩擦归因、三端主会话与派发 token 比例
+  ledger.py efficiency [--since YYYY-MM-DD]  # 按阶段统计派发耗时、命令和失败，并列出最慢五轮
 
 verdict：stop = 中途停下待续派（要填 cause）；pass / partial / fail 是这一轮复核后的结论。
 cause：brief = 我的契约写错或缺；env = 环境 / 凭证 / 基础设施；capability = 执行者能力；right_stop = 本该停下的取舍。
@@ -181,7 +181,7 @@ def cmd_auto(a):
         "resume_of": m.get("resume_of") or None,
         "diffstat": m.get("diffstat") or None, "warn": m.get("warn") or None,
     }
-    for k in ("exit_type", "parent_run", "parent_task", "review_base_ref", "review_base_sha"):
+    for k in ("exit_type", "review_base_ref", "review_base_sha"):
         if m.get(k):
             rec[k] = m[k]
     with locked(), open(LEDGER, "a", encoding="utf-8") as f:
@@ -280,8 +280,6 @@ def cmd_scored(a):
     if r.get("verdict"):
         return
     if not strict:
-        if covered_nested_run(r, by_run):
-            return
         if startup_without_artifact(r) and r.get("stage") not in REVIEW_STAGES:
             same_task = sorted((other for other in rows if other.get("stage") not in REVIEW_STAGES
                                 and task_bucket(other) == task_bucket(r)), key=rec_ts)
@@ -300,21 +298,6 @@ def cmd_note_cmd(a):
     rows = load()
     r = next((r for r in reversed(rows) if r.get("run") == name), None)
     print(note_template(a.run, (r or {}).get("stage"), concise=r is not None and can_concisely_pass(r, rows)))
-
-
-def covered_nested_run(r, by_run):
-    """只按明确的 run 关系找已复核祖先，避免误消同名任务；容忍旧行和不完整的链。"""
-    seen = {r["run"]}
-    current = r
-    while current.get("parent_run") and current["parent_run"] not in seen:
-        parent = by_run.get(current["parent_run"])
-        if not parent or (current.get("parent_task") and current["parent_task"] != task_of(parent)):
-            break
-        if parent.get("verdict"):
-            return True
-        seen.add(parent["run"])
-        current = parent
-    return False
 
 
 def startup_without_artifact(r):
@@ -371,20 +354,12 @@ def cmd_efficiency(a):
     return _analytics().cmd_efficiency(a, source=_offline_source())
 
 
-def retro_report(since_ts, until_ts, agy_extra=None, *, retro_cuts=None):
-    return _analytics().retro_report(since_ts, until_ts, agy_extra, retro_cuts, source=_offline_source())
+def retro_report(since_ts, until_ts):
+    return _analytics().retro_report(since_ts, until_ts, source=_offline_source())
 
 
 def run_events(run, *, record=None):
     return _analytics().run_events(run, record=record, source=_offline_source())
-
-
-def main_session_tokens(since, until=None, agy_extra=None, retro_cuts=None):
-    return _analytics().main_session_tokens(since, until, agy_extra, retro_cuts, source=_offline_source())
-
-
-def delegated_ids():
-    return _analytics().delegated_ids(source=_offline_source())
 
 
 def command_env_error(item):

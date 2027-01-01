@@ -7,7 +7,7 @@
 但底层分工、契约栏位、异构评审和台账闭环不变。规则都是从真实派发台账里复盘出来的，下面只保留结论和依据的形状，
 具体事例、会话 id、业务名都去掉了。你在自己的环境里跑一段时间后，数字会不一样，但大概率会碰到同样的几类问题。
 
-当前日常验证的组合是由 Antigravity（`agy`，例如 `gemini-4-neon-high`）担任 Lead，Codex 用 `sol` 施工，用高推理档的 `astra` 做代码审查和异构方案评审。三端均继续支持。
+所有阶段由 Codex 执行。侦察和施工默认用最新 `sol` 的中等推理强度，代码审查、方案评审和独立评估默认用最新 `astra` 的高推理强度。
 
 ## 1. 为什么要分「主管」和「执行者」
 
@@ -25,10 +25,6 @@
 - 还剩一类漏派：请求的字面更贴某个专项技能（比如「排查下这个问题」更像一个排查技能），模型只加载那个技能，委派判断根本没被读到。
   一开始的修法是在每个专项技能里都写一遍派发分支，很快变成强依赖。最终的做法是：
   - 派发判断只在**全局约定**写一处（见仓库 `global/AGENTS.example.md`），专项技能只写怎么做、不点名执行方；
-  - 用 hook 与复盘双兜底：Antigravity（agy）和 Claude Code 的主会话每段连续只读默认在第 25 次收到一次提醒（`hooks/posttool_delegate_nudge.py`）。Codex 通过已有的 `hooks.json` 实时运行命令守卫。守卫默认回退到 `force-push-main`，`prod-config-cli` 规则见示例文件。
-    所有三端（agy / Codex / Claude Code）主会话事后统一由 `scripts/timing.py` 和每周 `agent-retro` 复算只读连读与「≥60 次只读且 0 次派发」的漏派会话。
-- 阈值怎么定：用 `scripts/timing.py` 回放历史会话，看不同阈值能覆盖多少「≥60 次调用却没派」的会话、会多触发多少次。
-  当时 25 次覆盖了 26/27，30 次覆盖 24/27；侦察派早了没有观察到返工代价，于是取 25。
 
 ## 3. 契约：大多数返工是契约的锅，不是执行者的锅
 
@@ -61,7 +57,7 @@
 
 ## 6. 脚本层面踩过的坑
 
-`dispatch.sh` 组装派发流程，`dispatch_helper.py` 负责 Git 写入冲突检查、读取配置和选择模型路由、提取无头输出。路径、会话和工具分类由 `lib/rstack_shared/` 共享，技能可直接使用共用实现。
+`dispatch.sh` 组装派发流程，`dispatch_helper.py` 负责 Git 写入冲突检查、读取配置和选择模型路由。路径和会话处理由 `lib/rstack_shared/` 提供。
 
 新开侦察、施工或独立评估会话时使用[通用信封](../../../../skills/agent-lead/references/envelope.md)，其中包括 `结论` 交付的只读约束。仅 `代码` 交付追加[代码信封](../../../../skills/agent-lead/references/envelope-code.md)。`RESUME=` 用于同阶段的 Codex 会话，侦察转施工用 `TASK=` 新开会话。
 
@@ -69,7 +65,7 @@
 - 用前台 `&` 启动再自写 `while pgrep -f <run目录>` 等待：`pgrep -f` 匹配到等待脚本自己，空等一小时。→ 一律后台调用、等通知。
 - 派发运行中改了 dispatch.sh 本身，bash 边读边执行导致崩溃、没记账。→ 整个脚本包在 `main` 函数里。
 - 续派时把 run 目录当会话 id 传，执行者静默开了新会话，上下文全丢。→ `RESUME` 同时接受 task_id 和 run 目录，校验会话 id 格式，没接上原会话就告警。
-- `codex exec resume` 不接受 `-s / -C / --add-dir`，也不沿用首派的放行。→ resume 时用 `-c sandbox_mode` + `writable_roots` 显式给。
+- `codex exec resume` 不接受 `-s / -C / --add-dir`，也不沿用首派的放行。→ 续派时显式设置 `sandbox_mode` 和 `writable_roots`。`ADD_DIRS` 给首次 workspace-write 派发和续派增加目录。
 - 沙箱只读家目录：CLI 登录态刷新回写失败、git worktree 的 gitdir 在主仓 `.git/worktrees/` 下写不了 index.lock、写树对象时共享 `.git/objects` 只读、
   共享包/构建缓存只读（迫使子会话在每次 run 目录里重复建 `uv-cache` / `venv` 副本）、fnm 的 node 软链目录只读。→ 自动放行已存在且不含凭证的常见共享缓存（`go-build`、`golangci-lint`、`uv`、`pip`、`pnpm`、`npm`、`node`、`pre-commit`、`fnm_multishells`，不替你创建），宿主特有路径经 `DELEGATE_WRITABLE` / `writable_dirs` 按需放行，只放本 worktree 自己的 gitdir 与共享 `objects/`，不放整个主仓 `.git`。
 - 只读派发期间保持工作区稳定。脚本发现同一 worktree 内有只读派发和写入派发重叠时会告警并继续。用独立 worktree 隔离重叠工作。
@@ -78,7 +74,7 @@
 
 ## 7. 记账口径
 
-`ledger.py` 负责运行时记录与评定，`analytics.py` 负责离线统计、效率和时机分析，`timing.py` 保留为时机报告的兼容入口。
+`ledger.py` 负责运行时记录与评定，`analytics.py` 汇总委派结果和执行效率，并为复盘提供 `lead` 指标。
 
 - **按任务聚合**，不按派发轮次：返工沿用原 task_id（`RESUME` 或 `TASK=`），否则一个需求返工三次会被记成三个「一次通过」。
   反过来，新派撞上已有 task_id（同一天同标签）会被拒绝：避免无关任务共用同一个台账编号。
@@ -92,7 +88,7 @@
 - 台账写入共用一把文件锁：并行派发结束时的 `auto` 追加和 `note` 的整表改写交错，会把刚追加的记录覆盖掉；整表改写走临时文件加原子替换。
 - 一次通过 = 只派一轮、pass、复核后没手修。复核后自己补改过要老实记 `--hand-fixed`。
 - 冒烟任务（标签以 smoke 开头）不进效率统计。
-- 三端主会话（排除子代理、自动化 bot 与无头派发）和执行者的 **token 比例**只看工作量分布，不看钱（单价不同）。比例长期很低说明工作量没真的移出去，回到「漏派」找原因。
+- 效率包括派发耗时、命令数、失败数、环境失败数和最慢的五次派发。
 
 ## 8. 需求核验与整单盲审
 
@@ -112,20 +108,9 @@
 
 ## 9. 方案评审与多宿主 Lead 的异构路由
 
-- 复杂方案在拍板前交由不同模型族评审，以减少与 Lead 重叠的盲区。方案评审与独立评估共用异构路由，Lead 为 agy 时默认切到高推理档的 Codex `astra`。默认配置和覆盖方式见 [config.example.json](../../../../skills/agent-lead/config.example.json) 与[安装与配置](../../setup.md#支持的-harness)。派发会记录识别到或配置的 Lead 宿主和模型，供 `ledger.py stats --by-lead` 和每周 `agent-retro` 对比契约质量与一次通过率。
-- 施工（有状态写代码 + `RESUME` 续派）默认仍固定走 `codex`，因为 `codex` 的 `workspace-write` 沙箱与 `writable_roots` 边界最稳；
-  `agy` 可承担无状态只读阶段，Claude 执行后端以维护模式保留同类兼容能力。`RSTACK_DISPATCHED=1` 阻止子会话递归派发。
-- 评审沿用审查的几条原则：拿方案和已拍板约束，不拿主管的推导；无状态不续派，才能配对比较；报告先经主管裁决。
-- 多加一条：**驳回要摆给用户看**。审查批评的是执行者的代码，评审批评的是主管自己的方案，主管裁决时天然倾向驳回；
-  只记在台账里等于没有制衡。
-- 评审是只读的，但 agy 拿不到 codex 那种只读沙箱。实测过几种做法：
-  - `--mode plan` 不保证只读（照样写文件），headless 下还会停在「写计划、等确认」，不能用；
-  - allow / deny 列表能硬拦写文件，但维护成本高，被拒的命令还可能让整轮没有输出；
-  - 最后用 agy 默认的自动审核，只读靠评审约束，派发后照常比对工作区，有改动就告警。
-- agy 的几个脚本坑：`-p` 会吞掉紧跟的下一个参数当 prompt，prompt 要放最后；单个参数有长度上限，长材料改为让它读文件；
-  它的系统提示倾向把长报告写成 artifact、回复里只留链接，所以约束里明确要求报告写在回复正文；
-  结果解析用 `\x1f` 分隔，`\t` 是 IFS 空白，会话 id 为空时告警会错位。
-- 这一节的不少脚本问题，是让 carbon 评审这个方案本身时抓出来的（10 条意见采纳或部分采纳 9 条）。
+- 复杂方案在拍板前交由不同模型族评审，以减少与 Lead 重叠的盲区。方案评审和独立评估默认都用高推理强度的 Codex `astra`，可用 `MODEL=` 和 `EFFORT=` 覆盖。默认配置和覆盖方式见 [config.example.json](../../../../skills/agent-lead/config.example.json) 与[安装与配置](../../setup.md#支持的-harness)。派发会记录识别到或配置的 Lead 宿主和模型，供 `ledger.py stats --by-lead` 和每周 `agent-retro` 对比契约质量与一次通过率。
+- 代码审查和方案评审使用只读沙箱并关闭审批。侦察和独立评估可通过 `workspace-write` 写入本次 run 产物。`RSTACK_DISPATCHED=1` 防止子会话递归派发。
+- 方案评审提交方案和已定约束。每轮新开会话，向用户说明驳回的发现。
 
 ## 10. 对照过、但没采用的模式
 

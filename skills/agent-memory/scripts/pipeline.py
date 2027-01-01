@@ -17,8 +17,8 @@ from uuid import uuid4
 from collect import BotSessions, collect, live_repo, path, t3_userdata_path, topic_for
 from common import MARKER, SKILL, MemoryError, atomic_write, dump, inspect_git, jsonl, private_path, shared_paths
 from filter import clean, scrub
-from publish import (REVIEW_STATE, TYPES, apply_operations, append_report, entry_items, entry_project,
-                     initial_state, migrate_aliases, prepare_publish, read_rows, read_sources, repo_head,
+from publish import (TYPES, apply_operations, append_report, entry_items, entry_project,
+                     prepare_publish, read_rows, read_sources,
                      scope_project, set_state, validate_candidate_body, validate_files)
 
 
@@ -84,29 +84,24 @@ def prepare_prompt(stage, payload):
 
 
 class Budget:
-    def __init__(self, home, config, today, *, review=False):
+    def __init__(self, home, config, today):
         self.max_tokens = config.get("daily_tokens", 750000)
-        self.retry_limit = 0 if review else config.get("model_retries", 1)
-        self.review = review
-        self.review_limit = int(self.max_tokens * config.get("review_budget_ratio", 0.10))
-        self.review_spent = 0
+        self.retry_limit = config.get("model_retries", 1)
         self.reserve = config.get("output_token_reserve", 8192)
         self.minimum = min(self.reserve, 128)
         self.today = today
         self.ledger = private_path(home, home / "memory-budget.json")
         self.lock = private_path(home, home / ".memory-budget.lock")
         self.spent = self.read().get(today, 0)
-        if review:
-            self.review_spent = self.read(reviews=True).get(today, 0)
 
-    def read(self, *, reviews=False):
+    def read(self):
         try:
             ledger = json.loads(self.ledger.read_text())
         except FileNotFoundError:
             return {}
-        if reviews:
-            return ledger.get("review_days", {})
-        return {ledger["date"]: ledger["tokens"], **ledger.get("days", {})}
+        if "days" in ledger:
+            return ledger["days"]
+        return {ledger["date"]: ledger["tokens"]}
 
     @contextmanager
     def update(self):
@@ -119,37 +114,26 @@ class Budget:
                     temp.unlink(missing_ok=True)
             days = self.read()
             self.spent = days.get(self.today, 0)
-            reviews = self.read(reviews=True)
-            self.review_spent = reviews.get(self.today, 0)
             yield
-            if days.get(self.today, 0) != self.spent or reviews.get(self.today, 0) != self.review_spent:
+            if days.get(self.today, 0) != self.spent:
                 days[self.today] = self.spent
                 days = dict(sorted(days.items())[-7:])
                 latest = max(days)
-                if self.review_spent:
-                    reviews[self.today] = self.review_spent
                 ledger = {"date": latest, "tokens": days[latest], "days": days}
-                if reviews:
-                    ledger["review_days"] = {day: reviews[day] for day in days if day in reviews}
                 atomic_write(self.ledger, dump(ledger) + "\n",
                              prefix=".budget-write-")
 
     def fits(self, input_size, retain=0):
         needed = input_size + self.minimum
-        return (self.spent + needed + retain <= self.max_tokens
-                and (not self.review or self.review_spent + needed <= self.review_limit))
+        return self.spent + needed + retain <= self.max_tokens
 
     def reserve_call(self, input_size, retain):
         with self.update():
             available = self.max_tokens - self.spent - input_size - retain
-            if self.review:
-                available = min(available, self.review_limit - self.review_spent - input_size)
             if available < self.minimum:
                 return None
             output = min(self.reserve, available)
             self.spent += input_size + output
-            if self.review:
-                self.review_spent += input_size + output
             return output
 
     def reconcile(self, reserved, usage):
@@ -157,8 +141,6 @@ class Budget:
             return
         with self.update():
             self.spent += usage - reserved
-            if self.review:
-                self.review_spent += usage - reserved
 
 
 class Model:
@@ -225,9 +207,6 @@ class Model:
             "-c", "mcp_servers={}", "-c", 'web_search="disabled"',
             "--skip-git-repo-check", "--json",
         ]
-        if stage == "review":
-            args.extend(["--disable", "shell_tool", "--disable", "unified_exec",
-                         "--disable", "multi_agent", "--disable", "multi_agent_v2"])
         args.extend(["-m", self.name])
         args.extend(["--", "-"])
         self.store.home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -262,7 +241,7 @@ class Model:
                 direct = json.loads(result.stdout)
             except ValueError:
                 direct = None
-            if isinstance(direct, dict) and any(key in direct for key in ("candidates", "operations", "reviews")):
+            if isinstance(direct, dict) and any(key in direct for key in ("candidates", "operations")):
                 answer = direct
             else:
                 for line in result.stdout.splitlines():
@@ -416,8 +395,8 @@ def partial_checkpoint(candidate, sent, blocked):
     return {**state, **checkpoint, "seen": [key for key in state["seen"] if key not in remaining]}
 
 
-def select_sessions(candidates, maximum, ready=lambda turn: True):
-    eligible = [candidate for candidate in candidates if any(map(ready, candidate["turns"]))]
+def select_sessions(candidates, maximum):
+    eligible = [candidate for candidate in candidates if candidate["turns"]]
     pending = sorted((c for c in eligible if c["was_pending"]), key=lambda c: c["first"])
     # Oldest first in both queues, so a later statement is always published after an earlier one.
     fresh = sorted((c for c in eligible if not c["was_pending"]), key=lambda c: c["first"])
@@ -639,11 +618,11 @@ def rotated_notes(notes, cursor):
     return (remaining, through) if remaining else (names, names[-1] if names else "")
 
 
-def run(store, config, now, since, dry, explicit_since=False, until=None):
+def run(store, config, now, since, dry, explicit_since=False):
     summary = {"distill_calls": 0, "consolidate_calls": 0, "candidates": 0, "oversized_turns": 0,
                "collect": {}, "skips": Counter(), "deferred": Counter(), "operations": {}}
     try:
-        run_batch(store, config, now, since, dry, explicit_since, summary, until)
+        run_batch(store, config, now, since, dry, explicit_since, summary)
     except (MemoryError, OSError, ValueError, subprocess.SubprocessError):
         summary["failed"] = True
         raise
@@ -652,11 +631,7 @@ def run(store, config, now, since, dry, explicit_since=False, until=None):
     return summary
 
 
-def run_batch(store, config, now, since, dry, explicit_since, summary, until=None):
-    def ready(turn):
-        # --until replays history in order: later turns wait for a later run.
-        return until is None or turn["time"] is None or turn["time"] < until
-
+def run_batch(store, config, now, since, dry, explicit_since, summary):
     head = store.head()
     before = store.snapshot(head)
     files = dict(before)
@@ -708,10 +683,6 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             topic = topic_for(repo, aliases, config)[0] if repo else hint
             note_inputs[name] = (hint, topic, repo, body)
     topic_aliases = aliases.get("topics", {})
-    if topic_aliases:
-        moves = migrate_aliases(files, topic_aliases)
-        if moves:
-            aliases.setdefault("entry_moves", {}).update(moves)
     known_topics = {}
     for repo, key in aliases.get("keys", {}).items():
         if "[REDACTED]" in repo:
@@ -721,16 +692,11 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
     for candidate in candidates:
         topic = candidate["topic"]
         if topic:
-            topic = topic_aliases.get(topic, topic)
-            candidate["topic"] = candidate["state"]["topic"] = topic
             if topic not in known_topics or live_repo(candidate["repo"])[1] == candidate["repo"]:
                 known_topics[topic] = candidate["repo"]
     pick_limit = config.get("max_sessions", 40)
-    picks = select_sessions(candidates, pick_limit, ready)
+    picks = select_sessions(candidates, pick_limit)
     distilled = []
-    for session in candidates:
-        if session["turns"] and not any(map(ready, session["turns"])):
-            reasons[session["key"]] = "until"
     if rule_status.startswith("rules-"):
         for session in candidates:
             if session["turns"]:
@@ -768,7 +734,7 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         skips["withdrawn-turn"] += len(candidate["turns"]) - len(turns)
         context = candidate["context"]
         context = evidence_turn(context, 8000) if context and context["key"] not in blocked else None
-        inputs.append((candidate, {"context": context, "turns": [turn for turn in turns if ready(turn)]}, len(turns)))
+        inputs.append((candidate, {"context": context, "turns": turns}, len(turns)))
 
     while inputs:
         candidate, session, full_count = inputs.popleft()
@@ -777,9 +743,6 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             succeeded.add(key)
             continue
         turns = session["turns"]
-        if not turns:
-            reasons[key] = "until"
-            continue
         topic = candidate["topic"]
         plan = consolidation(files, rules, tombstones, distilled, contexts, notes, known_topics, prepare=model.prepare)
         current_size = model.input_size(model.prepare("consolidate", plan)) or 0
@@ -814,8 +777,7 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
         if turns is session["turns"] and len(turns) == full_count and pick_counts[key] == 1:
             while inputs and len(group) < group_sessions:
                 following, next_session, next_count = inputs[0]
-                if (following["topic"] != topic or pick_counts[following["key"]] != 1
-                        or not next_count or len(next_session["turns"]) != next_count):
+                if following["topic"] != topic or pick_counts[following["key"]] != 1 or not next_count:
                     break
                 proposed = {**shared, "sessions": sessions + [next_session]}
                 prompt = model.prepare("distill", proposed)
@@ -865,7 +827,7 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
             turns = session["turns"]
             if len(turns) < full_count:
                 partial[key] = partial_checkpoint(member, {turn["key"] for turn in turns}, blocked)
-                reasons[key] = "until" if not all(map(ready, member["turns"])) else "budget"
+                reasons[key] = "budget"
 
     note_acks, operations = {}, []
     if distilled or notes:
@@ -912,27 +874,9 @@ def run_batch(store, config, now, since, dry, explicit_since, summary, until=Non
     accepted = set()
     evidence = {row["evidence"]["key"] for row in distilled}
     times = {row["evidence"]["key"]: row["said_at"] for row in distilled if row.get("said_at")}
-    scopes = {op["scope"] for op in operations if isinstance(op, dict) and isinstance(op.get("scope"), str)}
-    review_repos = {project: repo for repo, project in sorted(aliases.get("keys", {}).items())
-                    if f"topic:{project}" in scopes and os.path.isabs(repo) and scrub(repo) == repo
-                    and live_repo(repo)[1] == repo}
-    repo_heads = {project: oid for project, repo in review_repos.items() if (oid := repo_head(repo))}
-    imported_review = None
-    if operations and REVIEW_STATE not in files:
-        try:
-            legacy = initial_state(store, files, aliases)
-        except MemoryError:
-            # Keep unreadable legacy state available for diagnosis by explicit review.
-            repo_heads.clear()
-        else:
-            if legacy:
-                imported_review = files[REVIEW_STATE] = dump(legacy) + "\n"
-    counts, details, history = apply_operations(files, operations, evidence, tombstones, {}, today, batch,
+    counts, details, history = apply_operations(files, operations, evidence, tombstones, today, batch,
                                                  known_topics=known_topics,
-                                                 note_operations=note_acks, accepted=accepted, times=times,
-                                                 repo_heads=repo_heads)
-    if imported_review is not None and files.get(REVIEW_STATE) == imported_review:
-        del files[REVIEW_STATE]
+                                                 note_operations=note_acks, accepted=accepted, times=times)
     consumed = sorted(key[5:] for key, index in note_acks.items() if index in accepted)
     if notes:
         skips["note-unconfirmed"] += len(notes) - len(consumed)

@@ -4,7 +4,7 @@ English | [中文](../../docs/zh/skills/agent-lead/DESIGN.md)
 
 These notes explain the rules in `SKILL.md`. Originally called `claude-lead`, the skill was generalized so any main model in Antigravity (agy), Codex, or Claude Code can be the Lead. Configuration lives in `$RSTACK_HOME/config/agent-lead.json`. The division of responsibilities, contract fields, cross-family reviews, and ledger feedback loop carry across hosts. The conclusions come from actual delegation records with case details, IDs, and business names removed. Other environments will yield different counts.
 
-The current day-to-day setup uses Antigravity (`agy`, for example `gemini-4-neon-high`) as Lead, Codex `sol` for implementation, and Codex `astra` at high effort for code review and cross-family design review. All three harnesses remain supported.
+Codex executes every stage. Recon and implementation default to the latest `sol` at medium effort. Code review, design review, and independent evaluation default to the latest `astra` at high effort.
 
 ## 1. Separate the Lead and Executor
 
@@ -16,7 +16,6 @@ The current day-to-day setup uses Antigravity (`agy`, for example `gemini-4-neon
 - Early instructions to delegate on large workloads seldom fired. Models decide incrementally and have no reliable way to predict workload or count their current context against a threshold.
 - Task types such as investigation, inventory, long proposals, branch comparisons, and caller discovery give more reliable triggers. Check on receipt, when an implementation decision is made, and when design discussion starts.
 - Specialized skills can trigger before delegation is considered. Adding dispatch rules to each creates tight coupling. Put the decision in `global/AGENTS.example.md` once and let specialized skills focus on how to do the work.
-- Use runtime nudges on Antigravity (agy) and Claude Code from `hooks/posttool_delegate_nudge.py` and retrospective coverage across all three harnesses via `scripts/timing.py` and agent-retro. The live hook nudges once per streak at 25 consecutive reads by default. Codex runs the command guard through its existing `hooks.json`. The guard falls back to `force-push-main`, with `prod-config-cli` available in the example rules. Retrospectives can replay other thresholds. Historical replay showed a threshold of 25 reached 26 of 27 missed sessions, compared with 24 of 27 at 30, with no observed cost from earlier recon.
 
 ## 3. Most Rework Came from the Brief
 
@@ -44,7 +43,7 @@ Changing state such as authorization or configuration quickly makes an executor'
 
 ## 6. Dispatch Lessons
 
-`dispatch.sh` assembles the run. `dispatch_helper.py` handles Git-write conflict checks, configuration and routing, and headless output extraction. Shared helpers in `lib/rstack_shared/` provide path, session, and tool classification without cross-skill imports for those utilities.
+`dispatch.sh` assembles the run. `dispatch_helper.py` handles Git-write conflict checks and configuration/routing. Shared helpers in `lib/rstack_shared/` handle paths and session records.
 
 Fresh recon, implementation, and independent evaluation use [the common envelope](references/envelope.md), which includes the read-only rules for `结论`. Only `代码` receives [the code envelope](references/envelope-code.md) as well. Use `RESUME=` within the same Codex stage and start a fresh session with `TASK=` when moving from recon to implementation.
 
@@ -52,7 +51,7 @@ Fresh recon, implementation, and independent evaluation use [the common envelope
 - A manual `pgrep -f <run-directory>` wait loop matched itself. Use background calls and completion notifications.
 - Bash reading a modified `dispatch.sh` mid-run caused failures and missing records. The script body sits in `main`.
 - Passing a run directory as a session ID silently opened a fresh context. `RESUME` accepts a task ID or run directory, checks the ID format, and warns if it fails to resume the original session.
-- `codex exec resume` does not accept `-s / -C / --add-dir` or inherit initial writable permissions. Specify `-c sandbox_mode` and `writable_roots` explicitly.
+- `codex exec resume` does not accept `-s / -C / --add-dir` or inherit initial writable permissions. Dispatch sets `sandbox_mode` and `writable_roots` explicitly. `ADD_DIRS` supplies extra directories for initial workspace-write runs and resumes.
 - Read-only home directories prevented credential refreshes, worktree index locks, writes to shared Git objects, shared package/build caches (which pushed subagents to recreate `uv-cache` / `venv` copies inside each run directory), and fnm symlink updates. Allow existing credential-free shared caches (`go-build`, `golangci-lint`, `uv`, `pip`, `pnpm`, `npm`, `node`, `pre-commit`, `fnm_multishells`) automatically without creating them, use `DELEGATE_WRITABLE` / `writable_dirs` for host-specific paths, and scope Git access to the relevant worktree Git directory and shared `objects/`.
 - Keep a worktree stable during read-only runs. Dispatch warns when a read-only and write dispatch share a worktree and continues. Separate worktrees isolate overlapping work.
 - Fast capacity errors can yield no output. Retry once automatically.
@@ -60,7 +59,7 @@ Fresh recon, implementation, and independent evaluation use [the common envelope
 
 ## 7. Ledger Definitions
 
-`ledger.py` owns runtime records and scoring. `analytics.py` handles offline statistics, efficiency, and timing. `timing.py` is the compatibility entry point for timing reports.
+`ledger.py` owns runtime records and scoring. `analytics.py` reports outcomes and dispatch efficiency and supplies the retrospective’s `lead` metrics.
 
 - Group rounds by task. Rework keeps the original ID through `RESUME` or `TASK=`, so multiple attempts do not count as multiple first passes. Dispatch rejects a same-day label collision to keep unrelated rounds from sharing a task identity.
 - Attribute tasks to the window of their first round and count only rounds before the end of that window. Report prior tasks reopened this period under `reopened` or first-pass rates will be inflated.
@@ -69,7 +68,7 @@ Fresh recon, implementation, and independent evaluation use [the common envelope
 - For scored code or design reviews, `$DG/ledger.py note <run> --missed <N> [--comment "..."]` sets the cumulative miss count and optionally appends context.
 - Share a file lock between `auto` append and `note` rewrite. Replace the rewritten ledger atomically to avoid overwriting concurrent entries.
 - A first pass is one successful round without substantial Lead repairs. Use `--hand-fixed` for substantive repairs. Smoke labels beginning with `smoke` are omitted from efficiency measures.
-- Compare token usage between the three main hosts and executors after excluding subagents, bots, and headless dispatches. The comparison measures workload distribution, with pricing treated separately. Low delegated share warrants checking for missed dispatches.
+- Efficiency covers dispatch duration, command counts, failures, environment failures, and the five slowest runs.
 
 ## 8. Requirement Verification and Whole-Diff Blind Review
 
@@ -89,13 +88,10 @@ Earlier reviews followed individual implementation rounds and included their bri
 
 ## 9. Design Review Across Hosts
 
-Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. Design review and independent evaluation share cross-family routing and use Codex `astra` at high effort for an agy Lead. See [config.example.json](config.example.json) and the [setup guide](../../docs/setup.md#supported-harnesses) for defaults and overrides. Dispatch logs the detected or configured Lead CLI and model for `ledger.py stats --by-lead` and weekly quality comparisons.
+Independent review before approval can catch proposal errors that implementation review cannot. Use a model family different from the current Lead. Design review and independent evaluation both default to Codex `astra` at high effort. Set `MODEL=` and `EFFORT=` when the default is unsuitable. See [config.example.json](config.example.json) and the [setup guide](../../docs/setup.md#supported-harnesses) for defaults and overrides. Dispatch logs the detected or configured Lead CLI and model for `ledger.py stats --by-lead` and weekly quality comparisons.
 
-- Keep stateful implementation with Codex because its `workspace-write` and `writable_roots` provide clear boundaries. agy handles stateless read-only stages alongside Codex. The Claude execution backend remains available in maintenance mode for stateless read-only work. `RSTACK_DISPATCHED=1` blocks recursive dispatch.
-- Review the proposal and settled constraints without the Lead's derivation. Start fresh each time and adjudicate findings before updating the design. Explain rejected findings to the user because the Lead is deciding on feedback about their own proposal.
-- agy plan mode allowed file writes and could stop for confirmation in headless mode. Allow and deny lists were brittle and could suppress output. Current agy dispatch uses the default automatic approval behavior, read-only instructions, and a post-run workspace comparison with warnings.
-- For agy, `-p` consumes the next argument as the prompt. Put the prompt last and use a file for long material. Require the final reply to include the report because the host tends to create artifacts and return only links. Parse with `\x1f` because `\t` is IFS whitespace and can shift fields when the session ID is empty.
-- A Carbon review of this design identified several script issues. Nine of ten findings were adopted fully or partially.
+- Code and design review run in a read-only sandbox with approvals disabled. Recon and independent evaluation can write run artifacts in a `workspace-write` sandbox. `RSTACK_DISPATCHED=1` blocks recursive dispatch.
+- Give design reviewers the proposal and settled constraints. Start a fresh session for each review and explain rejected findings to the user.
 
 ## 10. Approaches Considered
 

@@ -15,10 +15,8 @@ from collect import live_repo, path, topic_for
 from common import MemoryError, atomic_write, dump, jsonl, private_path
 from filter import scrub
 from pipeline import identifier, run
-from review import applied_head, report, resolve_entry, review
-from publish import (BATCH, ENTRY, Store, REVIEW_STATE, append_report, digest, entry_items, entry_project, parse_entry,
-                     prepare_publish, read_rows, read_sources, rebuild_indexes, reset_entry_review, review_entries,
-                     session_key_from_source, set_state, split_body)
+from publish import (BATCH, ENTRY, Store, append_report, entry_items, entry_project, parse_entry,
+                     prepare_publish, read_rows, read_sources, rebuild_indexes, split_body)
 
 
 def options(home):
@@ -30,13 +28,10 @@ def options(home):
         raise MemoryError("私有配置必须为 JSON 对象")
     for key in ("daily_tokens", "output_token_reserve", "max_sessions", "max_notes",
                 "model_timeout", "consolidation_reserve", "rules_bytes",
-                "distill_group_sessions", "distill_group_bytes", "review_rotation_limit", "review_max_entries"):
+                "distill_group_sessions", "distill_group_bytes"):
         if key in data and (type(data[key]) is not int or data[key] <= 0):
             raise MemoryError("私有配置的预算和上限必须为正整数")
-    ratio = data.get("review_budget_ratio", 0.10)
-    if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
-        raise MemoryError("review_budget_ratio 必须为 0 到 1 之间的数字")
-    for key in ("quiet_seconds", "model_retries", "review_cooldown_days"):
+    for key in ("quiet_seconds", "model_retries"):
         if key in data and (type(data[key]) is not int or data[key] < 0):
             raise MemoryError("等待时长和重试次数必须为非负整数")
     for key in ("known_repos", "t3_bot_prefixes", "agy_brain_dirs", "exclude_cwd_globs"):
@@ -71,31 +66,38 @@ def note(store, config, now, words):
     print(filename)
 
 
+def applied_head(store):
+    head = store.head()
+    if head:
+        applied = store.safe(".state/applied")
+        if not applied.is_file() or applied.read_text().strip() != head:
+            raise MemoryError("当前记忆批次等待发布器完成对账")
+    return head
+
+
 def find(store, words, *, here=False, topic=None, include_global=False):
     terms = set(" ".join(words).casefold().split())
     if not terms:
         raise MemoryError("find 需要至少一个关键词")
     head = applied_head(store)
-    files = store.snapshot_selected(head, lambda name: ENTRY.fullmatch(name) or name in {
-        REVIEW_STATE, ".state/aliases.json",
-    })
+    files = store.snapshot_selected(head, lambda name: ENTRY.fullmatch(name) or name == ".state/aliases.json")
     aliases = json.loads(files.get(".state/aliases.json", "{}"))
     if here:
         topic, _ = topic_for(os.getcwd(), aliases, options(store.home))
         include_global = True
-    topic = aliases.get("topics", {}).get(topic, topic)
-    review_state = review_entries(json.loads(files.get(REVIEW_STATE, "{}")))
+    topic_map = aliases.get("topics", {})
+    if topic is not None:
+        canonical = topic_map.get(topic, topic)
+        topic_names = {topic, canonical, *(old for old, new in topic_map.items() if new == canonical)}
+    else:
+        topic_names = None
     ranked = []
     for name, (fields, body) in entry_items(files).items():
         project = entry_project(name)
-        if (topic is not None or include_global) and not (
-                (project and project == topic) or (not project and include_global)):
+        if (topic_names is not None or include_global) and not (
+                (project and topic_names is not None and project in topic_names) or (not project and include_global)):
             continue
-        state = review_state.get(name)
-        state = state if isinstance(state, dict) else {}
-        entry_aliases = state.get("aliases")
-        entry_aliases = entry_aliases if isinstance(entry_aliases, list) else []
-        layers = [(fields["name"],), (fields["description"],), entry_aliases, (Path(name).stem,), (body,)]
+        layers = [(fields["name"],), (fields["description"],), (Path(name).stem,), (body,)]
         layers = [tuple(value.casefold() for value in layer if isinstance(value, str)) for layer in layers]
         hits = [0] * len(layers)
         for term in terms:
@@ -104,37 +106,22 @@ def find(store, words, *, here=False, topic=None, include_global=False):
                     hits[index] += 1
                     break
         if any(hits):
-            rank = (-sum(hits), here and project != topic, *(-count for count in hits), name)
-            verify = " [待核实]" if (state.get("status") == "needs-verify"
-                                    and ("old_hash" not in state or state["old_hash"] == digest(files[name]))) else ""
-            line = f"{fields['name']}\t{fields['confirmed']}{verify}\t{fields['description']}\t{store.root / name}"
+            rank = (-sum(hits), here and (topic_names is None or project not in topic_names), *(-count for count in hits), name)
+            line = f"{fields['name']}\t{fields['confirmed']}\t{fields['description']}\t{store.root / name}"
             ranked.append((rank, line))
     for _, line in sorted(ranked):
         print(line)
 
 
-def revert_review(store, files, before, after, target, batch, head, now):
-    # A review can be the first publish after a format migration. Undo its
-    # review changes without restoring files retired by that migration.
-    prepare_publish(before)
-    prepare_publish(after)
-    changed = {name for name in before.keys() | after.keys()
-               if not name.startswith(".state/batches/") and before.get(name) != after.get(name)}
-    for name in changed:
-        if files.get(name) != after.get(name):
-            raise MemoryError("复核批次文件已有后续改动")
-    for name in changed:
-        if name in before:
-            files[name] = before[name]
-        else:
-            files.pop(name, None)
-    files[f".state/batches/{batch}.json"] = dump({
-        "sources": [], "notes": [], "operations": [{"op": "revert", "target": target}],
-        "counts": {"revert": len(changed)}, "time": now.isoformat(),
-    }) + "\n"
-    prepare_publish(files)
-    store.commit(files, batch, head)
-    print("reverted " + batch)
+def resolve_entry(files, target):
+    if not ENTRY.fullmatch(target):
+        matches = [name for name in files if ENTRY.fullmatch(name) and Path(name).stem == target]
+        if len(matches) != 1:
+            raise MemoryError("找不到唯一条目，请用相对路径")
+        target = matches[0]
+    if target not in files:
+        raise MemoryError("找不到指定条目")
+    return target
 
 
 def revert(store, target, now):
@@ -160,10 +147,6 @@ def revert(store, target, now):
         after = store.snapshot(revision)
         parent = store.git("rev-parse", "--verify", revision + "^", optional=True).strip()
         before = store.snapshot(parent)
-        manifest = json.loads(after[f".state/batches/{target}.json"])
-        if manifest.get("kind") == "review":
-            revert_review(store, files, before, after, target, batch, head, now)
-            return
         earlier_directions = json.loads(before.get(".state/directions.json", "{}"))
         batch_directions = json.loads(after.get(".state/directions.json", "{}"))
         changed_directions = {key for key in earlier_directions.keys() | batch_directions.keys()
@@ -186,27 +169,9 @@ def revert(store, target, now):
                 restored[name] = before[name]
             else:
                 files.pop(name, None)
-        if before.get(REVIEW_STATE) != after.get(REVIEW_STATE):
-            current_review = review_entries(json.loads(files[REVIEW_STATE])) if REVIEW_STATE in files else {}
-            before_review = review_entries(json.loads(before[REVIEW_STATE])) if REVIEW_STATE in before else {}
-            after_review = review_entries(json.loads(after[REVIEW_STATE])) if REVIEW_STATE in after else {}
-            changed_review = {key for key in before_review.keys() | after_review.keys()
-                              if before_review.get(key) != after_review.get(key)}
-            for key in changed_review:
-                if current_review.get(key) != after_review.get(key):
-                    raise MemoryError("批次复核状态已有后续改动")
-                if key in before_review:
-                    current_review[key] = before_review[key]
-                else:
-                    current_review.pop(key, None)
-            if current_review or REVIEW_STATE in before:
-                files[REVIEW_STATE] = dump(current_review) + "\n"
-            else:
-                files.pop(REVIEW_STATE, None)
     else:
-        target = resolve_entry(store, files, target)
+        target = resolve_entry(files, target)
         removals[target] = files.pop(target)
-        reset_entry_review(files, target)
     if not removals and not restored and not changed_directions:
         raise MemoryError("批次中没有可撤回的条目")
     for name, value in removals.items():
@@ -239,51 +204,6 @@ def revert(store, target, now):
     print("reverted " + batch)
 
 
-def rescan(store, target, now):
-    """Forget the progress of a batch's sessions that published nothing, so the next run reads them again.
-
-    For recovering from a publisher bug that dropped valid operations. Sessions that already
-    published an entry keep their progress, so the rescan does not duplicate what is there.
-    """
-    head = store.head()
-    files = store.snapshot(head)
-    if not BATCH.fullmatch(target) or f".state/batches/{target}.json" not in files:
-        raise MemoryError("找不到指定批次")
-    record = json.loads(files[f".state/batches/{target}.json"])
-    # Git order also handles two batches created in the same second, when
-    # their filenames differ only by the random suffix.
-    history = store.git("log", "--first-parent", "--format=%(trailers:key=Memory-Batch,valueonly)", head).split()
-    later = history[:history.index(target)] if target in history else [
-        path.removeprefix(".state/batches/").removesuffix(".json")
-        for path in files if path.startswith(".state/batches/") and path > f".state/batches/{target}.json"
-    ]
-    published = set()
-    for batch_id in [target, *later]:
-        manifest = f".state/batches/{batch_id}.json"
-        if manifest in files:
-            published.update(session_key_from_source(key)
-                             for op in json.loads(files[manifest]).get("operations", [])
-                             for key in op.get("sources", []))
-    sessions = [key for key in record.get("sessions", []) if key not in published]
-    sources = {row["source"] + ":" + row["id"]: row for row in read_sources(files)}
-    dropped = [key for key in sessions if sources.pop(key, None) is not None]
-    if not dropped:
-        print("rescan 0")
-        return
-    pending = {row["key"]: row for row in read_rows(files, ".state/pending.jsonl")}
-    set_state(files, sources, pending, json.loads(files.get(".state/aliases.json", "{}")))
-    batch = identifier(now)
-    counts = {"add": 0, "update": 0, "rescan": len(dropped), "conflict": 0}
-    append_report(files, now.date().isoformat(), counts, [], {})
-    files[f".state/batches/{batch}.json"] = dump({
-        "sources": [], "notes": [], "operations": [{"op": "rescan", "target": target}],
-        "counts": counts, "time": now.isoformat(),
-    }) + "\n"
-    prepare_publish(files)
-    store.commit(files, batch, head)
-    print(f"rescan {len(dropped)}（下次运行时用 --since 覆盖这些会话的时间范围）")
-
-
 def status(store):
     head = store.head()
     applied = store.safe(".state/applied") if head else None
@@ -309,17 +229,7 @@ def main():
     batch = commands.add_parser("run")
     batch.add_argument("--dry-run", action="store_true")
     batch.add_argument("--since", help="ISO 日期或时间，默认最近 24 小时")
-    batch.add_argument("--until", help="只处理这个时间之前的对话，用于按时间顺序回放历史")
-    batch.add_argument("--no-review", action="store_true")
     commands.add_parser("note").add_argument("text", nargs="*")
-    correction = commands.add_parser("report")
-    correction.add_argument("entry")
-    correction.add_argument("--reason", required=True)
-    correction.add_argument("--evidence", default="")
-    inspection = commands.add_parser("review")
-    inspection.add_argument("--dry-run", action="store_true")
-    inspection.add_argument("--topic")
-    inspection.add_argument("--force", action="store_true")
     search = commands.add_parser("find")
     scope = search.add_mutually_exclusive_group()
     scope.add_argument("--here", action="store_true", help="搜索当前项目和全局条目")
@@ -327,7 +237,6 @@ def main():
     search.add_argument("--global", dest="include_global", action="store_true", help="搜索全局条目")
     search.add_argument("query", nargs="+")
     commands.add_parser("revert").add_argument("target")
-    commands.add_parser("rescan", help="重新读取某批次里没有发布条目的会话").add_argument("batch")
     commands.add_parser("status")
     args = parser.parse_args()
     os.umask(0o077)
@@ -341,44 +250,24 @@ def main():
     if args.command == "find":
         find(store, args.query, here=args.here, topic=args.topic, include_global=args.include_global)
         return
-    if args.command == "report":
-        report(store, options(home), now, args.entry, args.reason, args.evidence)
-        return
     if args.command == "status":
         status(store)
         return
     if args.command == "run":
         try:
             since = datetime.fromisoformat(args.since.replace("Z", "+00:00")) if args.since else now - timedelta(days=1)
-            until = datetime.fromisoformat(args.until.replace("Z", "+00:00")).timestamp() if args.until else None
         except ValueError:
-            raise MemoryError("--since 和 --until 需要 ISO 日期或时间") from None
+            raise MemoryError("--since 需要 ISO 日期或时间") from None
         config = options(home)
         if args.dry_run:
-            run(store, config, now, since.timestamp(), True, explicit_since=args.since is not None, until=until)
+            run(store, config, now, since.timestamp(), True, explicit_since=args.since is not None)
             return
-    if args.command == "review" and args.dry_run:
-        review(store, options(home), now, dry=True, topic=args.topic, force=args.force)
-        return
     with store.locked():
         store.recover()
         if args.command == "run":
-            summary = run(store, config, now, since.timestamp(), False,
-                          explicit_since=args.since is not None, until=until)
-            if (until is None and not args.no_review and not summary["deferred"].get("budget")
-                    and not any(key.endswith("-budget") for key in summary["skips"])
-                    and not summary.get("global_rules", "").startswith("rules-")):
-                try:
-                    review(store, config, now, automatic=True)
-                except (MemoryError, UnicodeError) as error:
-                    diagnostic = scrub(str(error)) if isinstance(error, MemoryError) else type(error).__name__
-                    print("review " + dump({"failed": diagnostic}), file=sys.stderr, flush=True)
-        elif args.command == "review":
-            review(store, options(home), now, topic=args.topic, force=args.force)
+            run(store, config, now, since.timestamp(), False, explicit_since=args.since is not None)
         elif args.command == "revert":
             revert(store, args.target, now)
-        elif args.command == "rescan":
-            rescan(store, args.batch, now)
 
 
 if __name__ == "__main__":

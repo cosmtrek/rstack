@@ -10,7 +10,7 @@ A correction made in one session can disappear at the next. Put the signal where
 
 ```text
 01 Verify the previous period’s changes and pending outcomes
-02 Scan and triage short messages, workflows, delegation, skills, and hooks
+02 Scan and triage short messages, workflows, delegation, and skills
 03 Trace turning points, diagnose the missing signal, and confirm patches
 04 Apply approved fixes, verify by tier, and archive for follow-up
 ```
@@ -19,7 +19,7 @@ Treat model capability as given and identify the missing signal, noise, or misle
 
 ## 2. Prefer Dynamic Fixes
 
-Documentation and memory require the agent to find them at the right time. A hook runs at the command, a preflight script exposes facts directly, and a wrapper prevents repeatedly assembling the same sequence. Rank likely adoption by command-time hooks or always-present instructions and skill descriptions, followed by skill bodies, then memory. When static patches dominate for several periods, check whether the analysis reached the root cause.
+A preflight script exposes facts when they are needed, and a wrapper puts a repeated sequence behind one entry point. For failures caused by missing context, put the signal in the instructions, skill, or memory that the next session will use at the turning point.
 
 ## 3. Metric Definitions
 
@@ -35,9 +35,9 @@ Each lesson below led to a rule in `scan.py`. Increment `METRICS_VERSION` whenev
 - Compare compatible `rates` per thousand tool calls. Session volumes vary substantially across periods.
 - Start analysis from the last `until` to avoid gaps.
 - Agy child sessions have their own brain records with delegated briefs as apparent user messages. Exclude `nesting_depth > 0` via `conversation_summaries.db` and strip host wrappers like `<USER_REQUEST>`.
-- Remove headless dispatches, automated bots, and cross-thread child sessions when measuring token offload and missed dispatches (at least 60 reads, zero dispatches). Filter using session IDs from `runs/*/meta`, `source=exec` or `sdk-cli`, bot workspaces, and non-user message prefixes.
+- Exclude delegated and automated sessions using run metadata, host session metadata, and bot workspaces.
 
-v14 removes regex intervention and self-correction rates from formal `rates` and decouples skill statistics from those heuristics. `turns.tsv` retains all short user messages with optional hints, and manual counts belong in `retro.md`. `samples.md` contains excerpts and points to `metrics.json` for the full metrics. `entity_regex` enables `flows.repeated_entities`, and `cheatsheet_skill` enables `help.sessions_loaded_cheatsheet`. `flows.adhoc_wrappers` still aggregates scripts and sessions.
+With v15, `rates` covers help lookups, explicit denials, and tool errors per thousand tool calls. Read all short user messages in `turns.tsv`, including untagged rows. Record manually verified counts in `retro.md` and use `samples.md` for excerpts and `metrics.json` for full metrics.
 
 `skill_stats.py` tracks session usage and surfaces three objective sentinels: 28-day idle skills or plugins, long descriptions with low usage, and high explicit `/name` invocation ratios.
 
@@ -45,13 +45,13 @@ v14 removes regex intervention and self-correction rates from formal `rates` and
 
 A common chat retrieval, investigation, and reply workflow took 4–17 steps without errors. Command-level failure counts missed it, especially across multiple CLIs, intervening user messages, and variable-based commands like `"$S" send`.
 
-`flows` divides sessions by user messages and classifies each command by domain. Merge adjacent segments in the same domain within three segments and under 60 minutes. Rank by instances times average steps and report elapsed time, help lookups, and `tool_share`. Configure `entity_regex` to add repeated entities across sessions. The heuristic measures command groups by tool, omits reads, misses workflows spanning domains, and approximates cost using steps and elapsed time.
+`flows.top` ranks workflows. The scanner divides sessions by user messages and classifies each command by domain. Merge adjacent segments in the same domain within three segments and under 60 minutes. Rank by instances times average steps and report elapsed time, help lookups, and `tool_share`. `flows.adhoc_wrappers` counts wrapper scripts and sessions. The heuristic measures command groups by tool, omits reads, misses workflows spanning domains, and approximates cost using steps and elapsed time.
 
-With multiple host and Lead models, differences in `cause=brief`, token offloading, and missed delegation opportunities became useful weekly signals. Version 9 added delegation outcomes, execution friction, and missed dispatches to the weekly scan.
+The `lead` summary covers first-pass and final outcomes, manual fixes, contract gaps, reopened tasks, reviews, and dispatch efficiency. Breakdowns by Lead and stage help identify where failures recur.
 
 ## 5. Replay with Fresh, Unprompted Sessions
 
-Verify deterministic scripts, hooks, and ledger behavior with unit tests and fixtures. CI includes `lib/tests` and `skills/agent-retro/tests`. Use targeted read-only replays for high-risk prompt or behavioral rules. For tasks originally involving writes, ask for the steps.
+Verify deterministic scripts and ledger behavior with unit tests and fixtures. CI includes `lib/tests` and `skills/agent-retro/tests`. Use targeted read-only replays for high-risk prompt or behavioral rules. For tasks originally involving writes, ask for the steps.
 
 A replay uses the live case `cwd`, including uncommitted changes and available installed skills. Prepare a separate checkout and set `cwd` to it for a historical comparison. Every case needs an effective assertion. Use `expected` for a tool-free model judge, or `must_contain` and `must_not_contain` for concrete patterns. Regexes can misread negation, so inspect the answer in context.
 
@@ -59,11 +59,11 @@ Run `replay.py --out <period-directory> --only <case-ids>` to rerun selected cas
 
 ## 6. Evaluate the Retrospective
 
-Use the [on-demand checklist](references/tune.md) when a concrete problem arises in the retrospective itself. Trace it to original turns, coverage, workflow or delegation records, or evidence from guard hooks. For items marked `待验证`, check whether the scenario recurred and whether the recorded evidence can answer the question. Compare manually reviewed intervention frequencies in equivalent windows and account for `METRICS_VERSION` and configuration.
+Use the [on-demand checklist](references/tune.md) when a concrete problem arises in the retrospective itself. Trace it to original turns, coverage, workflow or delegation records, and tool error samples. For items marked `待验证`, check whether the scenario recurred and whether the recorded evidence can answer the question. Compare manually reviewed intervention frequencies in equivalent windows and account for `METRICS_VERSION` and configuration.
 
 ## 7. Boundaries
 
-- Restrict changes to personal hooks, scripts, skills, shared instructions, memory, and reports. Give advice for business code and team repository agent settings.
+- Restrict changes to personal scripts, skills, shared instructions, memory, and reports. Give advice for business code and team repository agent settings.
 - Keep local rules, regexes, cases, and restrictions under `$RSTACK_HOME`. Publish reusable mechanisms and fixes only, and run `scripts/check_public.sh` before commit. Scripts refuse output inside the repository to keep private case material out.
 - Logging, scan definition corrections, and factual memory corrections can proceed immediately. Behavioral changes go through the confirmation table first.
-- Suggest changes in user habits without applying them. Prefer scripts for improvements needed on hosts where the hook is unavailable.
+- Suggest changes in user habits without applying them.

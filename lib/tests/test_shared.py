@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from lib.rstack_shared import paths, sessions, tool_classify
+from lib.rstack_shared import paths, sessions
 
 
 class Fixtures(unittest.TestCase):
@@ -36,11 +36,10 @@ from pathlib import Path
 import sys
 assert sys.flags.isolated
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib.rstack_shared import paths, sessions, tool_classify
+from lib.rstack_shared import paths, sessions
 assert (paths.repo_root() / "lib").samefile(Path(__file__).resolve().parents[1] / "lib")
 assert sessions.AgySummary((), "", None, None).depth is None
 assert sessions.DiscoveredSession("agy", Path("test"), "session").archived is False
-assert tool_classify.kind("Read", {}) == "read"
 """)
         # Put the generated entry and package symlink under a synthetic checkout.
         (self.root / "checkout/lib").symlink_to(ROOT / "lib", target_is_directory=True)
@@ -284,36 +283,3 @@ class SessionTests(Fixtures):
         self.assertEqual(sessions.agy_command("run_command", args), "false")
         self.assertEqual(sessions.agy_file_path(args), "/fixture")
         self.assertEqual(sessions.agy_result_error(result, call), "Exit code 1 exited with code 1")
-
-
-class ToolClassificationTests(unittest.TestCase):
-    def test_threshold_reads_environment_on_each_call(self):
-        with patch.dict(os.environ):
-            os.environ.pop("NUDGE_THRESHOLD", None)
-            self.assertEqual(tool_classify.get_threshold(), tool_classify.DEFAULT_THRESHOLD)
-            os.environ["NUDGE_THRESHOLD"] = "42"
-            self.assertEqual(tool_classify.get_threshold(), 42)
-
-    def test_dispatch_and_extraction(self):
-        command = 'cat dispatch.sh && echo "$(bash ./dispatch.sh test)"'
-        sites = list(tool_classify.dispatch_sites(command))
-        self.assertEqual(len(sites), 1)
-        self.assertEqual(sites[0][0], "bash ./dispatch.sh test")
-        self.assertTrue(tool_classify.is_dispatch(command))
-        self.assertFalse(tool_classify.is_dispatch("cat dispatch.sh # dispatch.sh"))
-        self.assertEqual(tool_classify.extract_commands("run_command", {"CommandLine": "ls"}), ["ls"])
-        raw = '{"cmd":"ls"}\n{"command":"pwd"}'
-        self.assertEqual(tool_classify.extract_commands("exec_command", {"arguments": raw}), ["ls", "pwd"])
-        self.assertEqual(tool_classify.extract_commands("Read", "ls"), [])
-
-    def test_tool_kinds(self):
-        self.assertEqual(tool_classify.DELEGATE_TOOLS, {
-            "mcp_t3-code_delegate_task", "mcp__t3-code__delegate_task", "delegate_task",
-        })
-        for name in tool_classify.DELEGATE_TOOLS:
-            self.assertEqual(tool_classify.kind(name, {}), "reset")
-        for name, args, expected in (
-            ("Bash", {"command": "./dispatch.sh"}, "reset"), ("Bash", "git push", "reset"),
-            ("apply_patch", {}, "reset"), ("update_plan", {}, "skip"), ("Read", {}, "read"),
-        ):
-            self.assertEqual(tool_classify.kind(name, args), expected)

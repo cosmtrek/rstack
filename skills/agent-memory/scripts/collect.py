@@ -218,19 +218,6 @@ def assign_project(identity, remote, names, reserved):
     return key
 
 
-def retarget_aliases(aliases, previous, current, canonical):
-    """Flatten the changed repository's alias family onto its live key."""
-    family = {previous, current}
-    while True:
-        related = {key for old, new in aliases.items() if {old, new} & family for key in (old, new)}
-        if related <= family:
-            break
-        family.update(related)
-    for key in family:
-        aliases.pop(key, None)
-    aliases.update((key, current) for key in sorted(family - canonical))
-
-
 def topic_for(cwd, state, config):
     if not cwd or not Path(cwd).is_absolute():
         return "", ""
@@ -279,10 +266,9 @@ def topic_for(cwd, state, config):
             remote = inspect_git(root, "config", "--get", "remote." + sorted(remotes)[0] + ".url")
     identity = remote_identity(remote, config.get("ssh_aliases", {})) if remote else ""
     key = assign_project(identity or root, bool(identity), state.setdefault("names", {}), keys.values())
-    prior = keys.get(root)
     keys[root] = key
-    if prior and (prior != key or state.get("topics")):
-        retarget_aliases(state.setdefault("topics", {}), prior, key, set(keys.values()))
+    # A canonical key can be reused after a remote changes back.
+    state.get("topics", {}).pop(key, None)
     roots[top or cwd] = root
     return key, top or root
 

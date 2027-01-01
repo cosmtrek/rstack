@@ -177,19 +177,6 @@ class DistillGroups(Fixture):
                           ("pending-old", "fresh-old", "pending-new", "fresh-new")])
         self.assertEqual(summary["pending"], 0)
 
-    def test_until_partial_session_stays_single(self):
-        self.session("partial", 0)
-        self.session("partial", 4, append=True)
-        self.session("early-one", 1)
-        self.session("early-two", 2)
-        cutoff = (NOW - timedelta(minutes=10) + timedelta(seconds=3)).isoformat()
-        _, summary, distill, _ = self.run_stub("--until", cutoff)
-        self.assertEqual(len(distill), 2)
-        self.assertEqual(len(distill[0][1]["turns"]), 1)
-        self.assertEqual(len(distill[1][1]["sessions"]), 2)
-        self.assertEqual(summary["deferred"], {"until": 1})
-        self.assertEqual(len(self.states()["partial"]["seen"]), 1)
-
     def test_group_byte_limit_counts_the_prepared_utf8_input(self):
         for index in range(2):
             self.session(f"review-{index}", index, bodies=["Prefer 简短评审。"])

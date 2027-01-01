@@ -24,7 +24,7 @@ The current Antigravity (agy), Codex, or Claude Code thread is the Lead, regardl
 
 The Lead owns user decisions, final review, and external writes (pushes, releases, deployments, configuration, database changes, messages, and authorization or settings changes). If asked to delegate an external write, propose a split or handle it directly.
 
-Tell the user the phase, backend model, and ETA in one line. Reassess delegation on task arrival, implementation approval, and repeated reads. agy and Claude can receive nudges from `hooks/posttool_delegate_nudge.py`. Track your call count in other hosts.
+Tell the user the phase, backend model, and ETA in one line. Reassess delegation on task arrival, implementation approval, and repeated reads.
 
 ## Contract
 
@@ -41,10 +41,10 @@ REVIEW_BASE=<ref> "$DG/dispatch.sh" <workdir> <label>
 
 Use literal `结论` (findings) and `代码` (code), and `STAGE=侦察|施工|评审|评估` (recon, implementation, design review, independent evaluation). Enter `审查` (code review) through `REVIEW_BASE=`. Add `TASK=<task_id>` to associate a blind review with an existing ledger task. Score the latest round of that task before dispatching the linked review, or explicitly override with `ALLOW_UNSCORED=1`.
 
-- Recon and implementation default to the latest Codex `sol` at medium effort. Code review defaults to the latest Codex `astra` at high effort. Codex and agy are the primary backends. Implementation and resumption require Codex. Claude remains available for stateless read-only work in compatibility mode.
-- Design review and independent evaluation default to agy `gemini-4-carbon-medium` when the Lead is not agy. For agy Leads, both switch to Codex `astra` at high effort. Configure this via `alt_when_same_cli_as_lead`.
-- Dispatch detects the current `lead_cli` and `lead_model` first and falls back to private `lead` settings. Override detection with `LEAD_CLI=` and `LEAD_MODEL=`. Use `CLI=`, `MODEL=`, and `EFFORT=` to override the execution backend. A Codex family such as `MODEL=sol` or `MODEL=terra` selects its latest model. `MODEL=default` uses the backend default.
+- Recon and implementation default to the latest Codex `sol` at medium effort. Code review, design review, and independent evaluation default to the latest Codex `astra` at high effort. Codex is the execution backend for all stages.
+- Dispatch detects the current `lead_cli` and `lead_model` first and falls back to private `lead` settings. Override detection with `LEAD_CLI=` and `LEAD_MODEL=`. Use `MODEL=` and `EFFORT=` to override stage settings. A Codex family such as `MODEL=sol` or `MODEL=terra` selects its latest model. `MODEL=default` uses the backend default.
 - Honor user model overrides per stage throughout the task (`model_src=override`). Acknowledge multi-stage changes. Resumptions keep the original model.
+- Set `ADD_DIRS="dir1 dir2"` to pass extra directories to Codex via `--add-dir` on fresh workspace-write runs and `writable_roots` on resume.
 - Use `RESUME=` for quick corrections within the original Codex session and stage, including first-round review repairs in the implementation session. Send only the incremental brief.
 - Use `TASK=<task_id>` to start a clean session under the original ledger task for cross-stage rework (external review rejection, mainline merge conflicts, or scope changes), a different worktree, or once the session has reached four rounds. Supply a self-contained current effective contract with the applicable invariants, authorized scope, change logic, risk boundaries, and acceptance commands. `dispatch.sh` warns when a resume would be round four or later and continues the dispatch.
 - Launch concurrent calls in the same turn with distinct labels and wait for completion notifications. Avoid polling and sleep loops. Use agy `run_command` with `WaitMsBeforeAsync` of 1000–3000 and a suitable `NotificationTimeoutSeconds` (e.g. 1800), Codex background command sessions, or Claude Bash `run_in_background: true`. Run creation is atomic and ledger writes are locked.
@@ -59,8 +59,8 @@ STAGE=评审 "$DG/dispatch.sh" <workdir> <review-material.md> 结论 <label>
 
 Dispatch before deciding on hard-to-reverse data models, protocols, public interfaces, migrations, cross-module or cross-platform designs, formal PRDs, and user requests for a second perspective. Look at coupling as well as size. Multi-entry authorization or policy, cross-client state machines, and broad retirement of old contracts are good candidates. Skip simple designs with a single reasonable solution.
 
-- Choose a different model family than the Lead. For an agy Lead, the default fallback is Codex `astra` at high effort. Override via `stages.design`, `CLI=`, or `MODEL=`. agy uses automatic review with explicit read-only constraints and workspace comparison afterward. Codex uses a read-only sandbox. Claude disables write tools and refuses permission prompts.
-- Include the goal and background, the proposal, settled constraints and decisions marked as out of scope, and separate lists of verified facts and assumptions. Omit your reasoning about why you selected the design, and follow `references/design-review.md` for reviewer constraints. Inline material from outside the workspace or use `ADD_DIRS` for agy and Claude read access. Codex can already read outside the workspace.
+- Choose a different model family than the Lead. Codex uses a read-only sandbox and defaults to `astra` at high effort. Override via `stages.design`, `MODEL=`, or `EFFORT=`.
+- Include the goal and background, the proposal, settled constraints and decisions marked as out of scope, and separate lists of verified facts and assumptions. Omit your reasoning about why you selected the design, and follow `references/design-review.md` for reviewer constraints.
 - Start a fresh stateless review after major revisions. Limit review to two rounds on one proposal.
 - Show the user accepted findings with their changes, rejected findings with one-line reasons, and questions they must decide. Stop for a user decision or when rejecting a blocking or important finding. Otherwise proceed, subject to the user overruling a rejection.
 
@@ -88,7 +88,7 @@ Use blind evaluation for judgment-heavy work such as architecture options, PRD f
 
 - **Keep it independent.** Supply only the original request, repository, and verified facts. Withhold Lead drafts, conclusions, and recon reports. Ask the evaluator to label claims as observed, inferred, or speculative.
 - **Triangulate and adjudicate.** Run alongside the Lead's analysis. Use agreement to raise confidence, resolve conflicts against the code, and spot-check unique findings before giving the user one combined conclusion.
-- **Routing.** For an agy Lead the default fallback is Codex `astra` at high effort. Configure cross-family routing in `stages.eval` or override with `CLI=`, `MODEL=`, or `EFFORT=`. Evaluation is stateless. Send revised material with `TASK=<task_id> STAGE=评估`.
+- **Routing.** Evaluation defaults to Codex `astra` at high effort. Configure model routing in `stages.eval` or override with `MODEL=` or `EFFORT=`. Evaluation is stateless. Send revised material with `TASK=<task_id> STAGE=评估`.
 
 ## Verify
 
@@ -112,8 +112,7 @@ Score code review after final verification and design review after the decision.
 For focused reviews, model switches, or weekly follow-up with `agent-retro`, use:
 
 - `$DG/ledger.py stats --since <date> [--by-model] [--by-lead]` for first-pass outcomes, reviewed versus unreviewed implementation, review adoption and misses, and model comparisons.
-- `$DG/ledger.py efficiency --since <date>` for execution efficiency and token distribution across three hosts.
-- `$DG/timing.py --since <date>` for dispatch timing and outcomes, including dispatch after nudges.
-- Diagnose slow rounds individually. Environment failures point to sandbox, credentials, or network issues. Many commands without environment failures or `brief` rework point to overly broad scope, vague stop criteria, or unverified facts. Persistently little offloaded work warrants checking for missed dispatches.
+- `$DG/ledger.py efficiency --since <date>` for dispatch duration, command failures, environment failures by stage, and the five slowest runs.
+- Diagnose slow rounds individually. Environment failures point to sandbox, credentials, or network issues. Many commands without environment failures or `brief` rework point to overly broad scope, vague stop criteria, or unverified facts.
 
 Put local restrictions and model choices in `envelope.local.md` and `agent-lead.json`. Share general principles and script fixes in this repository and run `bash scripts/check_public.sh` before committing.

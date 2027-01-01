@@ -5,7 +5,7 @@ description: Look up and submit durable facts, preferences, and decisions shared
 
 # Shared Memory Across Agents
 
-- Search with `rstack-memory find <word> [word…]`. Results matching all terms rank first, then by entry name, description, alias, filename, and body. Use `--here` to prioritize the current project while including global entries, `--topic <project>` to restrict the project, and `--global` to search global entries alone or alongside `--topic`. Results show the confirmation date, description, and absolute path. `[待核实]` is the CLI's literal marker for entries awaiting verification.
+- Search with `rstack-memory find <word> [word…]`. Results matching all terms rank first, then by entry name, description, filename, and body. Use `--here` to prioritize the current project while including global entries, `--topic <project>` to restrict the project, and `--global` to search global entries alone or alongside `--topic`. Results show the confirmation date, description, and absolute path.
 - Browse the top-level `MEMORY.md` and `projects/<current-repository>/MEMORY.md`, then open individual entries as needed. The top index lists `global/` entries and project links. The project index shows the direction and local entries. Directory determines scope and `type` describes the entry's content.
 - The nightly scan captures facts users confirm in conversation. If a user asks all agents to remember something, or you verify a fact the conversation does not contain, use `rstack-memory note <content>` with the reason, or pass it on standard input. Notes are consolidated the next day. Claude continues using its own automatic memory and need only record each fact once.
 - Apply shared instructions, repository reality, the agent's native memory, and global memory in that order. Claude keeps its native project memory.
@@ -18,13 +18,6 @@ Write the claim first. Use `**Why:**` for the rationale and `**How to apply:**` 
 - `project` covers project preferences, reasons invisible in code, rejected options and reopening conditions, cross-repository or environment agreements, release and operations boundaries, ownership, and goals or deadlines with absolute dates. Rationale is required and application guidance is optional.
 - `reference` covers hosts, dashboards, channels, accounts, entry commands, and important pitfalls. Lists of around 15 lines are fine. Put longer procedures in repository documentation. Both sections are optional.
 
+Use `rstack-memory run` for nightly incremental distillation. An explicit `--since <ISO date or time>` sets the scan window. A `--dry-run` previews the batch and charges model usage to the daily budget.
+
 Use `rstack-memory status` to check the store and `rstack-memory revert <batch|entry-path>` to undo a batch or withdraw an entry. See [DESIGN.md](DESIGN.md) for publishing and recovery.
-
-## Verify Before Use and Correct During Work
-
-- `user`: Use stable preferences. Follow explicit instructions for the current request. Treat a change as durable after the user confirms it.
-- `feedback`: Verify scope and current instructions. Check standing authorization against current permissions and the task boundary.
-- `project`: Check current repository facts, project conventions, and absolute dates. Verify evidence of renames, migrations, deletions, or expiration.
-- `reference`: Check current paths, commands, entry points, and environment coordinates as needed. Verify the relevant source first for `[待核实]` entries.
-
-If evidence contradicts an entry, run `rstack-memory report <relative-path|absolute-path-in-store|unique-filename-stem> --reason <reason> [--evidence <repository-file[:line]-or-other-reference>]`. Provide a verifiable reason and omit credentials. Each report gets its own ID and writes only to the inbox without taking the publish lock. Review groups queued reports with the same resolved entry, version, reason, and evidence. Daily incremental publishing attempts review for queued reports, literal changed repository paths in an entry, or expired dates. Maintainers can preview with `review --dry-run` (counts against model budget), scope with `review --topic <project>`, or bypass the manual rotation cooldown with `--force`. Review ties verification markers to the full entry version and preserves historical aliases. Legacy status rows without a version remain readable. The publishing flow owns entry bodies and confirmation dates.

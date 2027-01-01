@@ -11,10 +11,10 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from test_memory import ENTRY, Fixture, NOW, SCRIPTS, STUB, claude_rows, model_op, write_rows
-from collect import collect, topic_for
+from test_memory import Fixture, NOW, SCRIPTS, STUB, claude_rows, model_op, write_rows
+from collect import collect
 from common import dump, jsonl
-from pipeline import identifier, run
+from pipeline import Budget, identifier, run
 from publish import apply_operations, read_sources, rebuild_indexes
 from sessions import Session, read_session
 
@@ -145,7 +145,7 @@ class ReviewRegressions(Fixture):
         batch = identifier(NOW)
         operations = [dict(model_op(), name=f"Existing item {i}", claim="Repeated old context. " * 290)
                       for i in range(31)]
-        apply_operations(files, operations, {"claude:fixture:1"}, [], {}, NOW.date().isoformat(), batch)
+        apply_operations(files, operations, {"claude:fixture:1"}, [], NOW.date().isoformat(), batch)
         tombs = [{"claim":"Old context. " * 300,"scope":"global","source_key":f"old:{i}"}
                  for i in range(38)]
         files[".state/tombstones.jsonl"] = jsonl(tombs)
@@ -166,7 +166,7 @@ class ReviewRegressions(Fixture):
                   scope="topic:" + topic)
         if update:
             op.update(op="update", target=f"projects/{topic}/project-direction.md")
-        apply_operations(files, [op], {source}, [], {}, NOW.date().isoformat(), batch, known_topics={topic})
+        apply_operations(files, [op], {source}, [], NOW.date().isoformat(), batch, known_topics={topic})
         directions = json.loads(files.get(".state/directions.json", "{}"))
         directions[topic] = direction
         files[".state/directions.json"] = dump(directions)
@@ -200,87 +200,13 @@ class ReviewRegressions(Fixture):
                dict(model_op("claude:fixture:c", claim="Third claim."), name="任意", slug="reply-sends-confirmed-text"),
                dict(model_op("claude:fixture:d", claim="Fourth claim."), name="Ignored", slug="Not A Slug")]
         counts = apply_operations(files, ops, {"claude:fixture:a", "claude:fixture:b", "claude:fixture:c",
-                                               "claude:fixture:d"}, [], {}, today, batch)[0]
+                                               "claude:fixture:d"}, [], today, batch)[0]
         entries = sorted(name for name in files if name.startswith("global/"))
         self.assertEqual(counts["add"], 4, files.get(f"log/{today}.md"))
         self.assertIn("global/bot.md", entries)
         self.assertTrue(any(name.startswith("global/bot-") for name in entries), entries)
         self.assertIn("global/reply-sends-confirmed-text.md", entries)
         self.assertIn("global/ignored.md", entries)
-
-    def test_rescan_rereads_sessions_that_published_nothing(self):
-        self.stub("import json\nprint(json.dumps({'candidates': []}))\n")
-        write_rows(self.claude, claude_rows())
-        self.cli("run")
-        again = self.cli("run")
-        self.assertEqual(self.summary(again)["distill_calls"], 0)
-        batch = next(name for name, value in self.store.snapshot().items()
-                     if name.startswith(".state/batches/") and json.loads(value).get("sessions"))
-        batch = batch.removeprefix(".state/batches/").removesuffix(".json")
-        self.assertIn("rescan 1", self.cli("rescan", batch).stdout)
-        since = (NOW - timedelta(days=1)).isoformat()
-        self.assertEqual(self.summary(self.cli("run", "--since", since))["distill_calls"], 1)
-
-    def test_rescan_preserves_colon_session_published_in_a_later_batch(self):
-        published = "claude:team:published"
-        unread = "claude:team:unread"
-        rows = [{"source": "claude", "id": key.removeprefix("claude:"), "seen": [key + ":turn"],
-                 "path": str(file), "offset": 0}
-                for key, file in ((published, self.claude), (unread, self.claude.with_name("unread.jsonl")))]
-        batch = identifier(NOW)
-        files = {"MEMORY.md": "# Global memory\n\n", ".state/sources.jsonl": jsonl(rows),
-                 f".state/batches/{batch}.json": dump({"notes": [], "sessions": [published, unread]})}
-        self.legacy_commit(files, batch)
-        write_rows(self.claude, claude_rows(sid="team:published"))
-        self.cli("run", "--no-review")
-        self.assertIn(ENTRY, self.store.snapshot())
-        self.assertIn("rescan 1", self.cli("rescan", batch).stdout)
-        self.assertEqual([row["id"] for row in read_sources(self.store.snapshot())], ["team:published"])
-
-    def test_R7_remote_change_back_publishes_using_current_topic(self):
-        repo = self.root / "repository"
-        repo.mkdir()
-        subprocess.run(["git","-C",str(repo),"init","-q"], check=True)
-        ref_a, ref_b = "https://git.example.com/team/a", "https://git.example.com/team/b"
-        subprocess.run(["git","-C",str(repo),"remote","add","origin",ref_a], check=True)
-        state = {}
-        first, _ = topic_for(str(repo), state, {})
-        self.project_batch(first, "Start", "Decision")
-        original = self.store.snapshot()[f"projects/{first}/project-direction.md"]
-        subprocess.run(["git","-C",str(repo),"remote","set-url","origin",ref_b], check=True)
-        second, _ = topic_for(str(repo), state, {})
-        files = self.store.snapshot()
-        batch = identifier(NOW)
-        apply_operations(files, [], set(), [], state["topics"], NOW.date().isoformat(), batch)
-        files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
-        self.store.commit(files, batch, self.store.head())
-        self.assertEqual((first, second), ("a", "b"))
-        self.assertEqual(files[f"projects/{second}/project-direction.md"], original)
-        self.assertNotIn(f"projects/{first}/MEMORY.md", files)
-        self.assertIn("Start", files[f"projects/{second}/MEMORY.md"])
-        subprocess.run(["git","-C",str(repo),"remote","set-url","origin",ref_a], check=True)
-        topic_for(str(repo), state, {})
-        batch = identifier(NOW)
-        apply_operations(files, [], set(), [], state["topics"], NOW.date().isoformat(), batch)
-        files[".state/batches/" + batch + ".json"] = dump({"notes":[]})
-        self.store.commit(files, batch, self.store.head())
-        self.assertEqual(self.store.snapshot()[f"projects/{first}/project-direction.md"], original)
-        self.assertEqual(state["topics"], {second:first})
-
-    def test_alias_move_preserves_both_files_when_project_paths_collide(self):
-        self.project_batch("old", "Old direction", "Old project decision")
-        self.project_batch("new", "Current direction", "Current project decision")
-        files = self.store.snapshot()
-        old = files["projects/old/project-direction.md"]
-        current = files["projects/new/project-direction.md"]
-        batch = identifier(NOW)
-        apply_operations(files, [], set(), [], {"old": "new"}, NOW.date().isoformat(), batch)
-        files[f".state/batches/{batch}.json"] = dump({"notes": []})
-        self.store.commit(files, batch, self.store.head())
-        self.assertEqual(files["projects/new/project-direction-old.md"], old)
-        self.assertEqual(files["projects/new/project-direction.md"], current)
-        self.assertIn("Current direction", files["projects/new/MEMORY.md"])
-        self.assertFalse((self.store.root / "projects/old").exists())
 
     def test_R8_unreadable_or_incomplete_rules_defer_inputs(self):
         rules = self.root / "rules.md"
@@ -324,6 +250,30 @@ class ReviewRegressions(Fixture):
         self.assertEqual(self.summary(denied)["distill_calls"],0)
         self.assertEqual(json.loads(ledger.read_text())["tokens"],348)
         self.assertFalse(self.store.root.exists())
+
+    def test_legacy_budget_keys_are_ignored_and_dropped_on_write(self):
+        ledger = self.home / "memory-budget.json"
+        today = NOW.date().isoformat()
+        previous = "2020-01-01"
+        for key in ("review", "review_days"):
+            with self.subTest(key=key):
+                ledger.write_text(dump({
+                    "date": today, "tokens": 700, "days": {today: 600, previous: 250},
+                    key: {today: 200}, "unknown": [],
+                }))
+                budget = Budget(self.home, {"daily_tokens": 1000, "output_token_reserve": 128}, today)
+                self.assertEqual(budget.spent, 600)
+                self.assertIsNone(budget.reserve_call(273, 0))
+                self.assertEqual(budget.reserve_call(272, 0), 128)
+                budget.reconcile(400, 300)
+                self.assertEqual(json.loads(ledger.read_text()), {
+                    "date": today, "tokens": 900, "days": {today: 900, previous: 250},
+                })
+
+    def test_legacy_review_config_keys_are_ignored(self):
+        self.configure(review_budget_ratio="obsolete", review_max_entries=None, review_cooldown_days=-1)
+        note_id = self.cli("note", "Keep release decisions in the project notes.").stdout.strip()
+        self.assertIn(note_id, dict(self.store.notes()))
 
     def test_missing_runtime_refunds_budget(self):
         # A timer whose PATH lacks node makes the codex launcher exit 127 before any model call.
@@ -380,74 +330,12 @@ with store.locked():
         self.assertEqual(status["head"], self.store.head())
         self.assertFalse(marker.exists())
         self.assertTrue(all(path.exists() for path in root_temps + projected_temps))
-        self.cli("run", "--no-review")
+        self.cli("run")
         self.assertTrue(json.loads(self.cli("status").stdout)["reconciled"])
         self.assertFalse(list(self.store.root.glob(".write-*")))
         self.assertTrue(all(not path.exists() for path in projected_temps))
         self.assertEqual(concurrent.read_text(), "In-progress note")
         self.assertIn("MEMORY.md", self.store.snapshot())
-
-    def test_report_only_writes_inbox_while_publish_lock_is_held(self):
-        files, batch, head = self.batch()
-        code = """
-import os, runpy, sys
-from pathlib import Path
-script, entry, inbox = sys.argv[1:]
-inbox = Path(inbox)
-def check_write(event, args):
-    if event == "open":
-        path, _, flags = args
-        paths = [path] if isinstance(path, (str, bytes)) and path != os.devnull and (
-            flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)) else ()
-    elif event == "os.rename":
-        paths = args[:2]
-    elif event in ("os.mkdir", "os.remove", "os.rmdir"):
-        paths = args[:1]
-    else:
-        return
-    assert all(Path(os.fsdecode(path)).is_relative_to(inbox) for path in paths), (event, paths)
-sys.addaudithook(check_write)
-sys.argv = [script, "report", entry, "--reason", "Check wording"]
-runpy.run_path(script, run_name="__main__")
-"""
-        inbox = self.store.root / "inbox"
-        with self.store.locked():
-            head = self.store.commit(files, batch, head)
-            result = subprocess.run([sys.executable, "-IB", "-c", code, str(SCRIPTS / "rstack-memory"),
-                                     ENTRY, str(inbox)], env=self.env, cwd=self.root,
-                                    capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        rid = result.stdout.strip()
-        self.assertTrue((inbox / "reports" / f"{rid}.json").is_file())
-        self.assertEqual(self.store.head(), head)
-
-    def test_orphan_reports_get_a_revertible_cleanup_batch_without_model_calls(self):
-        files, batch, head = self.batch()
-        with self.store.locked():
-            self.store.commit(files, batch, head)
-        rid = self.cli("report", ENTRY, "--reason", "Check wording").stdout.strip()
-        inbox = self.store.root / f"inbox/reports/{rid}.json"
-        self.cli("revert", ENTRY)
-        before = self.store.snapshot()
-        head = self.store.head()
-        self.stub("raise AssertionError('orphan must not reach the model')")
-        preview = json.loads(self.cli("review", "--dry-run").stdout.removeprefix("review "))
-        self.assertEqual(preview, {"selected": 0, "calls": 0, "reports": 1, "dry_run": True})
-        self.assertEqual(self.store.head(), head)
-        self.assertTrue(inbox.exists())
-        result = json.loads(self.cli("review").stdout.removeprefix("review "))
-        self.assertEqual(result, {"selected": 0, "calls": 0, "reports": 1, "dry_run": False})
-        self.assertFalse((self.home / "memory-budget.json").exists())
-        self.assertFalse(inbox.exists())
-        batch = self.store.git("log", "-1", "--format=%(trailers:key=Memory-Batch,valueonly)").strip()
-        manifest = json.loads(self.store.snapshot()[f".state/batches/{batch}.json"])
-        self.assertEqual(manifest["kind"], "review")
-        self.assertEqual(manifest["reports"], [rid])
-        self.cli("revert", batch)
-        after = self.store.snapshot()
-        self.assertEqual({name: value for name, value in after.items() if not name.startswith(".state/batches/")},
-                         {name: value for name, value in before.items() if not name.startswith(".state/batches/")})
-        self.assertFalse(inbox.exists())
 
     def test_R11_corrupt_middle_line_resynchronizes_partial_tail_stays_pending(self):
         first = claude_rows("Prefer this incomplete turn.")[:1]

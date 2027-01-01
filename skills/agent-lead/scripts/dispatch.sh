@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# 把契约派给独立会话（codex / agy / claude）执行。必须放后台异步调用，不自己写等待循环；结束时打印 task / run 并自动记台账。
+# 把契约派给独立会话（codex）执行。必须放后台异步调用，不自己写等待循环；结束时打印 task / run 并自动记台账。
 #
 # 新派：dispatch.sh <workdir> <brief.md> <结论|代码> <标签>
 # 续派：RESUME=<task_id | run 目录> dispatch.sh - <brief.md>     # brief 只写增量（仅 codex 会话支持续派）
 # 返工开新会话：TASK=<原 task_id> dispatch.sh <workdir> <brief.md> <结论|代码> <标签>   # 记到原任务下
 # 审查：REVIEW_BASE=<ref> dispatch.sh <workdir> <标签>   # 每次新开只读会话，独立审查相对 Git 基线的变更
 # 侦察转施工：TASK=<原 task_id> dispatch.sh <workdir> <brief.md> 代码 <标签>
-# 方案评审：STAGE=评审 dispatch.sh <workdir> <评审材料.md> 结论 <标签>   # 施工前评方案；默认选与当前 Lead 异构的模型族，无状态不续派
-# 独立评估：STAGE=评估 dispatch.sh <workdir> <brief.md> 结论 <标签>   # 不给主管结论的第二视角；默认与评审相同的异构路由，无状态不续派
+# 方案评审：STAGE=评审 dispatch.sh <workdir> <评审材料.md> 结论 <标签>   # 施工前评方案；默认用 astra，无状态不续派
+# 独立评估：STAGE=评估 dispatch.sh <workdir> <brief.md> 结论 <标签>   # 不给主管结论的第二视角；默认用 astra，无状态不续派
 #
-#   交付物「结论」：侦察、排查、盘点、评审、评估、审查；工作区出现改动会告警。支持 codex / agy / claude 后端。
-#   交付物「代码」：施工。现阶段固定走 codex（workspace-write 沙箱 + RESUME 续派）。
+#   交付物「结论」：侦察、排查、盘点、评审、评估、审查；工作区出现改动会告警。使用 codex 后端。
+#   交付物「代码」：施工。使用 codex（workspace-write 沙箱 + RESUME 续派）。
 #   配置从 $AGENT_LEAD_CONFIG（默认 $RSTACK_HOME/config/agent-lead.json）读取，格式见 config.example.json：
 #     侦察 / 施工默认 codex 最新 sol（medium），审查默认 codex 最新 astra（high）；
-#     方案评审默认选异构模型族：Lead 非 agy 时走 agy（gemini-4-carbon-medium），Lead 为 agy 时自动切到 codex 最新 astra（high）。
+#     方案评审和独立评估默认使用 codex 最新 astra（high）。
 #     当前 Lead（lead_cli / lead_model）优先从会话环境自动识别，识别不到回退配置 lead，也可传 LEAD_CLI / LEAD_MODEL 覆盖，自动记入台账。
-#     CLI=codex|agy|claude 指定后端，MODEL 写完整名或 codex 系列名（terra = 该系列最新版），MODEL=default 用后端自身配置；
+#     CLI=codex 指定后端，MODEL 写完整名或 codex 系列名（terra = 该系列最新版），MODEL=default 用后端自身配置；
 #     和该环节默认路由不同的记为 model_src=override。续派、审查后的修复沿用首派的模型。
 #
 # 环境变量：STAGE=侦察|施工|评审|评估（不写按交付物推断：代码 → 施工，结论 → 侦察；审查只能经 REVIEW_BASE= 进入）；ORIGIN=user|me（默认 me）；
@@ -365,14 +365,6 @@ main() {
       add_cache_dir "$cfg_dir"
     done
   } <<< "$resolved"
-  if [[ $deliver == 代码 && $backend != codex ]]; then
-    echo "派发拒绝：施工（交付物=代码）现阶段只支持 codex 后端（需 workspace-write 沙箱与 RESUME 续派）；收到 CLI=${backend}。" >&2
-    exit 2
-  fi
-  if [[ -n $prev && $backend != codex ]]; then
-    echo "续派失败：RESUME 仅支持 codex 会话，收到 CLI=${backend}。" >&2
-    exit 2
-  fi
   local snapshot="" tmpw="" gitw=""
   if [[ $stage != 审查 ]]; then
     # 校验、归档和 prompt 一律使用同一份 brief，后续不再读取原路径。
@@ -482,15 +474,6 @@ main() {
 - Build your own assessment strictly from the raw request, verified facts in this brief, and read-only repository inspection. Draw your own conclusions independently of any prior draft and make assumptions explicit.
 - Label each substantive claim as **observed** (cite file:line or command evidence), **inferred** (identify the observations it follows from), or **speculative** (state how to verify the hypothesis).
 EVAL
-      if [[ $backend != codex ]]; then
-        echo; echo "### Executor Supplement (${backend})"; echo
-        echo "- Follow this brief and the fixed constraints below. Keep the repository read-only and perform no external writes."
-        if [[ $backend == claude ]]; then
-          echo "- File-editing tools are disabled in this session. Put the complete report in your final reply (saved verbatim as final.md)."
-        else
-          echo "- Save intermediate files only in the run artifact directory listed above. Put the complete report in your final reply (saved verbatim as final.md)."
-        fi
-      fi
     fi
     if [[ -z $prev && $stage != 审查 && $stage != 评审 ]]; then
       echo; echo "---"; echo
@@ -514,83 +497,41 @@ EVAL
     fi
   } > "$run/prompt.md" || return 1
 
-  local net=true cmd stdin_file="$run/prompt.md"
-  if [[ $backend == agy ]]; then
-    # 权限用 agy 默认的自动审核；--mode plan 不保证只读（实测照样写文件），headless 下还会停在等计划确认。
-    # prompt 走参数：单个参数有长度上限，材料长时改为让它读 run 目录里的 prompt.md。stdin 给 /dev/null，免得被当成追加输入。
-    local agy_prompt agy_head
-    cmd=(agy --output-format json --print-timeout "${to}s")
-    [[ -n $model ]] && cmd+=(--model "$model")
-    [[ -n $effort && $effort != model ]] && cmd+=(--effort "$effort")
-    [[ $stage == 侦察 || $stage == 评估 ]] && cmd+=(--add-dir "$run")
-    if [[ $stage != 审查 ]]; then
-      local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
-    fi
-    if (( $(wc -c < "$run/prompt.md") < 100000 )); then
-      agy_prompt=$(cat "$run/prompt.md")
-    else
-      [[ $stage != 侦察 && $stage != 评估 ]] && cmd+=(--add-dir "$run")
-      if [[ $stage == 评审 ]]; then agy_head="# 方案评审任务 ${task}"
-      elif [[ $stage == 审查 ]]; then agy_head="# 审查任务 ${task}"
-      else agy_head="# 任务 ${task}（交付物：$deliver · 阶段：${stage}）"; fi
-      agy_prompt="${agy_head}
-
-本次任务的完整材料和要求在 $run/prompt.md，文件较长：先分段读到末尾，再按其中的要求执行。你的最后一条回复就是完整报告。"
-      if [[ $stage == 审查 ]]; then
-        agy_prompt+=$'\n\n## 派发时的工作区快照（脚本自动采集，以此为准）\n\n'
-        agy_prompt+="- 工作目录：$wd"
-      fi
-    fi
-    cmd+=(-p "$agy_prompt"); stdin_file=/dev/null
-    to=$(( to + 60 ))  # 让 agy 自己的 --print-timeout 先到点，交回部分结果和 AGY_ERROR
-  elif [[ $backend == claude ]]; then
-    # 只读无状态调用（侦察 / 审查 / 评审）：禁写文件工具并拒批权限弹窗，避免无头卡住或改坏工作区。
-    cmd=(claude -p --output-format json --permission-mode dontAsk --permission-prompts none
-         --disallowedTools "Edit Write MultiEdit NotebookEdit")
-    [[ -n $model ]] && cmd+=(--model "$model")
-    [[ -n $effort && $effort != model ]] && cmd+=(--effort "$effort")
-    [[ $stage == 侦察 || $stage == 评估 ]] && cmd+=(--add-dir "$run")
-    if [[ $stage != 审查 ]]; then
-      local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
-    fi
+  local net=true cmd
+  cmd=(codex exec --skip-git-repo-check -c "model_reasoning_effort=\"$effort\""
+       -c "approvals_reviewer=\"${APPROVAL:-auto_review}\"" -c "sandbox_workspace_write.network_access=$net")
+  [[ -n $model ]] && cmd+=(-m "$model")
+  [[ -n ${SERVICE_TIER:-} ]] && cmd+=(-c "service_tier=\"$SERVICE_TIER\"")
+  if [[ -n $prev ]]; then
+    # resume 不接受 -s / -C / --add-dir，也不沿用首派的放行（实测）：用 -c 显式给沙箱和可写目录，并在工作区里启动。
+    local roots="\"$wd\",\"$RUNS\"" c d
+    for c in ${caches[@]+"${caches[@]}"} ${ADD_DIRS:-}; do roots+=",\"$c\""; done
+    cmd=(codex exec resume "${cmd[@]:2}" -c 'sandbox_mode="workspace-write"'
+         -c "sandbox_workspace_write.writable_roots=[$roots]" --json -o "$run/final.md" "$thread" -)
+  elif [[ $stage == 审查 || $stage == 评审 ]]; then
+    # 只读且不审批越界请求：auto 审批可能放行写操作，审查者不该有任何写入。报告由 codex 自己经 -o 落盘。
+    cmd+=(-s read-only -c 'approval_policy="never"' -C "$wd" --json -o "$run/final.md" -)
   else
-    cmd=(codex exec --skip-git-repo-check -c "model_reasoning_effort=\"$effort\""
-         -c "approvals_reviewer=\"${APPROVAL:-auto_review}\"" -c "sandbox_workspace_write.network_access=$net")
-    [[ -n $model ]] && cmd+=(-m "$model")
-    [[ -n ${SERVICE_TIER:-} ]] && cmd+=(-c "service_tier=\"$SERVICE_TIER\"")
-    if [[ -n $prev ]]; then
-      # resume 不接受 -s / -C / --add-dir，也不沿用首派的放行（实测）：用 -c 显式给沙箱和可写目录，并在工作区里启动。
-      local roots="\"$wd\",\"$RUNS\"" c d
-      for c in ${caches[@]+"${caches[@]}"} ${ADD_DIRS:-}; do roots+=",\"$c\""; done
-      cmd=(codex exec resume "${cmd[@]:2}" -c 'sandbox_mode="workspace-write"'
-           -c "sandbox_workspace_write.writable_roots=[$roots]" --json -o "$run/final.md" "$thread" -)
-    elif [[ $stage == 审查 || $stage == 评审 ]]; then
-      # 只读且不审批越界请求：auto 审批可能放行写操作，审查者不该有任何写入。报告由 codex 自己经 -o 落盘。
-      cmd+=(-s read-only -c 'approval_policy="never"' -C "$wd" --json -o "$run/final.md" -)
-    else
-      # 首派只需写本次 run 目录；放行整个 runs/ 是保守做法。续派不靠这里的放行：resume 不沿用首派放行，由上面的 writable_roots 显式给出。
-      cmd+=(-s workspace-write -C "$wd" --add-dir "$RUNS")
-      local c; for c in ${caches[@]+"${caches[@]}"}; do cmd+=(--add-dir "$c"); done
-      local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
-      cmd+=(--json -o "$run/final.md" -)
-    fi
+    # 首派只需写本次 run 目录；放行整个 runs/ 是保守做法。续派不靠这里的放行：resume 不沿用首派放行，由上面的 writable_roots 显式给出。
+    cmd+=(-s workspace-write -C "$wd" --add-dir "$RUNS")
+    local c; for c in ${caches[@]+"${caches[@]}"}; do cmd+=(--add-dir "$c"); done
+    local d; for d in ${ADD_DIRS:-}; do cmd+=(--add-dir "$d"); done
+    cmd+=(--json -o "$run/final.md" -)
   fi
-
   local start rc attempt; start=$(date +%s)
   for attempt in 1 2; do
     (
       if ! command -v "$backend" >/dev/null; then
         echo "缺少命令：${backend}，请先安装并登录，确认它在 PATH 里。" >&2
-        [[ $backend == agy ]] && echo "没有 agy 时可用 CLI=codex MODEL=astra 走 codex 只读会话。" >&2
         exit 127
       fi
       unset REVIEW REVIEW_BASE RESUME TASK STAGE
-      cd "$wd" && RSTACK_DISPATCHED=1 RSTACK_PARENT_RUN=${run##*/} RSTACK_PARENT_TASK=$task \
+      cd "$wd" && RSTACK_DISPATCHED=1 \
         "$timeout_cmd" "$to" "${cmd[@]}"
-    ) < "$stdin_file" > "$run/events.jsonl" 2> "$run/stderr.log"
+    ) < "$run/prompt.md" > "$run/events.jsonl" 2> "$run/stderr.log"
     rc=$?
-    # 模型容量报错（很快退出、无产出）自动重试一次；agy / claude 的 stdout 含整份回复，可能引用到这些字样，只查 stderr。
-    local retry_src=("$run/stderr.log"); [[ $backend == codex ]] && retry_src+=("$run/events.jsonl")
+    # 模型容量报错（很快退出、无产出）自动重试一次。
+    local retry_src=("$run/stderr.log" "$run/events.jsonl")
     if [[ $rc -ne 0 && $attempt -eq 1 ]] && grep -qiE 'capacity|overloaded|"retryable": ?true' "${retry_src[@]}" 2>/dev/null; then
       echo "容量报错，30 秒后重试一次" >&2; sleep 30; continue
     fi
@@ -611,25 +552,8 @@ EVAL
     fi
   fi
 
-  local new_thread hwarn="" hexit=0 hout=""
-  if [[ $backend == agy || $backend == claude ]]; then
-    # US 不是 IFS 空白，空会话 id 不会让告警错位。
-    hout=$(python3 -I "$helper" headless-extract "$backend" "$run/events.jsonl" "$run/final.md") || hexit=$?
-    if (( hexit != 0 )); then
-      hwarn="headless-extract 退出码 ${hexit}"
-    else
-      IFS=$'\x1f' read -r new_thread hwarn <<< "$hout"
-    fi
-    if [[ -n $hwarn ]]; then
-      warn="${warn:+${warn}；}$hwarn"; echo "警告：$hwarn" >&2
-      [[ $rc -eq 0 && ! -s $run/final.md ]] && rc=1  # 退出码 0 却没有报告，按失败处理
-    elif [[ $rc -eq 0 && ! -s $run/final.md ]]; then
-      warn="${warn:+${warn}；}无头提取未生成有效 final.md"; echo "警告：无头提取未生成有效 final.md" >&2
-      rc=1
-    fi
-  else
-    new_thread=$(grep -m1 -o '"thread_id":"[^"]*"' "$run/events.jsonl" 2>/dev/null | cut -d'"' -f4)
-  fi
+  local new_thread
+  new_thread=$(grep -m1 -o '"thread_id":"[^"]*"' "$run/events.jsonl" 2>/dev/null | cut -d'"' -f4)
   local exit_type
   case $rc in
     0) exit_type=completed ;;
@@ -654,7 +578,7 @@ backend=$backend
 model=${model:-default}
 model_src=$model_src
 effort=$effort
-approval=$([[ $backend == agy ]] && echo agy_default || ([[ $backend == claude ]] && echo dontAsk || echo "${APPROVAL:-auto_review}"))
+approval=${APPROVAL:-auto_review}
 tier=${SERVICE_TIER:-default}
 workdir=$wd
 label=$label
@@ -663,8 +587,6 @@ exit_type=$exit_type
 secs=$secs
 thread=${new_thread:-$thread}
 resume_of=${prev:+$(basename "$prev")}
-parent_run=${RSTACK_PARENT_RUN:-}
-parent_task=${RSTACK_PARENT_TASK:-}
 diffstat=$diffstat
 warn=$warn
 EOF

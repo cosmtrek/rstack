@@ -2,7 +2,7 @@
 
 [English](../../../../../skills/agent-retro/replays/README.md) | 中文
 
-确定性的脚本、hook 和台账行为用单元测试验收。模型回放用于高风险提示词或行为规则。`replay.py` 检查用例 `cwd` 的实时文件，包括未提交改动和可用的已安装技能。做历史对比时，先准备对应的独立 checkout，再把用例 `cwd` 指向它。
+确定性的脚本和台账行为用单元测试验收。模型回放用于高风险提示词或行为规则。`replay.py` 检查用例 `cwd` 的实时文件，包括未提交改动和可用的已安装技能。做历史对比时，先准备对应的独立 checkout，再把用例 `cwd` 指向它。
 
 个人用例放在 `$AGENT_RETRO_DIR/replays/*.json`，默认是 `$RSTACK_HOME/agent-retro/replays/`（私有根目录默认 `~/.rstack`）。按需调整 [examples/](../../../../../skills/agent-retro/replays/examples/) 中的模板。从技能目录运行 `python3 -I scripts/replay.py --example --out "$(mktemp -d)"`，用独立临时目录的合成数据验证 CLI 能否执行回放，避免覆盖本期目录的 `summary.json`。输出目录须位于仓库外。
 

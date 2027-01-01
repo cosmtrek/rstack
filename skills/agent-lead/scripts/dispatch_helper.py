@@ -127,6 +127,12 @@ def detect_live_lead():
 
 def resolve_config(stage, prev_backend, prev_model, prev_src):
     """Print routing fields separated by US, then one writable directory per line."""
+    env_cli = (os.environ.get("CLI") or "").strip()
+    if env_cli and env_cli != "codex":
+        sys.exit(f"仅支持 codex 执行后端（only the codex execution backend is supported），收到 CLI={env_cli}。")
+    if prev_backend and prev_backend != "codex":
+        sys.exit(f"RESUME 仅支持 codex 会话，收到历史后端 {prev_backend}。")
+
     rh = os.path.expanduser(os.environ.get("RSTACK_HOME") or "~/.rstack")
     cfg_env = os.environ.get("AGENT_LEAD_CONFIG")
     cfg_path = os.path.expanduser(cfg_env) if cfg_env else os.path.join(rh, "config", "agent-lead.json")
@@ -157,141 +163,47 @@ def resolve_config(stage, prev_backend, prev_model, prev_src):
         lead_model = ""
 
     stage_key = {"侦察": "recon", "施工": "exec", "审查": "review", "评审": "design", "评估": "eval"}[stage]
-    builtins = {
-        "recon": {"cli": "codex", "model": "sol", "effort": "medium"},
-        "exec": {"cli": "codex", "model": "sol", "effort": "medium"},
-        "review": {"cli": "codex", "model": "astra", "effort": "high"},
-        "design": {
-            "cli": "agy",
-            "model": "gemini-4-carbon-medium",
-            "effort": "",
-            "alt_when_same_cli_as_lead": {"cli": "codex", "model": "astra", "effort": "high"},
-        },
-        # 独立评估：和方案评审一样默认换模型族，避免同族自评。
-        "eval": {
-            "cli": "agy",
-            "model": "gemini-4-carbon-medium",
-            "effort": "",
-            "alt_when_same_cli_as_lead": {"cli": "codex", "model": "astra", "effort": "high"},
-        },
-    }
-    sc = dict(builtins[stage_key])
+    family, stage_effort = ("sol", "medium") if stage_key in ("recon", "exec") else ("astra", "high")
     user_stages = cfg.get("stages") if isinstance(cfg.get("stages"), dict) else {}
-    if isinstance(user_stages.get(stage_key), dict):
-        sc.update(user_stages[stage_key])
-
-    alt = sc.get("alt_when_same_cli_as_lead")
-    if isinstance(alt, dict) and lead_cli and lead_cli == sc.get("cli"):
-        for k in ("cli", "model", "effort"):
-            if k in alt:
-                sc[k] = alt[k]
-
-    def infer_cli(m, fallback):
-        if not m or m == "default":
-            return fallback
-        if latest_codex_model(m) or m.startswith(("gpt-", "o1-", "o3-", "o4-")):
-            return "codex"
-        if m.startswith("gemini-"):
-            return "agy"
-        if m.startswith("claude-") or m in ("opus", "sonnet", "haiku"):
-            return "claude"
-        return fallback
-
-    def resolve_model(cli, m):
-        if not m or m == "default":
-            return "default"
-        if cli == "codex":
-            return latest_codex_model(m) or m
-        return m
-
-    default_cli = (sc.get("cli") or "codex").strip()
-    default_model = resolve_model(default_cli, (sc.get("model") or "default").strip())
-    default_effort = (sc.get("effort") or "").strip()
-
-    env_cli = (os.environ.get("CLI") or "").strip()
-    env_model = (os.environ.get("MODEL") or "").strip()
-    if env_cli and env_cli not in ("codex", "agy", "claude"):
-        sys.exit(f"CLI 只能是 codex / agy / claude，收到「{env_cli}」")
-
-    if prev_model and not env_cli and not env_model:
-        backend = prev_backend or "codex"
-        model = prev_model
-        model_src = prev_src or "default"
-    else:
-        backend = env_cli or (infer_cli(env_model, default_cli) if env_model else default_cli)
-        model = resolve_model(backend, env_model if env_model else default_model)
-        if prev_src and not env_cli and not env_model:
-            model_src = prev_src
+    route = user_stages.get(stage_key)
+    route = route if isinstance(route, dict) else {}
+    route_cli = (route.get("cli") or "codex").strip()
+    if route_cli != "codex":
+        # Legacy configs may have a non-Codex primary route with an explicit Codex alternate.
+        alternate = route.get("alt_when_same_cli_as_lead")
+        if isinstance(alternate, dict) and (alternate.get("cli") or "").strip() == "codex":
+            route = alternate
         else:
-            model_src = "default" if (backend == default_cli and model == default_model) else "override"
+            sys.exit(
+                f"配置 stages.{stage_key}.cli={route_cli!r} 已不支持：当前仅支持 codex 执行后端，"
+                f"请将 {cfg_path} 中该阶段迁移为 codex（或配置指向 codex 的 alt_when_same_cli_as_lead）"
+            )
 
-    if os.environ.get("EFFORT"):
-        effort = os.environ["EFFORT"].strip()
-    elif default_effort and backend == default_cli:
-        effort = default_effort
+    def resolve_model(name):
+        return name if name == "default" else latest_codex_model(name) or name
+
+    default_model = resolve_model((route.get("model") or family).strip() or family)
+    env_model = (os.environ.get("MODEL") or "").strip()
+    if prev_model and not env_model:
+        model, model_src = prev_model, prev_src or "default"
     else:
-        effort = "model" if backend == "agy" else "medium"
+        model = resolve_model(env_model) if env_model else default_model
+        model_src = "default" if model == default_model else "override"
+
+    effort = (os.environ.get("EFFORT") or route.get("effort") or stage_effort).strip() or stage_effort
 
     timeout = str(os.environ.get("TIMEOUT") or cfg.get("timeout") or 1800)
     if not timeout.isdigit() or int(timeout) <= 0:
         sys.exit(f"TIMEOUT 应为正整数秒，收到「{timeout}」")
 
     out_model = "" if model == "default" else model
-    print("\x1f".join([backend, out_model, model_src, effort, timeout, lead_cli, lead_model]))
+    print("\x1f".join(["codex", out_model, model_src, effort, timeout, lead_cli, lead_model]))
     wdirs = cfg.get("writable_dirs") or []
     if isinstance(wdirs, list):
         for d in wdirs:
             if isinstance(d, str) and d.strip():
                 print(os.path.expanduser(os.path.expandvars(d.strip())))
 
-
-def headless_extract(backend, src, dst):
-    """Write the report and print the session ID and warning, separated by US."""
-    text = src.read_text(encoding="utf-8", errors="replace").strip()
-    key = "response" if backend == "agy" else "result"
-    d = None
-    try:
-        cand = json.loads(text)
-        if isinstance(cand, dict):
-            d = cand
-        elif isinstance(cand, list):
-            for item in reversed(cand):
-                if isinstance(item, dict) and (d is None or key in item):
-                    d = item
-                    if key in item:
-                        break
-    except ValueError:
-        for line in reversed(text.splitlines()):
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(o, dict) and (d is None or key in o):
-                d = o
-                if key in o:
-                    break
-    if d is None:
-        dst.write_text("", encoding="utf-8")
-        print(f"\x1f{backend} 输出不是合法 JSON（见 events.jsonl / stderr.log）")
-        return
-    resp = d.get(key) or ""
-    if not isinstance(resp, str):
-        resp = json.dumps(resp, ensure_ascii=False)
-    dst.write_text(resp, encoding="utf-8")
-    warn = []
-    if backend == "agy":
-        if d.get("status") != "SUCCESS":
-            warn.append(f"agy 状态 {d.get('status')}")
-        if d.get("denied_actions"):
-            warn.append("被拒的工具调用：" + "、".join(a.get("display_name") or a.get("action") or "?" for a in d["denied_actions"]))
-        sid = d.get("conversation_id") or ""
-    else:
-        if d.get("is_error") or (d.get("subtype") and d.get("subtype") != "success"):
-            warn.append(f"claude 状态 {d.get('subtype') or 'error'}")
-        sid = d.get("session_id") or ""
-    if not resp.strip():
-        warn.append(f"{backend} 没有产出回复正文")
-    print(f"{sid}\x1f{'；'.join(warn)}")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -303,17 +215,11 @@ def main():
     config.add_argument("prev_backend", nargs="?", default="")
     config.add_argument("prev_model", nargs="?", default="")
     config.add_argument("prev_src", nargs="?", default="")
-    extract = sub.add_parser("headless-extract")
-    extract.add_argument("backend", choices=("agy", "claude"))
-    extract.add_argument("src", type=Path)
-    extract.add_argument("dst", type=Path)
     args = parser.parse_args()
     if args.command == "git-write-conflicts":
         git_write_conflicts(args.brief)
-    elif args.command == "resolve-config":
-        resolve_config(args.stage, args.prev_backend, args.prev_model, args.prev_src)
     else:
-        headless_extract(args.backend, args.src, args.dst)
+        resolve_config(args.stage, args.prev_backend, args.prev_model, args.prev_src)
 
 
 if __name__ == "__main__":

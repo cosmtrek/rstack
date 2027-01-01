@@ -25,7 +25,6 @@ from filter import scrub
 from pipeline import identifier, repo_context
 from publish import (Store, apply_operations, parse_entry, read_rows, read_sources,
                      render_entry, set_state, validate_files)
-from review import known_repos
 from sessions import Session, codex_retro_tool, read_session
 
 
@@ -143,7 +142,7 @@ class Fixture(unittest.TestCase):
         files = dict(before)
         batch = identifier(NOW)
         today = NOW.date().isoformat()
-        apply_operations(files, [model_op()], {"claude:fixture:1"}, [], {}, today, batch)
+        apply_operations(files, [model_op()], {"claude:fixture:1"}, [], today, batch)
         set_state(files, {}, {}, {})
         files[".state/batches/" + batch + ".json"] = dump({"notes":list(notes),"sources":[],"operations":[]}) + "\n"
         return files, batch, self.store.head()
@@ -197,7 +196,7 @@ class PipelineTests(Fixture):
         self.assertNotIn(ENTRY, self.store.snapshot())
         files = dict(self.store.snapshot())
         counts, _, _ = apply_operations(files, [model_op(tomb["source_key"], claim="Keep reviews brief.")],
-                                          {tomb["source_key"]}, [tomb], {}, NOW.date().isoformat(), identifier(NOW))
+                                          {tomb["source_key"]}, [tomb], NOW.date().isoformat(), identifier(NOW))
         self.assertEqual(counts["skip"],1)
         self.assertNotIn(ENTRY,files)
 
@@ -213,7 +212,7 @@ class PipelineTests(Fixture):
                 if kind == "supersede":
                     operation = dict(model_op(source, claim="Review only the changed behavior."),
                                      **operation, name="Changed review format")
-                counts, _, _ = apply_operations(files, [operation], {source}, [], {},
+                counts, _, _ = apply_operations(files, [operation], {source}, [],
                                                  NOW.date().isoformat(), batch)
                 self.assertEqual(counts[kind], 1)
                 files[f".state/batches/{batch}.json"] = dump({"notes": []})
@@ -237,7 +236,7 @@ class PipelineTests(Fixture):
                  how="Lead with the findings when reviewing."),
             dict(model_op(), type="reference", name="Review handbook", description="When looking up examples"),
         ]
-        counts, _, _ = apply_operations(files, operations, {"claude:fixture:1"}, [], {},
+        counts, _, _ = apply_operations(files, operations, {"claude:fixture:1"}, [],
                                          NOW.date().isoformat(), batch, known_topics={"demo"})
         self.assertEqual(counts["add"], 2)
         files[f".state/batches/{batch}.json"] = dump({"notes": []})
@@ -269,7 +268,7 @@ class PipelineTests(Fixture):
                          claim="- Handbook: Engineering docs\n- Dashboard: Review queue")
         del reference["why"]
         operations = [dict(model_op(), type="feedback"), reference]
-        counts, _, history = apply_operations(files, operations, {"claude:fixture:1"}, [], {},
+        counts, _, history = apply_operations(files, operations, {"claude:fixture:1"}, [],
                                               NOW.date().isoformat(), batch)
         self.assertEqual(counts["skip"], 1)
         self.assertEqual(history[0]["skip_reason"], "invalid-operation")
@@ -291,7 +290,7 @@ class PipelineTests(Fixture):
                     del operation["why"]
                 files = self.store.snapshot()
                 batch = identifier(NOW)
-                counts, _, _ = apply_operations(files, [operation], {source}, [], {},
+                counts, _, _ = apply_operations(files, [operation], {source}, [],
                                                 NOW.date().isoformat(), batch)
                 self.assertEqual(counts["add"], 1)
                 files[f".state/batches/{batch}.json"] = dump({"notes": []})
@@ -309,7 +308,7 @@ class PipelineTests(Fixture):
 
         follow_up = dict(model_op("claude:fixture:2"), name="Follow-up preference")
         batch = identifier(NOW)
-        counts, _, _ = apply_operations(files, [follow_up], {"claude:fixture:2"}, [], {},
+        counts, _, _ = apply_operations(files, [follow_up], {"claude:fixture:2"}, [],
                                         NOW.date().isoformat(), batch)
         self.assertEqual(counts["add"], 1)
         files[f".state/batches/{batch}.json"] = dump({"notes": []})
@@ -617,7 +616,7 @@ class CollectionTests(Fixture):
         new, inferred = topic_for(str(worktree),state,alias)
         self.assertEqual(inferred,str(repo))
         self.assertEqual((old, new), ("project", "fork-project"))
-        self.assertEqual(state["topics"][old],new)
+        self.assertEqual(state["keys"], {str(repo): new})
         self.assertEqual(topic_for(str(repo),state,alias)[0],new)
         subprocess.run(["git","-C",str(repo),"remote","set-url","origin",
                         "https://git.example.com/fork/project"],check=True)
@@ -797,8 +796,6 @@ class CollectionTests(Fixture):
             self.assertEqual(topic_for(blocked_repo, state, self.config), ("proj", blocked_repo))
             self.assertNotIn("topics", state)
             self.assertEqual(state["keys"][blocked_repo], "proj")
-            repos, _ = known_repos({".state/aliases.json": dump(state)}, self.config)
-            self.assertEqual(repos, {"proj": str(live)})
             bots = BotSessions(self.root / "t3-none", False)
             bots.active = True
             self.assertEqual(bots.classify("claude", "user-1", blocked_repo), "")

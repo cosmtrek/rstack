@@ -1,11 +1,10 @@
 {
-  "_comment": "Copy to $RSTACK_HOME/config/agent-retro.json (default ~/.rstack, private and outside Git), or set AGENT_RETRO_CONFIG to the copy. Each domains entry is [command regex, domain label, dedicated-tool regex or null], matched in order. The built-in user_corr, user_obs, and empty_ok patterns recognize common Chinese expressions. Add patterns for the languages you use to pre-tag short messages in turns.tsv for review. The scanner combines the configured and built-in patterns with OR. user_corr and user_obs match substrings, while empty_ok matches whole messages and flow_skip matches entire program names. Each accepts a string or list. Set entity_regex and cheatsheet_skill to opt in to repeated entities and help-session cheat sheet counts. wrapper_regex optionally customizes the wrapper count. skill_dirs adds directories to the skill inventory, where each <name>/SKILL.md counts as one skill. It supports ~ and globs. skill_aliases maps old skill names to new names. agy_brain_dirs adds Antigravity brain directories for scan.py and turn.py, alongside the default ${GEMINI_HOME:-~/.gemini}/*/brain scan. It supports ~ and globs. Use * in place of installation-generated directory hashes.",
+  "_comment": "Copy to $RSTACK_HOME/config/agent-retro.json (default ~/.rstack, private and outside Git), or set AGENT_RETRO_CONFIG to the copy. Each domains entry is [command regex, domain label, dedicated-tool regex or null], matched in order. The built-in user_corr, user_obs, and empty_ok patterns recognize common Chinese expressions. Add patterns for the languages you use to pre-tag short messages in turns.tsv for review. The scanner combines the configured and built-in patterns with OR. user_corr and user_obs match substrings, while empty_ok matches whole messages and flow_skip matches entire program names. Each accepts a string or list. wrapper_regex optionally customizes the wrapper count. skill_dirs adds directories to the skill inventory, where each <name>/SKILL.md counts as one skill. It supports ~ and globs. skill_aliases maps old skill names to new names. agy_brain_dirs adds Antigravity brain directories for scan.py and turn.py, alongside the default ${GEMINI_HOME:-~/.gemini}/*/brain scan. It supports ~ and globs. Use * in place of installation-generated directory hashes.",
   "agy_brain_dirs": ["~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain"],
   "skill_dirs": ["~/my-skills"],
   "skill_aliases": {"old-skill-name": "new-skill-name"},
   "exclude_skill_repo_globs": ["*/scratch/*"],
   "help_clis": ["gh", "kubectl", "docker", "aws", "mycli"],
-  "cheatsheet_skill": "my-cli-cheatsheet",
   "domains": [
     ["\\bgh\\s+(?:pr|run|issue)\\b", "GitHub PR / CI", null],
     ["\\bkubectl\\b|\\bhelm\\b", "Kubernetes", null],
@@ -13,7 +12,6 @@
     ["\\bcurl\\b[^|;&\\n]*(?:Authorization|Bearer)|\\bapi_call\\b", "Authenticated API", "\\bapi_call\\b"],
     ["\\bpsql\\b|\\bmysql\\b", "DB Query", null]
   ],
-  "entity_regex": "\\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|env_[a-z0-9_]{3,}|--(?:task|run|job)[_-]id[ =]\\S{4,})",
   "wrapper_regex": "Authorization:|Bearer |-Token:",
   "user_corr": ["(?i:that['’]s not what I meant)", "(?i:roll (?:it |that )?back)"],
   "user_obs": ["(?i:how far along)", "(?i:any progress)"],

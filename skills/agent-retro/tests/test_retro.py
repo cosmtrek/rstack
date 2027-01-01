@@ -136,7 +136,7 @@ class RetroTest(unittest.TestCase):
         turn = self.command('turn', f'cx:{sid}|01-03 12:00|Codex fixture')
         self.assertIn(f'Codex fixture {sid}', turn)
 
-    def test_scan_v14_keeps_short_messages_and_only_objective_rates(self):
+    def test_scan_v15_keeps_short_messages_and_only_objective_rates(self):
         short = 'x' * 300
         long = 'y' * 301
         messages = ['不对，检查原文件', '进度怎么样', '好的', short, long]
@@ -148,8 +148,8 @@ class RetroTest(unittest.TestCase):
 
         self.command('scan', *self.scan_args)
         metrics, turns = self.reports()
-        self.assertEqual(load_script('scan').METRICS_VERSION, 14)
-        self.assertEqual(metrics['metrics_version'], 14)
+        self.assertEqual(load_script('scan').METRICS_VERSION, 15)
+        self.assertEqual(metrics['metrics_version'], 15)
         self.assertEqual(set(metrics['rates']), {
             'help_lookup_per_1k_tools', 'denied_per_1k_tools', 'tool_error_per_1k_tools',
         })
@@ -164,39 +164,68 @@ class RetroTest(unittest.TestCase):
         samples = (self.out / 'samples.md').read_text(encoding='utf-8')
         self.assertNotIn('```json', samples)
         self.assertNotIn('"metrics_version"', samples)
-        self.assertIn('指标 v14', samples)
+        self.assertIn('指标 v15', samples)
 
-    def test_scan_entities_and_cheatsheet_require_configuration(self):
+    def test_scan_keeps_flows_and_ignores_legacy_config(self):
         for index in range(3):
             with self.claude(f'flow-{index}').open('a', encoding='utf-8') as transcript:
                 transcript.write(json.dumps({
                     'type': 'assistant', 'cwd': str(self.cwd), 'timestamp': STAMP,
                     'message': {'content': [
                         {'type': 'tool_use', 'name': 'Bash', 'input': {
-                            'command': 'cat > run.sh <<EOF\n# Authorization: example\nEOF\ngh run --help --task-id demo1234',
+                            'command': 'cat > run.sh <<EOF\n# Authorization: example\nEOF\ngh run --help',
                         }},
-                        {'type': 'tool_use', 'name': 'Skill', 'input': {'skill': 'cli-cheatsheet'}},
+                        {'type': 'tool_use', 'name': 'Skill', 'input': {'skill': 'fixture-skill'}},
                     ]},
                 }) + '\n')
         config = self.root / 'scan-settings.json'
         self.env['AGENT_RETRO_CONFIG'] = str(config)
-        for cfg in ({}, {'entity_regex': '', 'cheatsheet_skill': ''},
-                    {'entity_regex': r'(--task-id \S+)', 'cheatsheet_skill': 'cli-cheatsheet'}):
-            with self.subTest(cfg=cfg):
-                config.write_text(json.dumps(cfg), encoding='utf-8')
-                self.command('scan', *self.scan_args)
-                metrics, _ = self.reports()
-                self.assertEqual(metrics['flows']['adhoc_wrappers'], {'scripts': 3, 'sessions': 3})
-                self.assertEqual(metrics['help']['sessions'], 3)
-                if cfg.get('entity_regex'):
-                    self.assertEqual(metrics['flows']['repeated_entities'][0][:3],
-                                     ['--task-id demo1234', 3, 3])
-                    self.assertEqual(metrics['help']['sessions_loaded_cheatsheet'], 3)
-                else:
-                    self.assertNotIn('repeated_entities', metrics['flows'])
-                    self.assertNotIn('sessions_loaded_cheatsheet', metrics['help'])
+        config.write_text(json.dumps({
+            'entity_regex': '[', 'cheatsheet_skill': 'fixture-skill',
+        }), encoding='utf-8')
+        self.command('scan', *self.scan_args)
+        metrics, _ = self.reports()
+        self.assertEqual(metrics['flows']['adhoc_wrappers'], {'scripts': 3, 'sessions': 3})
+        self.assertEqual(metrics['flows']['top'][0]['instances'], 3)
+        self.assertEqual(metrics['help']['sessions'], 3)
+        self.assertEqual(metrics['skill_usage']['fixture-skill'], 3)
 
-    def test_skill_stats_keeps_objective_sentinels_and_reads_v7_through_v13(self):
+    def test_scan_accepts_both_ledger_report_shapes_with_two_arguments(self):
+        brief = json.loads(self.command('scan', *self.scan_args))
+        metrics, _ = self.reports()
+        core = metrics['lead']
+        self.assertEqual(set(core['efficiency']), {
+            'runs', 'cmds', 'failed_cmds', 'env_failures', 'by_stage', 'slowest',
+        })
+
+        scan = load_script('scan')
+        ledger = scan._load('lead_ledger', ('..', '..', 'agent-lead', 'scripts', 'ledger.py'))
+        old_report = {**core, 'efficiency': {**core['efficiency'], 'tokens': {}, 'parallelism': {}}}
+        window = tuple(dt.datetime.fromisoformat(stamp).timestamp() for stamp in (SINCE, UNTIL))
+
+        def two_argument_report(since, until):
+            self.assertEqual((since, until), window)
+            return report
+
+        for report in (core, old_report):
+            with (
+                self.subTest(fields=report['efficiency'].keys()),
+                patch.dict(os.environ, self.env, clear=True),
+                patch.object(ledger, 'retro_report', side_effect=two_argument_report) as retro_report,
+                patch.object(scan, '_load', return_value=ledger),
+                patch.object(sys, 'argv', ['scan.py', *self.scan_args]),
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                previous_umask = os.umask(0o077)
+                try:
+                    scan.main()
+                finally:
+                    os.umask(previous_umask)
+                retro_report.assert_called_once_with(*window)
+                self.assertEqual(self.reports()[0]['lead'], core)
+                self.assertEqual(json.loads(stdout.getvalue())['lead'], brief['lead'])
+
+    def test_skill_stats_keeps_objective_sentinels_and_reads_v7_through_v14(self):
         skill_stats = load_script('skill_stats')
         since = dt.datetime.fromisoformat(SINCE).timestamp()
         until = dt.datetime.fromisoformat(UNTIL).timestamp()
@@ -204,10 +233,10 @@ class RetroTest(unittest.TestCase):
             {'metrics_version': version, 'since': '2024-11-01T00:00:00+00:00', 'until': SINCE,
              **({'skill_usage': {'recent': 1}} if version == 7 else
                 {'skills': {'used_last': {'recent': '2025-01-02'}, 'co_used': []}})}
-            for version in range(7, 14)
+            for version in range(7, 15)
         ])
         history = skill_stats.history(prior, since)
-        self.assertEqual([row['used'] for row in history], [['recent']] * 7)
+        self.assertEqual([row['used'] for row in history], [['recent']] * 8)
         inventory = {}
         for name in ('idle', 'bundle:unused', 'long', 'explicit', 'recent'):
             inventory[name] = {
@@ -283,35 +312,14 @@ class RetroTest(unittest.TestCase):
         turn = self.command('turn', 'ag:null-dep|01-03 12:00|Antigravity fixture')
         self.assertIn('Antigravity fixture null-depth', turn)
 
-    def test_fully_excluded_retro_cuts_are_forwarded_to_timing(self):
-        scan = load_script('scan')
+    def test_scan_excludes_sessions_with_retro_cutoff_at_or_before_since(self):
         brain = Path(self.env['GEMINI_HOME']) / 'antigravity' / 'brain'
         earlier = '2025-01-01T23:59:00+00:00'
-        expected = {
-            str(self.codex('retro0000001', archived=True, cutoff=SINCE)): dt.datetime.fromisoformat(SINCE).timestamp(),
-            str(self.claude('retro-claude', cutoff=earlier)): dt.datetime.fromisoformat(earlier).timestamp(),
-            str(self.agy(brain, 'retro-agy', cutoff=SINCE)): dt.datetime.fromisoformat(SINCE).timestamp(),
-        }
-        with patch.dict(os.environ, self.env, clear=True):
-            timing = scan._load('lead_timing', ('..', '..', 'agent-lead', 'scripts', 'timing.py'))
-            load = scan._load
+        self.codex('retro0000001', archived=True, cutoff=SINCE)
+        self.claude('retro-claude', cutoff=earlier)
+        self.agy(brain, 'retro-agy', cutoff=SINCE)
 
-            def load_with_spy(name, rel):
-                return timing if name == 'lead_timing' else load(name, rel)
-
-            with patch.object(timing, 'analyze', autospec=True, side_effect=timing.analyze) as analyze, \
-                 patch.object(scan, '_load', side_effect=load_with_spy), \
-                 patch.object(sys, 'argv', ['scan.py', *self.scan_args]), redirect_stdout(io.StringIO()):
-                previous_umask = os.umask(0o077)
-                try:
-                    scan.main()
-                finally:
-                    os.umask(previous_umask)
-                analyze.assert_called_once()
-                self.assertEqual(analyze.call_args.kwargs['retro_cuts'], expected)
-            window = tuple(dt.datetime.fromisoformat(stamp).timestamp() for stamp in (SINCE, UNTIL))
-            self.assertEqual(len(list(timing.iter_main_sessions(*window))), 3)
-            self.assertEqual(list(timing.iter_main_sessions(*window, retro_cuts=expected)), [])
+        self.command('scan', *self.scan_args)
         metrics, turns = self.reports()
         self.assertEqual(metrics['sessions'], {'claude': 0, 'codex': 0, 'agy': 0})
         self.assertEqual(metrics['tool_calls'], 0)
